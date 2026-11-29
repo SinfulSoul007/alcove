@@ -37,6 +37,11 @@ enum BrowserSplitDropGeometry {
 /// actual hit view, which AppKit visits before its container.
 final class SplitDropWebView: WKWebView {
     private(set) var websiteFullscreen: WebsiteFullscreen?
+    private var liveCaptureEditingUndo: UndoManager?
+    override var undoManager: UndoManager? { liveCaptureEditingUndo ?? super.undoManager }
+    func useLiveCaptureEditingHistory() {
+        if liveCaptureEditingUndo == nil { liveCaptureEditingUndo = UndoManager() }
+    }
     private weak var splitDragHost: SplitDropWebHost?
     private var splitDragSequence: Int?
 

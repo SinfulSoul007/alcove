@@ -41,6 +41,9 @@ private enum LiveHandoffFixtureError: Error { case timeout }
             try await wait { !web.isLoading && web.url == address }
             _ = try await web.evaluateJavaScript("window.handoffDraft='kept 🌲 مرحبا';true")
             let pageID = root.liveCaptureID(for: web)!, document = root.documentIdentity(for: web)
+            let editingUndo = web.undoManager
+            check(editingUndo != nil && editingUndo !== firstCanvas.undoManager && editingUndo?.groupsByEvent == true,
+                  "Each actual capture starts with independent automatic webpage editing history")
             let oldProtection = WebsiteProtectionSource(store: root, web: web, profileID: profile)
             let group = root.windowGroup!
             if autoClose {
@@ -50,6 +53,8 @@ private enum LiveHandoffFixtureError: Error { case timeout }
                 nextCanvas.frame = secondWindow.contentLayoutRect; secondWindow.contentView = nextCanvas; nextCanvas.reconcile()
                 check(destination.views[pageID] === web && root.views[pageID] == nil && destination.liveCapturePage(pageID)?.key == captureKey,
                       "Closing a capture's current owner automatically transfers the same child to a surviving window")
+                check(web.undoManager === editingUndo && web.undoManager !== nextCanvas.undoManager,
+                      "Automatic handoff preserves the page editing history outside the destination canvas history")
                 check(web.window === secondWindow && destination.documentIdentity(for: web) === document,
                       "Automatic close handoff preserves the native host and real document identity")
                 check((try? await web.evaluateJavaScript("window.handoffDraft")) as? String == "kept 🌲 مرحبا",
@@ -67,6 +72,8 @@ private enum LiveHandoffFixtureError: Error { case timeout }
             nextCanvas.frame = secondWindow.contentLayoutRect; secondWindow.contentView = nextCanvas; nextCanvas.reconcile()
             check(destination.views[pageID] === web && root.views[pageID] == nil && destination.liveCapturePage(pageID)?.key == captureKey && root.liveCapturePage(pageID) == nil,
                   "Claiming the parent transfers the same registered child and record exactly once")
+            check(web.undoManager === editingUndo && web.undoManager !== nextCanvas.undoManager,
+                  "Explicit handoff preserves the page editing history outside the destination canvas history")
             check(web.navigationDelegate === destination && web.uiDelegate === destination && destination.documentIdentity(for: web) === document,
                   "A moved capture keeps its real document while transferring common browser bindings")
             check(web.window === secondWindow && destination.isCurrentLiveCapture(web, focused: false) && !root.isCurrentLiveCapture(web, focused: false),
