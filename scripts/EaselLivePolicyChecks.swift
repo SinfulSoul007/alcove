@@ -61,8 +61,10 @@ import BrowserCore
             check(adapter.live(context) === store && adapter.webView(for: context) === web && !host.nativeTabs.values.contains(where: { $0.key.id == tab }),
                   "The native extension inventory exposes the real child page instead of its native Easel parent")
             var operationError: Error?
-            adapter.activate(for: context) { operationError = $0 }
-            check(operationError == nil && store.focusedID == tab,
+            var activationCompleted = false
+            adapter.activate(for: context) { operationError = $0; activationCompleted = true }
+            let activated = await eventually { activationCompleted }
+            check(activated && operationError == nil && store.focusedID == tab,
                   "Extension activation selects the owning Easel while retaining the child's real tab binding")
             operationError = nil
             adapter.setPinned(true, for: context) { operationError = $0 }
