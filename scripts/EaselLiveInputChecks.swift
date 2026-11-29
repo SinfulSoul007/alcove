@@ -24,6 +24,12 @@ private enum LiveInputFixtureError: Error { case timeout, target }
     }
     @MainActor static func run() async throws -> Int32 {
         let app = NSApplication.shared
+        let mainMenu = NSMenu(), applicationMenu = NSMenu(), editMenu = NSMenu()
+        let applicationItem = NSMenuItem(), editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        mainMenu.addItem(applicationItem); applicationItem.submenu = applicationMenu
+        mainMenu.addItem(editItem); editItem.submenu = editMenu
+        editMenu.addItem(NSMenuItem(title: "Select All", action: NSSelectorFromString("selectAll:"), keyEquivalent: "a"))
+        app.mainMenu = mainMenu
         guard let value = ProcessInfo.processInfo.environment["ALCOVE_LIVE_INPUT_URL"], let address = URL(string: value) else { throw LiveInputFixtureError.target }
         var checks = 0, failures = 0
         func check(_ value: Bool, _ name: String) { checks += 1; print("\(value ? "PASS" : "FAIL"): \(name)"); if !value { failures += 1 } }
@@ -58,7 +64,7 @@ private enum LiveInputFixtureError: Error { case timeout, target }
             for _ in 0..<100 {
                 guard let event = app.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .keyDown, .keyUp], until: Date(), inMode: .default, dequeue: true) else { return }
                 // Every synthesized event must belong to this owned window.
-                guard event.window === window else { continue }
+                guard event.window === window || (event.window == nil && app.keyWindow === window && [.keyDown, .keyUp].contains(event.type)) else { continue }
                 app.sendEvent(event)
             }
         }
@@ -75,9 +81,19 @@ private enum LiveInputFixtureError: Error { case timeout, target }
             app.postEvent(down, atStart: false); app.postEvent(up, atStart: false); dispatchQueuedEvents()
         }
         func key(_ text: String, modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0) {
-            for kind in [NSEvent.EventType.keyDown, .keyUp] {
-                let event = NSEvent.keyEvent(with: kind, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
-                app.postEvent(event, atStart: false)
+            guard app.keyWindow === window else { return }
+            let units = Array(text.utf16)
+            for down in [true, false] {
+                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { return }
+                var flags: CGEventFlags = []
+                if modifiers.contains(.command) { flags.insert(.maskCommand) }
+                if modifiers.contains(.shift) { flags.insert(.maskShift) }
+                if modifiers.contains(.option) { flags.insert(.maskAlternate) }
+                if modifiers.contains(.control) { flags.insert(.maskControl) }
+                event.flags = flags
+                units.withUnsafeBufferPointer { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress!) }
+                guard let native = NSEvent(cgEvent: event) else { return }
+                app.postEvent(native, atStart: false)
             }
             dispatchQueuedEvents()
         }
@@ -93,6 +109,15 @@ private enum LiveInputFixtureError: Error { case timeout, target }
         dispatchQueuedEvents()
         print("INPUT_NATIVE_CONTROL", control.clicks, controlPoint)
         button.removeFromSuperview()
+        let textControl = NSTextField(frame: NSRect(x: 130, y: 10, width: 360, height: 24))
+        canvas.addSubview(textControl); window.makeFirstResponder(textControl)
+        for character in "Native 🌲 مرحبا" { key(String(character)); try? await Task.sleep(for: .milliseconds(5)) }
+        check(await eventually { textControl.stringValue == "Native 🌲 مرحبا" }, "The identical native keyboard fixture preserves emoji and Arabic in a standard AppKit text field")
+        key("a", modifiers: .command)
+        for character in "Replaced 🌲" { key(String(character)); try? await Task.sleep(for: .milliseconds(5)) }
+        check(await eventually { textControl.stringValue == "Replaced 🌲" }, "The native keyboard fixture routes standard Select All before replacement typing")
+        print("INPUT_NATIVE_TEXT_CONTROL", textControl.stringValue)
+        textControl.removeFromSuperview()
         var expectedClicks = 0
         for zoom in [CGFloat(0.25), 0.5, 1, 2] {
             canvas.setZoom(zoom); canvas.contentView.scroll(to: .zero); canvas.reflectScrolledClipView(canvas.contentView); canvas.layoutSubtreeIfNeeded()
