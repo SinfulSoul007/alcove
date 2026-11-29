@@ -221,6 +221,25 @@ run_easel_live_preview_checks() {
     return "$result"
 }
 if [[ "${1:-}" == "easel-live-preview-test" ]]; then run_easel_live_preview_checks; exit; fi
+run_easel_live_controls_checks() {
+    local generated fixture result=0
+    local fixtures=(EaselLiveControlsChecks EaselLivePageChecks EaselLiveHandoffChecks BrowserWindowHandoffChecks
+        EaselCanvasChecks EaselReviewHistoryChecks EaselLivePreviewChecks EaselLivePreviewRecoveryChecks
+        EaselLivePreviewPipelineChecks EaselLiveNormalPageChecks MetadataCachedRetryChecks)
+    generated="$(mktemp -d "$MANUAL/live-controls-sources.XXXXXX")"
+    python3 scripts/prepare-easel-live-checks.py "$generated" "${fixtures[@]}"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/PageOutputFixtures.swift scripts/OwnedWebsiteStores.swift "$generated/"*.swift -o "$MANUAL/easel-live-controls-checks"
+    for fixture in "${fixtures[@]}"; do
+        case "$fixture" in
+            EaselLiveControlsChecks|EaselLivePageChecks|EaselLiveHandoffChecks|BrowserWindowHandoffChecks|EaselLivePreviewChecks|EaselLivePreviewRecoveryChecks|EaselLivePreviewPipelineChecks|EaselLiveNormalPageChecks)
+                run_easel_capture_website_binary "$MANUAL/easel-live-controls-checks" "$fixture" || result=1 ;;
+            *) "$MANUAL/easel-live-controls-checks" "$fixture" || result=1 ;;
+        esac
+    done
+    rm -rf "$generated"
+    return "$result"
+}
+if [[ "${1:-}" == "easel-live-controls-test" ]]; then run_easel_live_controls_checks; exit; fi
 run_metadata_cached_retry_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/MetadataCachedRetryChecks.swift -o "$MANUAL/metadata-cached-retry-checks"
     "$MANUAL/metadata-cached-retry-checks"

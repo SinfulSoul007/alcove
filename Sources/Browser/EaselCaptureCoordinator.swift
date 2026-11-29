@@ -51,6 +51,7 @@ struct EaselCaptureChoice {
         guard jobs[key] == nil, source.isCurrent else { return }
         guard source.renderedWeb != nil else { return }
         let job = Job(source: source); jobs[key] = job
+        source.store?.revision += 1
         job.monitor = Task { [weak self, weak job] in
             let deadline = ContinuousClock.now.advanced(by: .seconds(20))
             while !Task.isCancelled {
@@ -145,6 +146,7 @@ struct EaselCaptureChoice {
     private func finish(_ key: ObjectIdentifier, job: Job) {
         guard jobs[key] === job else { return }
         jobs.removeValue(forKey: key); job.monitor?.cancel(); job.monitor = nil
+        if let store = job.source.store, !store.isShuttingDown { store.revision += 1 }
         job.readiness?.cancel(); job.readiness = nil
         let cancel = job.cancelPresentation; job.cancelPresentation = nil; cancel?()
     }
