@@ -282,6 +282,11 @@ run_easel_live_recovery_checks() {
     run_easel_live_media_binary "$MANUAL/easel-live-recovery-checks"
 }
 if [[ "${1:-}" == "easel-live-recovery-test" ]]; then run_easel_live_recovery_checks; exit; fi
+run_easel_live_process_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/EaselLiveProcessChecks.swift -o "$MANUAL/easel-live-process-checks"
+    run_easel_live_media_binary "$MANUAL/easel-live-process-checks"
+}
+if [[ "${1:-}" == "easel-live-process-test" ]]; then run_easel_live_process_checks; exit; fi
 run_easel_live_cleanup_checks() {
     local result=0
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/EaselLiveCleanupChecks.swift -o "$MANUAL/easel-live-cleanup-checks"
