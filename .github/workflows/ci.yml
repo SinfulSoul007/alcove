@@ -50,8 +50,8 @@ jobs:
           test "$(uname -m)" = "$EXPECTED_ARCH"
           translated=$(sysctl -n sysctl.proc_translated 2>/dev/null || true)
           test "$translated" != 1
-          test -d /Applications/Xcode_26.5.app/Contents/Developer
-          echo DEVELOPER_DIR=/Applications/Xcode_26.5.app/Contents/Developer >> "$GITHUB_ENV"
+          test -d /Applications/Xcode_26.3.app/Contents/Developer
+          echo DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer >> "$GITHUB_ENV"
           { uname -m; sw_vers; sysctl -n hw.cputype; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } > .build/fullscreen/installed/runtime.log
       - name: Configure normal motion in the disposable runner
         if: ${{ inputs.normal_motion }}
