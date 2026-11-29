@@ -37,6 +37,18 @@ struct EaselCaptureChoice {
         let source: EaselCaptureSource
         do { source = try EaselCaptureSource(web: web, store: store, window: window) }
         catch { store.message = "Bring the page into this window before capturing it."; return }
+        start(source, in: window)
+    }
+    func capture(liveCapture: EaselLivePageKey, store: BrowserStore, window: NSWindow, replacingSource: Bool) {
+        guard jobs[ObjectIdentifier(window)] == nil else { return }
+        do {
+            let source = try EaselCaptureSource(liveCapture: liveCapture, store: store, window: window, replacingSource: replacingSource)
+            start(source, in: window)
+        } catch { store.message = error.localizedDescription }
+    }
+    private func start(_ source: EaselCaptureSource, in window: NSWindow) {
+        let key = ObjectIdentifier(window)
+        guard jobs[key] == nil, source.isCurrent else { return }
         guard source.renderedWeb != nil else { return }
         let job = Job(source: source); jobs[key] = job
         job.monitor = Task { [weak self, weak job] in
@@ -87,6 +99,21 @@ struct EaselCaptureChoice {
     }
     private func preview(_ raster: EaselRaster, key: ObjectIdentifier, job: Job) {
         guard let window = job.source.window else { finish(key, job: job); return }
+        if let target = job.source.liveTarget {
+            guard let viewport = job.source.capturedViewport else {
+                job.source.store?.message = "The page moved while capturing its preview. Try again after it settles."
+                finish(key, job: job); return
+            }
+            if !target.replacingSource {
+                do {
+                    guard let store = job.source.store else { throw SearchInputError.contextChanged }
+                    let crop = target.definition.crop
+                    let clipped = try raster.cropped(to: CGRect(x: crop.x, y: crop.y, width: crop.width, height: crop.height))
+                    _ = try store.publishEaselLivePreview(clipped, from: job.source, liveGeometry: EaselCaptureGeometry(viewport: viewport, crop: crop))
+                } catch { job.source.store?.message = "Couldn’t update this preview. " + error.localizedDescription }
+                finish(key, job: job); return
+            }
+        }
         job.phase = .ready
         job.readiness = EaselSheetReadiness(window: window, isCurrent: { [weak self, weak job] in
             guard let self, let job, self.jobs[key] === job else { return false }
@@ -98,7 +125,13 @@ struct EaselCaptureChoice {
                 guard let self, let job, self.jobs[key] === job, job.phase == .preview else { return }
                 guard let choice else { self.finish(key, job: job); return }
                 guard job.source.isCurrent, let store = job.source.store else { throw SearchInputError.contextChanged }
-                _ = try store.publishEaselCapture(choice.raster, from: job.source, destination: choice.destination, liveGeometry: choice.liveGeometry)
+                if let target = job.source.liveTarget {
+                    guard case .existing(let id, let revision) = choice.destination, id == target.easelID,
+                          revision == target.revision, let geometry = choice.liveGeometry else { throw SearchInputError.contextChanged }
+                    _ = try store.publishEaselLivePreview(choice.raster, from: job.source, liveGeometry: geometry)
+                } else {
+                    _ = try store.publishEaselCapture(choice.raster, from: job.source, destination: choice.destination, liveGeometry: choice.liveGeometry)
+                }
                 self.finish(key, job: job)
             }
             if self.jobs[key] === job { job.cancelPresentation = cancel } else { cancel() }

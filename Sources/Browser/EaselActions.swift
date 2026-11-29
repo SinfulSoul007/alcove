@@ -69,12 +69,12 @@ extension BrowserStore {
         return tab.id
     }
 
-    @discardableResult func editEasel(in tabID: UUID, expectedRevision: UUID, edits: [EaselEdit], at date: Date = Date()) throws -> Easel {
+    @discardableResult func editEasel(in tabID: UUID, expectedRevision: UUID, edits: [EaselEdit], at date: Date = Date(), beforePublish: (() -> Void)? = nil) throws -> Easel {
         try flushEaselBoardDrafts(in: tabID)
-        return try commitEaselEdits(in: tabID, expectedRevision: expectedRevision, edits: edits, at: date)
+        return try commitEaselEdits(in: tabID, expectedRevision: expectedRevision, edits: edits, at: date, beforePublish: beforePublish)
     }
     /// The draft coordinator uses this transaction primitive to avoid recursive flushing.
-    @discardableResult func commitEaselEdits(in tabID: UUID, expectedRevision: UUID, edits: [EaselEdit], at date: Date = Date()) throws -> Easel {
+    @discardableResult func commitEaselEdits(in tabID: UUID, expectedRevision: UUID, edits: [EaselEdit], at date: Date = Date(), beforePublish: (() -> Void)? = nil) throws -> Easel {
         guard let tab = tab(tabID), let route = EaselRoute.parse(tab.url), let profile = profileID(for: tabID) else { throw EaselActionError.missing }
         try requireSpaceProfile(profile)
         if let windowGroup, windowGroup.presentation(tabID: tabID, in: self) != .owned { throw EaselActionError.notPresented }
@@ -89,7 +89,7 @@ extension BrowserStore {
             refreshEaselTitles(edited, profile: profile, in: &candidate, library: &records)
         }
         candidate.setLibrary(records, for: profile)
-        try commitQuickDocument(candidate)
+        try commitQuickDocument(candidate, beforePublish: beforePublish)
         return edited
     }
 

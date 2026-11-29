@@ -188,10 +188,10 @@ import Combine
             return try commit([.replace(item)], expected: pending.context.easel.revision, name: pending.resizing ? "Resize Card" : "Move Card")
         } catch { store?.message = error.localizedDescription; reconcile(); return false }
     }
-    @discardableResult func commit(_ edits: [EaselEdit], expected: UUID, name: String) throws -> Bool {
+    @discardableResult func commit(_ edits: [EaselEdit], expected: UUID, name: String, beforePublish: (() -> Void)? = nil) throws -> Bool {
         guard isCurrentPresentation, let store, let current = context, current.easel.revision == expected else { throw EaselError.staleRevision }
         let before = current.easel
-        let after = try store.editEasel(in: tabID, expectedRevision: expected, edits: edits)
+        let after = try store.editEasel(in: tabID, expectedRevision: expected, edits: edits, beforePublish: beforePublish)
         if before != after { registerUndo(before, profileID: current.profileID, expected: after.revision, name: name) }
         reconcile(); return true
     }
@@ -219,7 +219,7 @@ import Combine
             let current = bound.easel
             guard current.id == snapshot.id, current.revision == historyRevision else { throw EaselError.staleRevision }
             let changes: [EaselEdit] = [.remove(Set(current.items.map(\.id)))] + snapshot.items.map(EaselEdit.insert) + [.rename(snapshot.title)]
-            _ = try commit(changes, expected: current.revision, name: name)
+            _ = try commit(changes, expected: current.revision, name: name, beforePublish: { self.store?.adoptEaselLiveDefinitions(snapshot, in: self.tabID) })
         } catch { store?.message = "Couldn’t undo this canvas edit. " + error.localizedDescription; reconcile() }
     }
     @discardableResult func addImage(_ raster: EaselRaster, to destination: EaselImageDestination) throws -> EaselItem {

@@ -27,10 +27,22 @@ struct EaselCaptureGeometry: Equatable, Sendable {
     let document: NSUUID, presentation: NSUUID
     let url: URL, title: String
     let spaceID: UUID?
-    init(web: WKWebView, store: BrowserStore, window: NSWindow) throws {
-        guard store.liveCaptureID(for: web) == nil, web.window === window, window.attachedSheet == nil, store.isFocusedWebsite(web),
+    let liveTarget: EaselLivePreviewTarget?
+    convenience init(web: WKWebView, store: BrowserStore, window: NSWindow) throws {
+        try self.init(web: web, store: store, window: window, liveTarget: nil)
+    }
+    convenience init(liveCapture key: EaselLivePageKey, store: BrowserStore, window: NSWindow, replacingSource: Bool) throws {
+        let target = try EaselLivePreviewTarget(key: key, store: store, window: window, replacingSource: replacingSource)
+        guard let web = target.record?.web else { throw SearchInputError.contextChanged }
+        try self.init(web: web, store: store, window: window, liveTarget: target)
+    }
+    private init(web: WKWebView, store: BrowserStore, window: NSWindow, liveTarget: EaselLivePreviewTarget?) throws {
+        let authorized = liveTarget.map { $0.isCurrent && store.isCurrentLiveCapture(web, focused: false) && store.readerSession(for: web) == nil }
+            ?? (store.liveCaptureID(for: web) == nil && store.isFocusedWebsite(web))
+        guard authorized, web.window === window, window.attachedSheet == nil,
               store.canModifyLocalMetadata, let profile = store.profileID(for: web), let url = web.url,
               ["https", "http", "file", "about"].contains(url.scheme?.lowercased() ?? "") else { throw SearchInputError.contextChanged }
+        self.liveTarget = liveTarget
         self.web = web; self.store = store; self.window = window; profileID = profile
         generation = store.easelImageGeneration(for: profile)
         document = store.documentIdentity(for: web); presentation = store.presentationIdentity(for: web)
@@ -51,6 +63,7 @@ struct EaselCaptureGeometry: Equatable, Sendable {
               web.window === window, web.url == url, store.profileID(for: web) == profileID,
               store.documentIdentity(for: web) === document, store.presentationIdentity(for: web) === presentation,
               store.isVisibleWebsite(web), renderedWeb.window === window else { return false }
+        if let liveTarget, !liveTarget.isCurrent { return false }
         if let reader { return store.readerSession(for: web) === reader && reader.isCurrent && reader.state == .ready && renderedWeb === reader.reader }
         return store.readerSession(for: web) == nil && renderedWeb === web
     }
@@ -74,7 +87,7 @@ extension BrowserStore {
     @discardableResult func publishEaselCapture(_ raster: EaselRaster, from source: EaselCaptureSource,
                                                 destination: EaselCaptureDestination,
                                                 liveGeometry: EaselCaptureGeometry? = nil) throws -> UUID {
-        guard source.store === self, source.isCurrent else { throw SearchInputError.contextChanged }
+        guard source.liveTarget == nil, source.store === self, source.isCurrent else { throw SearchInputError.contextChanged }
         if let liveGeometry {
             guard source.canCaptureLive, source.capturedViewport == liveGeometry.viewport else { throw SearchInputError.contextChanged }
         }

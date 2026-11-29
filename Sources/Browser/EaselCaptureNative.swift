@@ -36,7 +36,7 @@ extension EaselRaster {
             }
         }, preview: { source, raster, window, accept in
             let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 740, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
-            panel.title = "Save Page to Easel"; panel.isReleasedWhenClosed = false
+            panel.title = source.liveTarget == nil ? "Save Page to Easel" : "Replace Capture Source"; panel.isReleasedWhenClosed = false
             panel.contentView = NSHostingView(rootView: EaselCapturePreview(source: source, raster: raster, accept: accept))
             window.beginSheet(panel)
             return { [weak window] in
@@ -70,12 +70,23 @@ struct EaselCaptureBoard: Identifiable { let id: UUID, title: String, revision: 
     init(source: EaselCaptureSource, raster: EaselRaster) {
         self.source = source; self.raster = raster
         boards = Self.boards(from: source)
+        if let target = source.liveTarget {
+            destination = target.easelID; isLive = true
+            let region = target.definition.crop
+            crop = CGRect(x: region.x, y: region.y, width: region.width, height: region.height)
+        }
     }
     private static func boards(from source: EaselCaptureSource) -> [EaselCaptureBoard] {
-        (source.store?.library(for: source.profileID).easels ?? []).map { EaselCaptureBoard(id: $0.id, title: $0.title, revision: $0.revision) }
+        if let target = source.liveTarget, let board = target.canvas?.context?.easel {
+            return [EaselCaptureBoard(id: board.id, title: board.title, revision: target.revision)]
+        }
+        return (source.store?.library(for: source.profileID).easels ?? []).map { EaselCaptureBoard(id: $0.id, title: $0.title, revision: $0.revision) }
     }
     func refreshDestinations() throws {
         guard source.isCurrent, let store = source.store else { throw SearchInputError.contextChanged }
+        if let target = source.liveTarget {
+            destination = target.easelID; boards = Self.boards(from: source); return
+        }
         if let destination { try store.existingEaselDrafts?.flush(easelID: destination, profileID: source.profileID) }
         guard source.isCurrent else { throw SearchInputError.contextChanged }
         boards = Self.boards(from: source)
@@ -83,7 +94,10 @@ struct EaselCaptureBoard: Identifiable { let id: UUID, title: String, revision: 
     func choice() throws -> EaselCaptureChoice {
         guard source.isCurrent else { throw SearchInputError.contextChanged }
         let target: EaselCaptureDestination
-        if let destination {
+        if let replacement = source.liveTarget {
+            guard destination == replacement.easelID, isLive else { throw SearchInputError.contextChanged }
+            target = .existing(id: replacement.easelID, revision: replacement.revision)
+        } else if let destination {
             guard let board = boards.first(where: { $0.id == destination }) else { throw EaselError.staleRevision }
             target = .existing(id: board.id, revision: board.revision)
         } else { target = .new(title: name) }
@@ -122,10 +136,12 @@ private struct EaselCapturePreview: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
-                VStack(alignment: .leading, spacing: 4) { Text("Keep this page.").font(.title2.bold()); Text(source.title).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+                VStack(alignment: .leading, spacing: 4) { Text(source.liveTarget == nil ? "Keep this page." : "Choose its new view.").font(.title2.bold()); Text(source.title).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
                 Spacer()
                 Button("Cancel") { try? accept(nil) }.keyboardShortcut(.cancelAction).disabled(saving)
             }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
             HStack { Spacer(); cropPreview; Spacer() }.frame(height: 300)
             HStack {
                 Text("Drag over the preview to crop.").font(.caption).foregroundStyle(.secondary)
@@ -133,6 +149,7 @@ private struct EaselCapturePreview: View {
                 Text("\(max(1, Int(CGFloat(raster.pixelWidth) * draft.crop.width))) × \(max(1, Int(CGFloat(raster.pixelHeight) * draft.crop.height))) px").font(.caption).monospacedDigit()
                 Button("Reset Crop") { draft.crop = CGRect(x: 0, y: 0, width: 1, height: 1) }
             }
+            if source.liveTarget == nil {
             Picker("Save to", selection: $draft.destination) {
                 Text("New Easel").tag(UUID?.none)
                 ForEach(draft.boards) { Text($0.title).tag(Optional($0.id)) }
@@ -142,12 +159,24 @@ private struct EaselCapturePreview: View {
                 do { try draft.refreshDestinations(); error = nil }
                 catch { self.error = error.localizedDescription }
             }.controlSize(.small).disabled(saving)
+                Toggle("Live capture", isOn: $draft.isLive)
+                    .disabled(!source.canCaptureLive || source.capturedViewport == nil || saving)
+                Text(source.canCaptureLive && source.capturedViewport != nil
+                     ? "Play this webpage inside its Easel. It stays offline until you choose Play."
+                     : "Live capture needs a stable webpage viewport. This preview can be saved as an image.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Replace the saved source with this page and crop.").font(.callout)
+                Text(source.url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+            }
             if let error { Text(error).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                }
+            }
             Spacer(minLength: 0)
             HStack {
                 Text(source.store?.isPrivate == true ? "Private · Kept only for this browsing session" : "Saved in this page’s profile").font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button(saving ? "Saving…" : "Save to Easel") { save() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(saving)
+                Button(saving ? "Saving…" : (source.liveTarget == nil ? "Save to Easel" : "Replace Source")) { save() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).disabled(saving)
             }
         }.padding(24).frame(width: 740, height: 640)
     }
