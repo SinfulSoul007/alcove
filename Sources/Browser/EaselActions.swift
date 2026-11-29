@@ -89,8 +89,35 @@ extension BrowserStore {
             refreshEaselTitles(edited, profile: profile, in: &candidate, library: &records)
         }
         candidate.setLibrary(records, for: profile)
-        try commitQuickDocument(candidate, beforePublish: beforePublish)
+        let retiring = invalidatedEaselLivePages(in: candidate, profileID: profile, easelID: route.id)
+        guard retiring.allSatisfy({ owner, record in
+            guard let web = owner.views[record.id] else { return true }
+            return web.fullscreenState == .notInFullscreen &&
+                (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true
+        }) else { throw ProfileError.pagesClosing }
+        try commitQuickDocument(candidate, beforePublish: {
+            // Explicit preview publication and native Undo may adopt a new
+            // saved definition for the same actual document after saving.
+            beforePublish?()
+            for (owner, record) in retiring where owner.liveCapturePage(record.id) === record &&
+                !owner.retainsLiveCapture(record, in: candidate) {
+                owner.discardView(record.id); owner.revision += 1; owner.extensionBrowserStateChanged()
+            }
+        })
         return edited
+    }
+
+    /// A saved board can have distinct live presentations in several tabs and
+    /// windows. Retire only invalidated pages of this board in this profile.
+    func invalidatedEaselLivePages(in document: BrowserDocument, profileID: UUID, easelID: UUID) -> [(BrowserStore, EaselLivePageRecord)] {
+        pageStores.flatMap { owner in
+            owner.easelLivePages.values.compactMap { record in
+                guard record.profileID == profileID,
+                      owner.tab(record.key.tabID).flatMap({ EaselRoute.parse($0.url) })?.id == easelID,
+                      !owner.retainsLiveCapture(record, in: document) else { return nil }
+                return (owner, record)
+            }
+        }
     }
 
     func refreshEaselTitles(_ board: Easel, profile: UUID, in document: inout BrowserDocument, library: inout BrowserLibrary) {
