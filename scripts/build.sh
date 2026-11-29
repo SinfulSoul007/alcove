@@ -240,6 +240,43 @@ run_easel_live_controls_checks() {
     return "$result"
 }
 if [[ "${1:-}" == "easel-live-controls-test" ]]; then run_easel_live_controls_checks; exit; fi
+run_easel_live_media_binary() {
+    local media_port media_pid media_result
+    media_port="$(mktemp "$MANUAL/live-media-port.XXXXXX")"
+    python3 scripts/EaselLiveMediaFixture.py "$media_port" > "$MANUAL/live-media-fixture.log" 2>&1 &
+    media_pid=$!
+    trap 'kill "$media_pid" 2>/dev/null || true; wait "$media_pid" 2>/dev/null || true; rm -f "$media_port"' EXIT
+    for attempt in {1..500}; do [[ -s "$media_port" ]] && break; kill -0 "$media_pid" 2>/dev/null || break; sleep 0.02; done
+    [[ -s "$media_port" ]] || { cat "$MANUAL/live-media-fixture.log"; return 1; }
+    media_result=0
+    ALCOVE_LIVE_MEDIA_URL="http://127.0.0.1:$(cat "$media_port")/" "$@" || media_result=$?
+    kill "$media_pid" 2>/dev/null || true; wait "$media_pid" 2>/dev/null || true
+    rm -f "$media_port"; trap - EXIT
+    return "$media_result"
+}
+run_easel_live_media_checks() {
+    local generated fixture result=0
+    local fixtures=(EaselLiveMediaChecks QuickBrowseLifecycleChecks EaselLivePageChecks EaselLiveHandoffChecks
+        BrowserWindowHandoffChecks EaselLivePolicyChecks EaselLiveControlsChecks)
+    generated="$(mktemp -d "$MANUAL/live-media-sources.XXXXXX")"
+    python3 scripts/prepare-easel-live-checks.py "$generated" "${fixtures[@]}"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/PageOutputFixtures.swift scripts/OwnedWebsiteStores.swift scripts/OwnedExtensionControllers.swift "$generated/"*.swift -o "$MANUAL/easel-live-media-checks"
+    for fixture in "${fixtures[@]}"; do
+        case "$fixture" in
+            EaselLiveMediaChecks) run_easel_live_media_binary "$MANUAL/easel-live-media-checks" "$fixture" || result=1 ;;
+            QuickBrowseLifecycleChecks) "$MANUAL/easel-live-media-checks" "$fixture" || result=1 ;;
+            *) run_easel_capture_website_binary "$MANUAL/easel-live-media-checks" "$fixture" || result=1 ;;
+        esac
+    done
+    rm -rf "$generated"
+    return "$result"
+}
+if [[ "${1:-}" == "easel-live-media-test" ]]; then run_easel_live_media_checks; exit; fi
+run_easel_live_recovery_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/EaselLiveRecoveryChecks.swift -o "$MANUAL/easel-live-recovery-checks"
+    run_easel_live_media_binary "$MANUAL/easel-live-recovery-checks"
+}
+if [[ "${1:-}" == "easel-live-recovery-test" ]]; then run_easel_live_recovery_checks; exit; fi
 run_metadata_cached_retry_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/MetadataCachedRetryChecks.swift -o "$MANUAL/metadata-cached-retry-checks"
     "$MANUAL/metadata-cached-retry-checks"
