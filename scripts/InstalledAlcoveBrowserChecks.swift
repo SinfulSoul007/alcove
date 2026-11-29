@@ -205,7 +205,11 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         if requiresOpening { try check(!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "The disposable runner actually enables normal motion before app launch") }
         var app = try await launch(url)
         let initialPID = app.processIdentifier
+        try markOwnedPhase(app, "first-visible")
+        print("OWNED_INSTALLED_LAUNCH", initialPID, "finished", app.isFinishedLaunching, "terminated", app.isTerminated, "active", app.isActive, "hidden", app.isHidden)
         for _ in 0..<100 { if !(try nodes(app)).isEmpty { break }; await pause() }
+        let initialWindows = attribute(AXUIElementCreateApplication(initialPID), kAXWindowsAttribute) as? [AXUIElement] ?? []
+        print("OWNED_INSTALLED_INITIAL_WINDOWS", initialWindows.count, "finished", app.isFinishedLaunching, "terminated", app.isTerminated, "active", app.isActive, "hidden", app.isHidden)
         try await capture(app, "installed-first-visible")
         await pause(700); try await capture(app, "installed-welcome-next-frame")
         let firstContinue = try await find("Continue", in: app)
