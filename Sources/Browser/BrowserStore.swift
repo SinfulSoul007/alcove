@@ -175,6 +175,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var easelImageGenerations: [UUID: UUID] = [:]
     let easelCanvasViews = NSHashTable<EaselCanvasView>.weakObjects()
     var easelLivePages: [UUID: EaselLivePageRecord] = [:]
+    var easelTabCloseRequests: [UUID: EaselTabCloseRequest] = [:]
     var retainedEaselImagePreviews: EaselImagePreviewCache?
     @Published var savingEnabled = true { didSet { windowGroup?.writerStateDidChange(from: self) } }
     @Published var unlocking = false { didSet { windowGroup?.writerStateDidChange(from: self) } }
@@ -198,6 +199,9 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var websitePromptRequests: [UUID: WebsitePromptRequest] = [:]
     private(set) var tabSelectionGeneration = UUID()
     private var fullscreenSelectionRequests: [ObjectIdentifier: UUID] = [:]
+    func cancelPendingFullscreenSelection(for web: WKWebView) {
+        fullscreenSelectionRequests.removeValue(forKey: ObjectIdentifier(web))
+    }
     private let documentIDs = NSMapTable<WKWebView, NSUUID>(keyOptions: .weakMemory, valueOptions: .strongMemory)
     private let presentationIDs = NSMapTable<WKWebView, NSUUID>(keyOptions: .weakMemory, valueOptions: .strongMemory)
     func documentIdentity(for web: WKWebView) -> NSUUID {
@@ -511,8 +515,9 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         else { save() }
         return tab.id
     }
-    func close(_ id: UUID) {
+    func close(_ id: UUID, afterClosing: (() -> Void)? = nil) {
         guard flushEaselDrafts(tabID: id) else { return }
+        if beginEaselTabClose(id, afterClosing: afterClosing) { return }
         for owner in pageStores {
             if let web = owner.views[id] { owner.fullscreenSelectionRequests.removeValue(forKey: ObjectIdentifier(web)) }
         }
@@ -533,13 +538,13 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
                     }
                     return
                 }
-                self.close(id)
+                self.close(id, afterClosing: afterClosing)
             }
             return
         }
-        if quickPage(id) != nil { do { try closeQuickPage(id) } catch { message = error.localizedDescription }; return }
+        if quickPage(id) != nil { do { try closeQuickPage(id); afterClosing?() } catch { message = error.localizedDescription }; return }
         if !session.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) }), let favorite = tab(id), favorite.favorite == true {
-            update(id) { $0.url = $0.homeURL ?? $0.url; $0.title = $0.pinnedTitle ?? $0.title }; discardSharedView(id); return
+            update(id) { $0.url = $0.homeURL ?? $0.url; $0.title = $0.pinnedTitle ?? $0.title }; discardSharedView(id); afterClosing?(); return
         }
         guard let owner = session.spaces.first(where: { $0.tabs.contains(where: { $0.id == id }) })?.id else { return }
         if let tab = tab(id), tab.pinned {
@@ -549,7 +554,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
                 if let next = session.spaces[s].tabs.first(where: { $0.id != id && !$0.pinned }) { session.spaces[s].selected = next.id }
                 else { let empty = BrowserCore.Tab(); session.spaces[s].tabs.append(empty); session.spaces[s].selected = empty.id }
             }
-            save(); return
+            save(); afterClosing?(); return
         }
         if var closed = tab(id) {
             let presenter=pageStores.first(where:{$0.views[id] != nil}) ?? self
@@ -562,6 +567,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         discardSharedView(id)
         session.close(id, in: owner)
         save()
+        afterClosing?()
     }
     func togglePin(_ id: UUID) {
         if favorites.contains(where: { $0.id == id }) { _ = materializeFavorite(id) }
