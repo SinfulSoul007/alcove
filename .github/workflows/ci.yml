@@ -1,27 +1,27 @@
-name: Owned native preview and fullscreen history
+name: Owned live-card focus and extension routing
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  preview-history-ui:
+  live-focus:
     runs-on: macos-15
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Compile and run genuine fullscreen lifecycle
-        run: bash scripts/build.sh easel-live-preview-history-ui-test
+      - name: Compile and run actual native live-card focus
+        run: bash scripts/build.sh easel-live-focus-test
       - name: Retain exact native evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: live-preview-history-ui-native
+          name: live-focus-native
           if-no-files-found: error
           retention-days: 14
           path: |
-            .build/live-preview-history-ui-hosted/**/input.log
-            .build/live-preview-history-ui-hosted/**/input.json
-            .build/live-preview-history-ui-hosted/**/server.log
-            .build/live-preview-history-ui-hosted/**/screenshots/**/*
+            .build/live-focus-hosted/**/input.log
+            .build/live-focus-hosted/**/input.json
+            .build/live-focus-hosted/**/server.log
+            .build/live-focus-hosted/**/screenshots/**/*
