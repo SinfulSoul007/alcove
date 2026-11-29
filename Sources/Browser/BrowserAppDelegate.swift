@@ -96,7 +96,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                   self.registeredBrowserStore(in: window) === store,
                   store.profileID(for: web) == profile, store.presentationIdentity(for: web) === presentation,
                   document.map({ store.documentIdentity(for: web) === $0 }) ?? true,
-                  web.window === window, store.isVisibleWebsite(web), self.activeWebView === web else { return }
+                  web.window === window, store.isVisibleWebsite(web) else { return }
+            if self.activeWebView !== web {
+                // A restored live capture belongs to a native Easel parent,
+                // whose sidebar UUID deliberately has no primary WKWebView.
+                guard let id = store.liveCaptureID(for: web), let record = store.liveCapturePage(id),
+                      record.key.tabID == store.focusedID else { return }
+            }
             perform()
         }
         return true
