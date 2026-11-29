@@ -44,7 +44,7 @@ folder=Path(os.environ['ALCOVE_LIVE_COMPOSED_SCREENSHOT_DIR'])
 for kind in expected:
  try:
   record=json.loads((folder/(kind+'-window.json')).read_text());png=folder/(kind+'-window.png')
-  valid=record['case']==kind and record['method']=='SCScreenshotManager.desktopIndependentWindow' and record['screenRecordingAlreadyGranted'] is True and record['ownedProcessID']>1 and record['ownedWindowID']>0 and record['width']>=400 and record['height']>=300 and hashlib.sha256(png.read_bytes()).hexdigest()==record['sha256']
+  valid=record['case']==kind and record['method']=='SCScreenshotManager.desktopIndependentWindow' and record['contentScope']=='currentProcess' and record['permissionsRequested'] is False and record['screenRecordingStateUnchanged'] is True and record['ownedProcessID']>1 and record['ownedWindowID']>0 and record['width']>=400 and record['height']>=300 and hashlib.sha256(png.read_bytes()).hexdigest()==record['sha256']
   captures[kind]=record;captureGood=captureGood and valid
  except Exception as error:
   print('FAIL: Required owned compositor capture missing or invalid',kind,str(error),flush=True);captureGood=False

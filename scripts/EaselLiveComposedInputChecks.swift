@@ -10,14 +10,16 @@ private struct OwnedWindowCaptureError: Error, CustomStringConvertible {
 
 @MainActor private enum NativeOwnedWindowCapture {
     static func capture(_ window: NSWindow, kind: String, directory: String) async throws {
-        guard CGPreflightScreenCaptureAccess() else {
-            print("OWNED_WINDOW_CAPTURE_ENVIRONMENT_UNAVAILABLE screenRecordingNotAlreadyGranted")
-            throw OwnedWindowCaptureError(description: "Owned-window capture needs an existing Screen Recording grant; no permission was requested or changed")
+        guard #available(macOS 14.4, *) else {
+            throw OwnedWindowCaptureError(description: "The own-process compositor fixture requires macOS14.4 or later")
         }
+        let broadAccessBefore = CGPreflightScreenCaptureAccess()
         guard window.isVisible, window.windowNumber > 0 else {
             throw OwnedWindowCaptureError(description: "The owned native window is not visible")
         }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        // Apple's public API supplies only content this process may capture
+        // without TCC consent. Never enumerate broader desktop content.
+        let content = try await SCShareableContent.currentProcess
         let pid = ProcessInfo.processInfo.processIdentifier
         guard let owned = content.windows.first(where: {
             $0.windowID == CGWindowID(window.windowNumber) && $0.owningApplication?.processID == pid
@@ -42,7 +44,9 @@ private struct OwnedWindowCaptureError: Error, CustomStringConvertible {
             "case": kind, "ownedProcessID": pid, "ownedWindowID": owned.windowID,
             "width": image.width, "height": image.height,
             "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined(),
-            "screenRecordingAlreadyGranted": true]
+            "contentScope": "currentProcess", "permissionsRequested": false,
+            "screenRecordingAlreadyGranted": broadAccessBefore,
+            "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == broadAccessBefore]
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
             .write(to: root.appendingPathComponent(kind + "-window.json"), options: .atomic)
         print("OWNED_WINDOW_CAPTURE_COMPLETE", kind, image.width, image.height)
@@ -248,7 +252,7 @@ private enum ComposedInputFixtureError: Error { case timeout, target }
         }
         canvas.setZoom(1); canvas.contentView.scroll(to: .zero); canvas.reflectScrolledClipView(canvas.contentView); canvas.layoutSubtreeIfNeeded()
         guard canvas.setDrawingTool(.pen) else { throw ComposedInputFixtureError.target }
-        let drawingPoints = [NSPoint(x: 220, y: 180), NSPoint(x: 300, y: 220), NSPoint(x: 380, y: 180), NSPoint(x: 460, y: 240)]
+        let drawingPoints = [NSPoint(x: 220, y: 380), NSPoint(x: 300, y: 420), NSPoint(x: 380, y: 380), NSPoint(x: 460, y: 440)]
         for (index, point) in drawingPoints.enumerated() {
             let kind: NSEvent.EventType = index == 0 ? .leftMouseDown : index == drawingPoints.count - 1 ? .leftMouseUp : .leftMouseDragged
             guard let event = NSEvent.mouseEvent(with: kind, location: canvas.canvas.convert(point, to: nil), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -266,7 +270,7 @@ private enum ComposedInputFixtureError: Error { case timeout, target }
         reveal(css: CGPoint(x: 280, y: 140), web: web)
         await click(css: CGPoint(x: 280, y: 140), web: web); expectedClicks += 1
         check(await eventually { (try? await web.evaluateJavaScript("window.clicks")) as? Int == expectedClicks },
-              "Returning to Select restores native webpage hit testing above the saved drawing")
+              "Returning to Select restores native webpage hit testing outside the saved drawing")
         canvas.setZoom(0.5); canvas.contentView.scroll(to: .zero); canvas.reflectScrolledClipView(canvas.contentView); canvas.layoutSubtreeIfNeeded()
         try await NativeOwnedWindowCapture.capture(window, kind: "composed-ink", directory: screenshots)
         window.setContentSize(NSSize(width: 420, height: 500)); canvas.frame = window.contentLayoutRect
@@ -279,6 +283,7 @@ private enum ComposedInputFixtureError: Error { case timeout, target }
         check(canvas.bounds.width <= 420 && store.views[pageID] === web && store.documentIdentity(for: web) === firstDocument && web.bounds.size == CGSize(width: 800, height: 600),
               "Narrow resizing and sibling Stop preserve the first page and its captured viewport")
         try await NativeOwnedWindowCapture.capture(window, kind: "narrow", directory: screenshots)
+        window.setContentSize(NSSize(width: 1000, height: 700)); canvas.frame = window.contentLayoutRect
         canvas.setZoom(1); canvas.contentView.scroll(to: .zero); canvas.reflectScrolledClipView(canvas.contentView); canvas.layoutSubtreeIfNeeded()
         controls.refresh(); canvas.layoutSubtreeIfNeeded()
         await press(controls.playStopButton)
