@@ -15,7 +15,7 @@ flags=(-sdk "$sdk" -target "$arch-apple-macosx14.0" -module-cache-path "$manual/
 xcrun swiftc "${flags[@]}" -emit-module -emit-library -module-name BrowserCore Sources/BrowserCore/*.swift -o "$manual/libBrowserCore.dylib" -emit-module-path "$manual/BrowserCore.swiftmodule"
 sources=()
 for source in Sources/Browser/*.swift; do [[ "$source" == Sources/Browser/main.swift ]] || sources+=("$source"); done
-xcrun swiftc "${flags[@]}" -parse-as-library -warnings-as-errors -I "$manual" -L "$manual" -lBrowserCore -Xlinker -rpath -Xlinker "$manual" "${sources[@]}" scripts/OwnedWebsiteStores.swift scripts/EaselLiveLiveFocusChecks.swift -o "$app/Contents/MacOS/LiveFocus"
+xcrun swiftc "${flags[@]}" -parse-as-library -warnings-as-errors -I "$manual" -L "$manual" -lBrowserCore -Xlinker -rpath -Xlinker "$manual" "${sources[@]}" scripts/OwnedWebsiteStores.swift scripts/OwnedExtensionControllers.swift scripts/EaselLiveFocusChecks.swift -o "$app/Contents/MacOS/LiveFocus"
 codesign --force --sign - "$app"
 port="$(mktemp "$manual/port.XXXXXX")"
 python3 scripts/ReaderFixture.py "$port" > "$manual/server.log" 2>&1 &
