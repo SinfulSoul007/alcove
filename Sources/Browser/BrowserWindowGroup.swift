@@ -172,12 +172,21 @@ final class BrowserWindowGroup {
         let live = liveStore(forTab: tabID)
         let previousID = live?.windowGroupID ?? workspace.assignedWindow(for: tabID)
         guard store.extensionPopupProfileID == nil || previousID == id || allowPopupTransfer else { return false }
+        let captureOwners = stores.filter { member in member !== store && member.easelLivePages.values.contains(where: { $0.key.tabID == tabID }) }
+        guard captureOwners.count <= 1, captureOwners.allSatisfy({ $0.canMoveEaselLivePages(tabID: tabID, profile: profile, to: store) }) else { return false }
         if let previous = live, previous !== store {
             guard let web = previous.views[tabID], web.fullscreenState == .notInFullscreen,
                   (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true else { return false }
             guard previous.moveView(tabID, profile: profile, to: store) else { return false }
         }
+        let beforeClaim = workspace
         let claimed = workspace.claim(tabID, for: id)
+        if claimed {
+            for previous in captureOwners where !previous.moveEaselLivePages(tabID: tabID, profile: profile, to: store) {
+                workspace = beforeClaim
+                return false
+            }
+        }
         if claimed {
             // A new window can already have the assignment before its first view is mounted.
             for member in stores where member !== store { member.removeFromSplit(tabID) }
@@ -201,6 +210,8 @@ final class BrowserWindowGroup {
     func canClaimPresentation(tabID: UUID, in store: BrowserStore) -> Bool {
         guard containsPrimary(store), let profile = spaceProfile(forTab: tabID), !store.profileUnavailable(profile),
               store.extensionPopupProfileID == nil || store.extensionPopupProfileID == profile else { return false }
+        let captureOwners = stores.filter { member in member !== store && member.easelLivePages.values.contains(where: { $0.key.tabID == tabID }) }
+        guard captureOwners.count <= 1, captureOwners.allSatisfy({ $0.canMoveEaselLivePages(tabID: tabID, profile: profile, to: store) }) else { return false }
         guard let live = liveStore(forTab: tabID), live !== store else { return true }
         guard let web = live.views[tabID], web.fullscreenState == .notInFullscreen,
               (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true else { return false }
@@ -240,6 +251,16 @@ final class BrowserWindowGroup {
 
     private func handOffPages(from closing: BrowserStore) {
         let survivors = workspace.windows.compactMap { members[$0.id]?.store }.filter { $0.extensionPopupProfileID == nil }
+        for tabID in Set(closing.easelLivePages.values.map { $0.key.tabID }) {
+            guard let profile = spaceProfile(forTab: tabID), !closing.profileUnavailable(profile),
+                  let destination = survivors.first(where: { $0.visiblePaneIDs.contains(tabID) }) ?? survivors.first(where: { $0.windowGroupID == workspace.focusedWindowID }),
+                  let id = destination.windowGroupID,
+                  closing.canMoveEaselLivePages(tabID: tabID, profile: profile, to: destination) else { continue }
+            let beforeClaim = workspace
+            if workspace.claim(tabID, for: id), !closing.moveEaselLivePages(tabID: tabID, profile: profile, to: destination) {
+                workspace = beforeClaim
+            }
+        }
         for tabID in Array(closing.views.keys) {
             guard let profile = spaceProfile(forTab: tabID), !closing.profileUnavailable(profile) else { continue }
             let destination = survivors.first { $0.visiblePaneIDs.contains(tabID) }

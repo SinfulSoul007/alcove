@@ -30,7 +30,7 @@ for name in sys.argv[2:]:
         raise SystemExit("Unsupported main signature: " + name)
     call = ("try " if "throws" in modifiers else "") + ("await " if "async" in modifiers else "")
     cases.append('        case "' + name + '": ' + call + name + '.main()')
-    (destination / source.name).write_text(text.replace("@main ", "", 1))
+    (destination / source.name).write_text(re.sub(r"@main(?=\s+struct\s+" + name + r"\b)", "", text, count=1))
     receipt[str(source)] = hashlib.sha256(data).hexdigest()
 
 (destination / "RunFocusedEaselChecks.swift").write_text("""import Foundation
