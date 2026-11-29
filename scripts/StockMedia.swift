@@ -31,7 +31,7 @@ import WebKit
             print("STOCK_STATE",regular ? "regular":"prohibited",stage,state.rawValue,dom ?? "nil","mounted",web.window != nil)
         }
         func play() async throws {
-            _ = try await web.callAsyncJavaScript("const a=document.getElementById('player');a.volume=0;await a.play();return true;",contentWorld:.page)
+            _ = try await web.callAsyncJavaScript("const a=document.getElementById('player');a.volume=0.001;await a.play();return true;",contentWorld:.page)
             for _ in 0..<500 {
                 if (try? await web.evaluateJavaScript("(()=>{const a=document.getElementById('player');return !a.paused && a.readyState>=3 && a.currentTime>0.05})()")) as? Bool == true {return}
                 try await Task.sleep(for:.milliseconds(20))
