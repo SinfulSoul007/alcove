@@ -40,6 +40,24 @@ private enum EaselLivePreviewError: LocalizedError {
 }
 
 extension BrowserStore {
+    /// Freeze document ownership at acceptance, before the coordinator queues
+    /// any work. This prospective plan writes neither an asset nor metadata;
+    /// publication still uses the normal transaction after native return.
+    func prepareEaselLivePreviewReturn(_ raster: EaselRaster, from source: EaselCaptureSource,
+                                      liveGeometry: EaselCaptureGeometry) throws -> EaselLiveEditPreparation? {
+        guard source.store === self, source.isCurrent, source.canCaptureLive,
+              source.capturedViewport == liveGeometry.viewport, let target = source.liveTarget,
+              target.isCurrent, target.canvas != nil, target.record != nil,
+              target.replacingSource || liveGeometry.crop == target.definition.crop else { throw SearchInputError.contextChanged }
+        guard hasFullscreenEaselLivePages(profileID: source.profileID, easelID: target.easelID) else { return nil }
+        let content = try liveGeometry.content(assetID: UUID(), raster: raster,
+            sourceURL: source.attributionURL, sourceTitle: source.title)
+        let item = try EaselItem(id: target.original.id, frame: target.original.frame, content: content)
+        let plan = try plannedEaselEdits(in: target.key.tabID, expectedRevision: target.revision, edits: [.replace(item)])
+        guard easelEditNeedsFullscreenReturn(plan) else { return nil }
+        return try prepareEaselLivePageReturn(plan)
+    }
+
     @discardableResult func publishEaselLivePreview(_ raster: EaselRaster, from source: EaselCaptureSource,
                                                    liveGeometry: EaselCaptureGeometry) throws -> EaselItem {
         guard source.store === self, source.isCurrent, source.canCaptureLive,
