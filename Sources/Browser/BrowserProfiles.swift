@@ -248,6 +248,7 @@ extension BrowserStore {
     var activeProfile: BrowserProfile { profiles.first(where: { $0.id == activeProfileID }) ?? .defaultProfile }
     var profileDataOperationInProgress: Bool { clearingData || deletingProfileID != nil || (!isPrivate && !ProfileDataOperations.shared.activeIDs.isEmpty) }
     func profileID(for tabID: UUID) -> UUID? {
+        if let record = liveCapturePage(tabID) { return record.profileID }
         if isPrivate { return tab(tabID) == nil ? nil : BrowserProfile.defaultID }
         return session.spaces.first(where: { $0.tabs.contains(where: { $0.id == tabID }) })?.effectiveProfileID ?? profileLibraries.first(where: { $0.library.favoriteTabs?.contains(where: { $0.id == tabID }) == true })?.profileID ?? quickProfileID(tabID)
     }
@@ -258,6 +259,9 @@ extension BrowserStore {
     func spaceID(for web: WKWebView) -> UUID? {
         if let peek = peekState(for: web) { return peek.spaceID }
         guard let id = views.first(where: { $0.value === web })?.key else { return nil }
+        if let record = liveCapturePage(id) {
+            return session.spaces.first(where: { $0.tabs.contains(where: { $0.id == record.key.tabID }) })?.id
+        }
         if let quick = quickPage(id), let profile = quickProfileID(id) {
             return session.spaces.first(where: { $0.id == quick.intendedSpaceID && (isPrivate || $0.effectiveProfileID == profile) })?.id
         }
@@ -299,6 +303,7 @@ extension BrowserStore {
         preferences = prepared.preferences
     }
     func documentDidChange() {
+        reconcileEaselLivePages()
         reconcileSearchInputContext(); pruneQuickActivity(); quickPagesDidChange?(); refreshBoosts(); extensionHosting?.refresh(); cancelInvalidExtensionNavigations()
     }
     func commitProfileDocument(_ candidate: BrowserDocument, discarding ids: [UUID] = [], resetting spaceID: UUID? = nil, beforePublish: (() -> Void)? = nil) throws {

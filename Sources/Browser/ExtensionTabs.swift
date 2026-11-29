@@ -181,7 +181,10 @@ struct NativeExtensionTabState:Equatable {
         else {
             guard let address = store.tab(key.id)?.url, !EaselRoute.isNative(address) else { return nil }
             guard store.profileID(for:key.id) == (store.isPrivate ? BrowserProfile.defaultID : key.profileID) else {return nil}
-            if let group = store.windowGroup, store.quickPage(key.id) == nil, group.extensionPresenter(for: key.id) !== store { return nil }
+            if let capture = store.liveCapturePage(key.id) {
+                guard !capture.isRetiring, store.ownsLiveCapture(capture), store.views[key.id] === web else { return nil }
+                if let group = store.windowGroup, group.extensionPresenter(for: capture.key.tabID) !== store { return nil }
+            } else if let group = store.windowGroup, store.quickPage(key.id) == nil, group.extensionPresenter(for: key.id) !== store { return nil }
         }
         return store
     }
@@ -241,7 +244,10 @@ struct NativeExtensionTabState:Equatable {
     func activate(for context:WKWebExtensionContext,completionHandler:@escaping(Error?)->Void) {
         guard let store = live(context),let window = browserWindow else {completionHandler(ExtensionHostError.stale);return}
         if !key.isPeek {
-            if store.quickPage(key.id) != nil {store.focusedQuickPageID = key.id;store.quickPageRequested?(key.id)}
+            if let capture = store.liveCapturePage(key.id) {
+                do { try store.activateExtensionTab(capture.key.tabID, profileID: capture.profileID) }
+                catch { completionHandler(error); return }
+            } else if store.quickPage(key.id) != nil {store.focusedQuickPageID = key.id;store.quickPageRequested?(key.id)}
             else {
                 do {try store.activateExtensionTab(key.id,profileID:store.isPrivate ? BrowserProfile.defaultID : key.profileID)}
                 catch {completionHandler(error);return}
@@ -255,6 +261,14 @@ struct NativeExtensionTabState:Equatable {
     }
     func close(for context:WKWebExtensionContext,completionHandler:@escaping(Error?)->Void) {
         guard let store = live(context) else {completionHandler(ExtensionHostError.stale);return}
+        if !key.isPeek, let capture = store.liveCapturePage(key.id) {
+            Task { @MainActor [weak host] in
+                let closed = await store.stopEaselCapture(capture.key)
+                host?.synchronizeBrowserState()
+                completionHandler(closed ? nil : ExtensionHostError.native("Exit the live page's fullscreen before closing it."))
+            }
+            return
+        }
         do {
             if key.isPeek {guard let peek = store.peekPages.first(where:{$0.value.id == key.id})?.key else {throw ExtensionHostError.stale};store.closePeek(in:peek)}
             else if store.quickPage(key.id) != nil {try store.closeQuickPage(key.id)}

@@ -15,7 +15,7 @@ destination = Path(sys.argv[1])
 destination.mkdir(parents=True, exist_ok=True)
 cases, receipt = [], {}
 for name in sys.argv[2:]:
-    if not re.fullmatch(r"Easel[A-Za-z]+Checks", name):
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9]*Checks", name):
         raise SystemExit("Invalid fixture name")
     source = Path("scripts") / (name + ".swift")
     data = source.read_bytes()

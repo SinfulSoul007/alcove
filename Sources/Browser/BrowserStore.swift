@@ -172,6 +172,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var easelAssetStores: [UUID: EaselAssetStore] = [:]
     var easelImageGenerations: [UUID: UUID] = [:]
     let easelCanvasViews = NSHashTable<EaselCanvasView>.weakObjects()
+    var easelLivePages: [UUID: EaselLivePageRecord] = [:]
     var retainedEaselImagePreviews: EaselImagePreviewCache?
     @Published var savingEnabled = true { didSet { windowGroup?.writerStateDidChange(from: self) } }
     @Published var unlocking = false { didSet { windowGroup?.writerStateDidChange(from: self) } }
@@ -674,6 +675,12 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
     }
     func update(_ id: UUID, change: (inout BrowserCore.Tab) -> Void) {
+        if let record = liveCapturePage(id) {
+            var value = record.tab; change(&value)
+            guard liveCapturePage(id) === record else { return }
+            value.id = record.id; record.tab = value
+            revision += 1; extensionBrowserStateChanged(); return
+        }
         guard let profile = profileID(for: id), var value = tab(id) else { return }
         change(&value)
         if let page = quickPage(id) {
@@ -694,10 +701,12 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         mutateLibrary(for: profile) { $0.favoriteTabs = shelf }; save()
     }
     func tab(_ id: UUID) -> BrowserCore.Tab? {
-        session.spaces.flatMap(\.tabs).first { $0.id == id } ?? profileLibraries.compactMap { $0.library.favoriteTabs?.first(where: { $0.id == id }) }.first ?? quickPage(id)?.tab
+        if let record = liveCapturePage(id) { return record.tab }
+        return session.spaces.flatMap(\.tabs).first { $0.id == id } ?? profileLibraries.compactMap { $0.library.favoriteTabs?.first(where: { $0.id == id }) }.first ?? quickPage(id)?.tab
     }
     func view(for id: UUID, configuration: WKWebViewConfiguration? = nil,
-              restoringInteractionState interactionState: Any? = nil, retaining sourceID: UUID? = nil) -> WKWebView {
+              restoringInteractionState interactionState: Any? = nil, retaining sourceID: UUID? = nil,
+              deferringInitialNavigation: Bool = false) -> WKWebView {
         if EaselRoute.isNative(tab(id)?.url ?? "") {
             let isolated = WKWebViewConfiguration()
             isolated.websiteDataStore = .nonPersistent()
@@ -717,7 +726,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
         let web = SplitDropWebView(frame: .zero, configuration: config)
         registerView(web, for: id, profile: profile)
-        if !profileUnavailable(profile), let value = tab(id)?.url, !value.isEmpty, let url = URL(string: value) {
+        if !deferringInitialNavigation, !profileUnavailable(profile), let value = tab(id)?.url, !value.isEmpty, let url = URL(string: value) {
             if let interactionState { web.interactionState = interactionState }
             else if configuration == nil,url.scheme?.lowercased() == "webkit-extension" {restoreSavedExtensionTab(id,url:url,placeholder:web,profileID:profile)}
             else {web.load(URLRequest(url:url))}

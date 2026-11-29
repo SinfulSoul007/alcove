@@ -37,6 +37,7 @@ extension BrowserStore {
     }
     func isFocusedWebsite(_ web: WKWebView) -> Bool {
         guard let window = web.window, window.isKeyWindow || window.attachedSheet?.isKeyWindow == true else { return false }
+        if liveCaptureID(for: web) != nil { return isCurrentLiveCapture(web, focused: true) }
         return isVisibleWebsite(web)
     }
     func isVisibleWebsite(_ web: WKWebView) -> Bool {
@@ -47,6 +48,7 @@ extension BrowserStore {
     func isCurrentWebsite(_ web: WKWebView) -> Bool {
         guard !isShuttingDown,
               let profile = profileID(for: web), !profileUnavailable(profile) else { return false }
+        if liveCaptureID(for: web) != nil { return isCurrentLiveCapture(web, focused: false) }
         if let context = quickContext(for: web) {
             if let peek = quickPeekView(context.id) { return web === peek }
             return views[context.id] === web

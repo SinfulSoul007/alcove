@@ -28,7 +28,7 @@ struct EaselCaptureGeometry: Equatable, Sendable {
     let url: URL, title: String
     let spaceID: UUID?
     init(web: WKWebView, store: BrowserStore, window: NSWindow) throws {
-        guard web.window === window, window.attachedSheet == nil, store.isFocusedWebsite(web),
+        guard store.liveCaptureID(for: web) == nil, web.window === window, window.attachedSheet == nil, store.isFocusedWebsite(web),
               store.canModifyLocalMetadata, let profile = store.profileID(for: web), let url = web.url,
               ["https", "http", "file", "about"].contains(url.scheme?.lowercased() ?? "") else { throw SearchInputError.contextChanged }
         self.web = web; self.store = store; self.window = window; profileID = profile
@@ -123,7 +123,7 @@ extension BrowserStore {
 
 extension BrowserStore {
     func canCapturePage(_ web: WKWebView) -> Bool {
-        guard !isShuttingDown, canModifyLocalMetadata, let profile = profileID(for: web),
+        guard liveCaptureID(for: web) == nil, !isShuttingDown, canModifyLocalMetadata, let profile = profileID(for: web),
               !profileUnavailable(profile), web.url != nil, web.window != nil else { return false }
         return readerSession(for: web).map { $0.isCurrent && $0.state == .ready } ?? true
     }

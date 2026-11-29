@@ -86,6 +86,14 @@ import BrowserCore
                         for tab in tabs where seen.insert(tab.id).inserted {
                             if let group = client.windowGroup, group.extensionPresenter(for: tab.id) !== client { continue }
                             append(tab.id,false,client.views[tab.id],tab.title,tab.url,tab.pinned)
+                            if EaselRoute.isNative(tab.url), let board = client.easelContext(for: tab.id)?.easel {
+                                for item in board.items {
+                                    guard let child = client.liveCapturePage(for: EaselLivePageKey(tabID: tab.id, itemID: item.id)),
+                                          child.profileID == localProfileID, !child.isRetiring, client.ownsLiveCapture(child),
+                                          let web = child.web, client.views[child.id] === web else { continue }
+                                    append(child.id,false,web,child.tab.title,child.tab.url,false)
+                                }
+                            }
                         }
                         if let peek = client.peekPages[.primary],peek.profileID == localProfileID {append(peek.id,true,peek.web,peek.web.title ?? "Peek",peek.web.url?.absoluteString ?? peek.requestedURL?.absoluteString ?? "",false)}
                     case .quick(let id):

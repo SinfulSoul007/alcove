@@ -87,6 +87,10 @@ extension BrowserStore {
                 persistedProfileIDs = Set((candidate.profiles ?? []).map(\.id))
                 if document != nil {
                     for id in Array(views.keys) {
+                        if let record = liveCapturePage(id) {
+                            if !retainsLiveCapture(record, in: candidate) { discardView(id) }
+                            continue
+                        }
                         let owner = candidate.session.spaces.first(where: { $0.tabs.contains(where: { $0.id == id }) })
                         let quickOwner = candidate.profileLibraries?.first(where: { $0.library.quickPages?.contains(where: { $0.id == id }) == true })
                         let favoriteOwner = candidate.profileLibraries?.first(where: { $0.library.favoriteTabs?.contains(where: { $0.id == id }) == true })
@@ -173,6 +177,7 @@ extension BrowserStore {
         Task { do { try await clearProfileData(profileID) } catch { message = error.localizedDescription } }
     }
     func discardView(_ id: UUID) {
+        forgetEaselLivePage(id)
         guard let web = views.removeValue(forKey: id) else { return }
         let closing = viewProfileIDs[id].map{ClosingProfilePage(web,profileID:$0,extensionIdentifier:extensionPopupOwners.object(forKey:web).map{String($0)})}
         invalidateDocumentIdentity(for: web); BoostRuntime.forget(web)
@@ -185,6 +190,7 @@ extension BrowserStore {
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard views.values.contains(where: { $0 === webView }) else { return }
+        restoreEaselLiveScroll(webView)
         loadSiteIcon(webView)
         if !isPrivate, let url = webView.url?.absoluteString, let owner = profileID(for: webView), clearingProfileID != owner {
             mutateLibrary(for: owner) { $0.record(title: webView.title ?? url, url: url) }; save()

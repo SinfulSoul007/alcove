@@ -110,7 +110,7 @@ run_easel_capture_website_binary() {
     for attempt in {1..500}; do [[ -s "$capture_port" ]] && break; kill -0 "$capture_pid" 2>/dev/null || break; sleep 0.02; done
     [[ -s "$capture_port" ]] || { cat "$MANUAL/capture-fixture.log"; return 1; }
     capture_result=0
-    ALCOVE_CAPTURE_FIXTURE_URL="http://127.0.0.1:$(cat "$capture_port")/" "$@" || capture_result=$?
+    ALCOVE_CAPTURE_FIXTURE_URL="http://127.0.0.1:$(cat "$capture_port")/" ALCOVE_LIVE_FIXTURE_URL="http://127.0.0.1:$(cat "$capture_port")/" "$@" || capture_result=$?
     kill "$capture_pid" 2>/dev/null || true; wait "$capture_pid" 2>/dev/null || true
     rm -f "$capture_port"; trap - EXIT
     return "$capture_result"
@@ -176,6 +176,30 @@ run_easel_live_capture_checks() {
     return "$result"
 }
 if [[ "${1:-}" == "easel-live-capture-test" ]]; then run_easel_live_capture_checks; exit; fi
+run_easel_live_page_checks() {
+    local generated fixture result=0
+    local fixtures=(EaselLivePageChecks EaselLiveNormalPageChecks MetadataCachedRetryChecks EaselLivePolicyChecks EaselReviewExtensionChecks
+        EaselLiveCaptureStoreChecks EaselLiveCapturePipelineChecks EaselLiveCaptureNativeChecks
+        EaselCaptureChecks EaselCaptureCoordinatorChecks EaselCaptureWebsiteChecks
+        EaselImagePublicationChecks EaselImagePreviewChecks EaselExportCoreChecks
+        EaselExportRenderChecks EaselExportWebsiteChecks EaselExportStoreChecks
+        EaselReviewHistoryChecks EaselReviewCaptureRefreshChecks)
+    generated="$(mktemp -d "$MANUAL/live-page-sources.XXXXXX")"
+    python3 scripts/prepare-easel-live-checks.py "$generated" "${fixtures[@]}"
+    cp "$generated/original-fixture-sha256.json" "$MANUAL/live-page-fixture-sha256.json"
+    cp scripts/Fixtures/Easel16Bit.png "$MANUAL/Easel16Bit.png"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/PageOutputFixtures.swift scripts/OwnedWebsiteStores.swift scripts/OwnedExtensionControllers.swift "$generated/"*.swift -o "$MANUAL/easel-live-page-checks"
+    for fixture in "${fixtures[@]}"; do
+        case "$fixture" in
+            EaselCaptureWebsiteChecks|EaselLivePageChecks|EaselLiveNormalPageChecks|EaselLivePolicyChecks)
+                run_easel_capture_website_binary "$MANUAL/easel-live-page-checks" "$fixture" || result=1 ;;
+            *) "$MANUAL/easel-live-page-checks" "$fixture" || result=1 ;;
+        esac
+    done
+    rm -rf "$generated"
+    return "$result"
+}
+if [[ "${1:-}" == "easel-live-page-test" ]]; then run_easel_live_page_checks; exit; fi
 run_metadata_cached_retry_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/MetadataCachedRetryChecks.swift -o "$MANUAL/metadata-cached-retry-checks"
     "$MANUAL/metadata-cached-retry-checks"

@@ -32,6 +32,9 @@ import BrowserCore
     var layerIndex = 0
     private(set) var noteView: EaselNoteTextView?
     private(set) var imageContent: EaselImageCardContent?
+    private(set) var liveContent: EaselLiveCardContent?
+    private var livePageID: UUID?
+    var allowsLiveInput: Bool { owner?.drawingTool == .select && isCurrent }
     private var imageSource: NSButton?
     private weak var owner: EaselCanvasView?
     private let textScroll = NSScrollView()
@@ -131,6 +134,10 @@ import BrowserCore
             imageSource?.toolTip = url; imageSource?.isHidden = url == nil
             imageSource?.setAccessibilityLabel(title ?? "Open image source")
             setAccessibilityLabel(title.map { "Image from " + $0 } ?? "Image card")
+            if case .liveCapture = item.content,
+               let record = store.liveCapturePage(for: EaselLivePageKey(tabID: owner.tabID, itemID: itemID)), !record.isRetiring {
+                mountLivePage(record, store: store)
+            }
         case .drawing(let value):
             drawing = value; savedItem = item; updateDrawingHandles()
             setAccessibilityLabel(value.kind.rawValue.capitalized + " drawing")
@@ -144,6 +151,7 @@ import BrowserCore
         textScroll.frame = NSRect(x: 12, y: 30, width: max(1, bounds.width - 24), height: max(1, bounds.height - 42))
         linkButton?.frame = NSRect(x: 16, y: 38, width: max(1, bounds.width - 32), height: max(1, bounds.height - 54))
         imageContent?.frame = NSRect(x: 12, y: 30, width: max(1, bounds.width - 24), height: max(1, bounds.height - (imageSource?.isHidden == false ? 60 : 42)))
+        liveContent?.frame = imageContent?.frame ?? .zero
         imageSource?.frame = NSRect(x: 12, y: bounds.height - 27, width: max(1, bounds.width - 36), height: 18)
         if let noteView { noteView.setFrameSize(NSSize(width: max(1, textScroll.contentSize.width), height: max(noteView.frame.height, textScroll.contentSize.height))) }
     }
@@ -159,6 +167,21 @@ import BrowserCore
         NSColor.controlBackgroundColor.withAlphaComponent(0.96).setFill()
         let shape = NSBezierPath(roundedRect: bounds.insetBy(dx: 1.5, dy: 1.5), xRadius: 12, yRadius: 12); shape.fill()
         (isSelected ? accent : NSColor.separatorColor).setStroke(); shape.lineWidth = isSelected ? 2 : 1; shape.stroke()
+    }
+    func mountLivePage(_ record: EaselLivePageRecord, store: BrowserStore) {
+        guard record.key.itemID == itemID, record.key.tabID == owner?.tabID else { return }
+        let host = liveContent ?? EaselLiveCardContent(card: self)
+        liveContent = host; livePageID = record.id
+        if host.superview !== self { addSubview(host, positioned: .above, relativeTo: imageContent) }
+        imageContent?.isHidden = true
+        host.frame = imageContent?.frame ?? .zero
+        host.mount(record, store: store)
+        needsLayout = true; layoutSubtreeIfNeeded()
+    }
+    func livePageStopped(_ pageID: UUID) {
+        guard livePageID == pageID else { return }
+        liveContent?.removeFromSuperview(); liveContent = nil; livePageID = nil
+        imageContent?.isHidden = false
     }
     private func updateDrawingHandles() {
         guard drawing != nil else { return }

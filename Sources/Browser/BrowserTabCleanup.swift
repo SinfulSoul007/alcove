@@ -54,6 +54,7 @@ extension BrowserStore {
         var protected = pendingTabSuspensionExclusions ?? []
         protected.formUnion(fullscreenPageIDs)
         protected.formUnion(visiblePaneIDs)
+        protected.formUnion(easelLivePages.values.filter { visiblePaneIDs.contains($0.key.tabID) }.map(\.id))
         protected.formUnion(splitGroups.flatMap(\.tabIDs))
         if let windowGroup { protected.formUnion(windowGroup.protectedPaneIDs) }
         return protected
