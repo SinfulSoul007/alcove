@@ -1,10 +1,10 @@
-name: Owned live item navigation
+name: Owned shared-window item actions
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  item-navigation:
+  shared-item:
     runs-on: macos-15
     timeout-minutes: 25
     steps:
@@ -12,15 +12,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Compile and run genuine fullscreen lifecycle
-        run: bash scripts/run-easel-live-item-navigation.sh
+        run: bash scripts/run-easel-live-shared-item.sh
       - name: Retain exact native evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: live-item-navigation-native
+          name: live-shared-item-native
           if-no-files-found: error
           retention-days: 14
           path: |
-            .build/live-item-navigation-hosted/**/input.log
-            .build/live-item-navigation-hosted/**/input.json
-            .build/live-item-navigation-hosted/**/server.log
+            .build/live-shared-item-hosted/**/input.log
+            .build/live-shared-item-hosted/**/input.json
+            .build/live-shared-item-hosted/**/server.log
