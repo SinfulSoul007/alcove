@@ -12,7 +12,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Compile and run genuine fullscreen lifecycle
-        run: bash scripts/run-easel-live-preview-history-ui.sh
+        run: bash scripts/build.sh easel-live-preview-history-ui-test
       - name: Retain exact native evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
