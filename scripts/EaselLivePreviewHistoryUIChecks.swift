@@ -99,7 +99,7 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
         func require(_ label: String, _ condition: () async -> Bool) async throws {
             guard await eventually(condition) else { throw PreviewHistoryUIError.timeout(label) }
         }
-        func shortcut(_ window: NSWindow, redo: Bool = false) -> Bool {
+        func nativeHistoryAction(_ window: NSWindow, redo: Bool = false) -> Bool {
             let edit = NSApp.mainMenu?.items.first { $0.title == "Edit" }?.submenu
             let redoItem = edit?.items.first { $0.action == #selector(EaselCanvasDocumentView.redo(_:)) }
             let enabledBeforeUpdate = redoItem?.isEnabled == true
@@ -111,14 +111,18 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
             print("NATIVE_MENU_ROUTE", redo ? "Redo" : "Undo", "active", NSApp.isActive, "key", window.isKeyWindow,
                   "firstResponder", String(describing: window.firstResponder), "redoEnabledBeforeUpdate", enabledBeforeUpdate, "redoEnabled", redoItem?.isEnabled == true,
                   "target", String(describing: target), "valid", redoItem.map { (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem($0) == true } == true)
+            guard NSApp.isActive, window.isKeyWindow else { return false }
             if redo {
-                guard redoItem?.keyEquivalent.lowercased() == "z", redoItem?.keyEquivalentModifierMask == [.command, .shift] else { return false }
+                guard let edit, let redoItem, redoItem.isEnabled,
+                      redoItem.keyEquivalent.lowercased() == "z", redoItem.keyEquivalentModifierMask == [.command, .shift],
+                      let index = edit.items.firstIndex(where: { $0 === redoItem }) else { return false }
+                // The stock NSMenu control demonstrates ambiguous synthetic
+                // Shift matching. Exercise the actual Redo menu item instead;
+                // physical Cmd-Shift-Z remains a separate qualification gate.
+                edit.performActionForItem(at: index)
+                return true
             }
-            // Stock NSMenu's direct API matches the base character in this
-            // synthesized event (owned control VM1232). This exercises native
-            // menu routing, not physical keyboard/layout/IME behavior.
-            guard NSApp.isActive, window.isKeyWindow,
-                  let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: redo ? [.command, .shift] : .command,
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, characters: "z", charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6) else { return false }
             return NSApp.mainMenu?.performKeyEquivalent(with: event) == true
@@ -309,7 +313,7 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
                     let available = redo ? editCanvas.undoManager?.canRedo == true : editCanvas.undoManager?.canUndo == true
                     check(available && store.views[replayID] === replay && replayWindow !== window,
                           "\(operation) begins with the genuine native history entry and another window's borrowed replay")
-                    let handled = shortcut(editWindow, redo: redo)
+                    let handled = nativeHistoryAction(editWindow, redo: redo)
                     print("NATIVE_HISTORY_MENU", operation, "handled", handled, "pending", editCanvas.hasPendingSelectionEdit, "undo", editCanvas.undoManager?.canUndo == true, "redo", editCanvas.undoManager?.canRedo == true)
                     let stillAvailable = redo ? editCanvas.undoManager?.canRedo == true : editCanvas.undoManager?.canUndo == true
                     check(handled && stillAvailable && editCanvas.hasPendingSelectionEdit && editing.easelContext(for: editTab)?.easel == before,
@@ -353,10 +357,10 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
             try await editing.retireEaselLivePages(tabID: editTab)
             withExtendedLifetime((delegate, owner, canvas, editCanvas, coordinator)) {}
         }
-        try await exercise()
-        if !historyMode { try await exercise(failedSave: true) }
+        let failedSheetMode = CommandLine.arguments.dropFirst().first == "failed-sheet"
+        try await exercise(failedSave: failedSheetMode)
         guard await websites.cleanup() else { exit(1) }
-        print("Easel live preview \(historyMode ? "history UI" : "sheet UI") checks: \(checks) checked, \(failures) failed")
+        print("Easel live preview \(historyMode ? "history UI" : failedSheetMode ? "failed sheet UI" : "sheet UI") checks: \(checks) checked, \(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }
 }

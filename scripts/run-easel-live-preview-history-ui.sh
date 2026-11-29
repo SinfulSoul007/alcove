@@ -28,7 +28,7 @@ python3 - "$app" "$manual/input.log" <<'PYRUN'
 import subprocess,sys,re,os,json,hashlib
 from pathlib import Path
 log=Path(sys.argv[2]).resolve();processes=[];outputs=[]
-for selector,title,count in [('sheet','Easel live preview sheet UI checks',30),('history','Easel live preview history UI checks',32)]:
+for selector,title,count in [('sheet','Easel live preview sheet UI checks',15),('failed-sheet','Easel live preview failed sheet UI checks',15),('history','Easel live preview history UI checks',32)]:
  part=log.with_name(selector+'.log');folder=log.parent/'screenshots'/selector;folder.mkdir(parents=True,exist_ok=True)
  command=['/usr/bin/open','-n','-W','--stdout',str(part),'--stderr',str(part),'--env','ALCOVE_LIVE_CLOSE_URL='+os.environ['ALCOVE_LIVE_CLOSE_URL'],'--env','ALCOVE_PREVIEW_HISTORY_SCREENSHOT_DIR='+str(folder),sys.argv[1],'--args',selector]
  try:result=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=240)
@@ -38,7 +38,7 @@ for selector,title,count in [('sheet','Easel live preview sheet UI checks',30),(
  if result is not None:print('OWNED_APP_LAUNCH_EXIT',selector,result.returncode,result.stdout,flush=True)
  good=result is not None and result.returncode==0 and re.search(r'^'+re.escape(title)+': '+str(count)+r' checked, 0 failed$',output,re.M) and len(re.findall(r'^PASS:',output,re.M))==count and not re.search(r'^FAIL:',output,re.M)
  captures={};captureGood=True
- expected={'native-save-sheet','native-save-window','native-failed-save-sheet','native-failed-save-window'} if selector=='sheet' else {'native-save-sheet','native-save-window','undo','redo'}
+ expected={'native-save-sheet','native-save-window'} if selector=='sheet' else {'native-failed-save-sheet','native-failed-save-window'} if selector=='failed-sheet' else {'native-save-sheet','native-save-window','undo','redo'}
  for kind in expected:
   try:
    record=json.loads((folder/(kind+'-window.json')).read_text());png=folder/(kind+'-window.png')
@@ -52,8 +52,8 @@ for selector,title,count in [('sheet','Easel live preview sheet UI checks',30),(
 log.write_text('\n'.join(outputs))
 inputs={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for folder in ('Sources','Resources','scripts') for p in sorted(Path(folder).rglob('*')) if p.is_file()}
 good=all(p['good'] for p in processes)
-receipt={'source':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'inputs':inputs,'good':good,'passCount':sum(p['passCount'] for p in processes),'failCount':sum(p['failCount'] for p in processes),'processes':processes,'binarySHA256':hashlib.sha256((Path(sys.argv[1])/'Contents/MacOS/PreviewHistoryUI').read_bytes()).hexdigest(),'coreSHA256':hashlib.sha256((log.parent/'libBrowserCore.dylib').read_bytes()).hexdigest(),'architecture':os.uname().machine,'driver':'One unchanged fixture main owns NSApplication.run in each LaunchServices process; native sheet and history modes are selected by arguments. No main rewriting or nested event loop.'}
+receipt={'source':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'inputs':inputs,'good':good,'passCount':sum(p['passCount'] for p in processes),'failCount':sum(p['failCount'] for p in processes),'processes':processes,'binarySHA256':hashlib.sha256((Path(sys.argv[1])/'Contents/MacOS/PreviewHistoryUI').read_bytes()).hexdigest(),'coreSHA256':hashlib.sha256((log.parent/'libBrowserCore.dylib').read_bytes()).hexdigest(),'architecture':os.uname().machine,'driver':'One unchanged fixture main owns NSApplication.run in each LaunchServices process; success-sheet, failed-sheet and history modes are selected by arguments. Undo uses the native key-equivalent API; Redo selects its actual native menu item. Physical keyboard qualification is separate. No main rewriting or nested event loop.'}
 log.with_suffix('.json').write_text(json.dumps(receipt,indent=2)+'\n')
-if not good:print('FAIL: Complete nativeSheet30 and fullscreenHistory32 summaries plus eight owned compositor captures required',flush=True)
+if not good:print('FAIL: Complete nativeSheet15, failedSheet15 and fullscreenHistory32 summaries plus eight owned compositor captures required',flush=True)
 sys.exit(0 if good else 1)
 PYRUN
