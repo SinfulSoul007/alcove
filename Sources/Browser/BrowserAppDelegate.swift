@@ -204,6 +204,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let self, let store, let target = self.outputTarget(in: web.window), target.store === store, target.web === web else { return }
             self.performPageCapture(in: web.window)
         }
+        store.liveCapturePreviewRequested = { [weak self, weak store] key, replacing in
+            guard let self, let store, let record = store.liveCapturePage(for: key),
+                  let window = record.web?.window, self.windows[window] === store else { return }
+            self.easelCapture.capture(liveCapture: key, store: store, window: window, replacingSource: replacing)
+        }
+        store.liveCapturePreviewIsBusy = { [weak self] window in self?.easelCapture.isBusy(in: window) ?? false }
         store.privateWindowRequested = { [weak self] in self?.openWindow(isPrivate: true) }
         store.extensionPrimaryWindowRequested = { [weak self,weak owner] in if let owner {self?.openPrimary(owner)} }
         store.onboardingDidFinish = { [weak self, weak store] in if let store { self?.checkAutomaticallyIfNeeded(store) } }

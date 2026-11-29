@@ -80,14 +80,21 @@ extension BrowserStore {
         guard focusedID == record.key.tabID, let responder = web.window?.firstResponder as? NSView else { return false }
         return responder === web || responder.isDescendant(of: web)
     }
-    @discardableResult func playEaselCapture(_ key: EaselLivePageKey) throws -> WKWebView {
+    @discardableResult func playEaselCapture(_ key: EaselLivePageKey, in preferredCanvas: EaselCanvasView? = nil) throws -> WKWebView {
+        let canvases = (isPrivate ? self : metadataWriter).easelCanvasViews.allObjects
+        func eligible(_ canvas: EaselCanvasView) -> Bool {
+            canvas.store === self && canvas.tabID == key.tabID && canvas.isCurrentPresentation && canvas.window != nil
+        }
         guard let (context, value) = savedLiveCapture(key), visiblePaneIDs.contains(key.tabID),
-              let canvas = (isPrivate ? self : metadataWriter).easelCanvasViews.allObjects.first(where: {
-                  $0.store === self && $0.tabID == key.tabID && $0.isCurrentPresentation && $0.window != nil
-              }), let card = canvas.cards[key.itemID] else { throw EaselLivePageError.unavailable }
+              let canvas = preferredCanvas ?? canvases.first(where: eligible), eligible(canvas),
+              canvases.contains(where: { $0 === canvas }), let card = canvas.cards[key.itemID] else { throw EaselLivePageError.unavailable }
         if let record = liveCapturePage(for: key) {
             guard !record.isRetiring, ownsLiveCapture(record), let web = views[record.id] else { throw EaselLivePageError.closing }
+            if web.fullscreenState != .notInFullscreen || (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed == true {
+                guard let host = record.host, host === card.liveContent else { throw EaselLivePageError.closing }
+            }
             card.mountLivePage(record, store: self)
+            guard let host = record.host, host === card.liveContent else { throw EaselLivePageError.unavailable }
             return web
         }
         let record = EaselLivePageRecord(key: key, profileID: context.profileID,
@@ -111,6 +118,7 @@ extension BrowserStore {
         guard let record = liveCapturePage(for: key) else { return true }
         if let task = record.stopTask { return await task.value }
         record.isRetiring = true
+        revision += 1
         let task = Task { @MainActor [weak self, weak record] in
             guard let self, let record, self.easelLivePages[record.id] === record else { return true }
             if let web = record.web, let fullscreen = (web as? SplitDropWebView)?.websiteFullscreen,

@@ -22,7 +22,7 @@ private enum EaselLivePreviewError: LocalizedError {
               let context = store.easelContext(for: key.tabID), let item = context.easel.items.first(where: { $0.id == key.itemID }),
               case .liveCapture(let definition) = item.content,
               let canvas = (store.isPrivate ? store : store.metadataWriter).easelCanvasViews.allObjects.first(where: {
-                  $0.store === store && $0.tabID == key.tabID && $0.isCurrentPresentation && $0.window === window
+                  $0.store === store && $0.tabID == key.tabID && $0.isCurrentPresentation && $0.window === window && $0.cards[key.itemID]?.liveContent === record.host
               }) else { throw SearchInputError.contextChanged }
         guard replacingSource || url.absoluteString == definition.sourceURL else { throw EaselLivePreviewError.changedSource }
         self.key = key; self.store = store; self.canvas = canvas; self.record = record

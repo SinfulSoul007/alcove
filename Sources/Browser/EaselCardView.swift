@@ -33,6 +33,7 @@ import BrowserCore
     private(set) var noteView: EaselNoteTextView?
     private(set) var imageContent: EaselImageCardContent?
     private(set) var liveContent: EaselLiveCardContent?
+    private(set) var liveControls: EaselLiveCaptureControls?
     private var livePageID: UUID?
     var allowsLiveInput: Bool { owner?.drawingTool == .select && isCurrent }
     private var imageSource: NSButton?
@@ -134,8 +135,21 @@ import BrowserCore
             imageSource?.toolTip = url; imageSource?.isHidden = url == nil
             imageSource?.setAccessibilityLabel(title ?? "Open image source")
             setAccessibilityLabel(title.map { "Image from " + $0 } ?? "Image card")
+            if case .liveCapture = item.content {
+                if liveControls == nil {
+                    let controls = EaselLiveCaptureControls(card: self, canvas: owner, store: store, context: context)
+                    liveControls = controls; addSubview(controls, positioned: .above, relativeTo: nil)
+                }
+                setAccessibilityLabel(title.map { "Live capture from " + $0 } ?? "Live capture")
+                imageSource?.setAccessibilityLabel("Open saved source")
+                liveControls?.refresh()
+            } else {
+                liveControls?.removeFromSuperview(); liveControls = nil
+                liveContent?.isHidden = true; imageContent?.isHidden = false
+            }
             if case .liveCapture = item.content,
-               let record = store.liveCapturePage(for: EaselLivePageKey(tabID: owner.tabID, itemID: itemID)), !record.isRetiring {
+               let record = store.liveCapturePage(for: EaselLivePageKey(tabID: owner.tabID, itemID: itemID)), !record.isRetiring,
+               record.host == nil || record.host === liveContent {
                 mountLivePage(record, store: store)
             }
         case .drawing(let value):
@@ -146,13 +160,21 @@ import BrowserCore
     }
     override func layout() {
         super.layout()
-        dragHandle.frame = NSRect(x: 8, y: 3, width: max(0, bounds.width - 28), height: 25)
-        resizeHandle.frame = NSRect(x: bounds.width - 20, y: bounds.height - 20, width: 20, height: 20)
+        liveControls?.frame = bounds
+        refreshLivePresentation(invalidateLayout: false)
+        let dragX: CGFloat = liveControls != nil && bounds.width < 60 ? 3 : 8
+        let dragWidth = liveControls.map { max(8, bounds.width - $0.headerReservedWidth - dragX - 8) } ?? max(0, bounds.width - 28)
+        dragHandle.frame = NSRect(x: dragX, y: 3, width: dragWidth, height: 25)
+        let resizeSize: CGFloat = liveControls != nil && bounds.height < 60 ? 12 : 20
+        resizeHandle.frame = NSRect(x: bounds.width - resizeSize, y: bounds.height - resizeSize, width: resizeSize, height: resizeSize)
         textScroll.frame = NSRect(x: 12, y: 30, width: max(1, bounds.width - 24), height: max(1, bounds.height - 42))
         linkButton?.frame = NSRect(x: 16, y: 38, width: max(1, bounds.width - 32), height: max(1, bounds.height - 54))
-        imageContent?.frame = NSRect(x: 12, y: 30, width: max(1, bounds.width - 24), height: max(1, bounds.height - (imageSource?.isHidden == false ? 60 : 42)))
+        let footer = liveControls.map { $0.footerHeight + 42 } ?? (imageSource?.isHidden == false ? 60 : 42)
+        imageContent?.frame = NSRect(x: 12, y: 30, width: max(1, bounds.width - 24), height: max(1, bounds.height - footer))
         liveContent?.frame = imageContent?.frame ?? .zero
-        imageSource?.frame = NSRect(x: 12, y: bounds.height - 27, width: max(1, bounds.width - 36), height: 18)
+        let footerHeight = liveControls?.footerHeight ?? 18
+        imageSource?.frame = NSRect(x: 12, y: bounds.height - footerHeight - 9, width: max(1, bounds.width - 36), height: footerHeight)
+        liveControls?.layoutSubtreeIfNeeded()
         if let noteView { noteView.setFrameSize(NSSize(width: max(1, textScroll.contentSize.width), height: max(noteView.frame.height, textScroll.contentSize.height))) }
     }
     override func draw(_ dirtyRect: NSRect) {
@@ -170,18 +192,35 @@ import BrowserCore
     }
     func mountLivePage(_ record: EaselLivePageRecord, store: BrowserStore) {
         guard record.key.itemID == itemID, record.key.tabID == owner?.tabID else { return }
+        if let old = record.host, old !== liveContent {
+            guard record.web?.fullscreenState == .notInFullscreen,
+                  (record.web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true else { return }
+            old.detach(pageID: record.id)
+        }
         let host = liveContent ?? EaselLiveCardContent(card: self)
         liveContent = host; livePageID = record.id
         if host.superview !== self { addSubview(host, positioned: .above, relativeTo: imageContent) }
         imageContent?.isHidden = true
         host.frame = imageContent?.frame ?? .zero
         host.mount(record, store: store)
+        liveControls?.refresh()
         needsLayout = true; layoutSubtreeIfNeeded()
     }
     func livePageStopped(_ pageID: UUID) {
         guard livePageID == pageID else { return }
         liveContent?.removeFromSuperview(); liveContent = nil; livePageID = nil
         imageContent?.isHidden = false
+        liveControls?.refresh()
+    }
+    func refreshLivePresentation(invalidateLayout: Bool = true) {
+        guard let controls = liveControls else { return }
+        let visible = controls.bodyCanShow
+        liveContent?.isHidden = !visible
+        imageContent?.isHidden = livePageID != nil || !visible
+        imageSource?.isHidden = livePageID != nil || !visible || savedItem.content.imagePreview?.sourceURL == nil
+        let fontSize = 11 * CGFloat(owner?.store?.appearance.normalized.textScale ?? 1)
+        if imageSource?.font?.pointSize != fontSize { imageSource?.font = .systemFont(ofSize: fontSize) }
+        if invalidateLayout { needsLayout = true }
     }
     private func updateDrawingHandles() {
         guard drawing != nil else { return }
@@ -254,8 +293,8 @@ import BrowserCore
         if resizing {
             NSColor.tertiaryLabelColor.setStroke()
             let grip = NSBezierPath(); grip.lineWidth = 1
-            grip.move(to: NSPoint(x: 7, y: 16)); grip.line(to: NSPoint(x: 16, y: 7))
-            grip.move(to: NSPoint(x: 11, y: 16)); grip.line(to: NSPoint(x: 16, y: 11)); grip.stroke()
+            grip.move(to: NSPoint(x: bounds.width * 0.35, y: bounds.height - 4)); grip.line(to: NSPoint(x: bounds.width - 4, y: bounds.height * 0.35))
+            grip.move(to: NSPoint(x: bounds.width * 0.55, y: bounds.height - 4)); grip.line(to: NSPoint(x: bounds.width - 4, y: bounds.height * 0.55)); grip.stroke()
         } else {
             ("⠿" as NSString).draw(at: NSPoint(x: 2, y: 5), withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor])
         }
