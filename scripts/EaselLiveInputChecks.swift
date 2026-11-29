@@ -28,7 +28,8 @@ private enum LiveInputFixtureError: Error { case timeout, target }
         var checks = 0, failures = 0
         func check(_ value: Bool, _ name: String) { checks += 1; print("\(value ? "PASS" : "FAIL"): \(name)"); if !value { failures += 1 } }
         func eventually(_ condition: () async -> Bool) async -> Bool {
-            for _ in 0..<1000 { if await condition() { return true }; try? await Task.sleep(for: .milliseconds(10)) }
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while ContinuousClock.now < deadline { if await condition() { return true }; try? await Task.sleep(for: .milliseconds(10)) }
             return false
         }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.LiveInput." + UUID().uuidString)
@@ -48,6 +49,11 @@ private enum LiveInputFixtureError: Error { case timeout, target }
         let web = try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: item.id))
         guard await eventually({ !web.isLoading && web.url == address }) else { throw LiveInputFixtureError.timeout }
         print("OWNED_LIVE_INPUT_PAGE_READY", window.windowNumber, web.bounds)
+        guard await eventually({ app.isActive && window.isKeyWindow }) else {
+            print("FAIL: Native input requires an actually active application and key window", app.isActive, window.isKeyWindow)
+            return 1
+        }
+        print("OWNED_LIVE_INPUT_ACTIVE_KEY_WINDOW")
         func dispatchQueuedEvents() {
             for _ in 0..<100 {
                 guard let event = app.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .keyDown, .keyUp], until: Date(), inMode: .default, dequeue: true) else { return }
@@ -60,7 +66,7 @@ private enum LiveInputFixtureError: Error { case timeout, target }
             print("INPUT_STATE", app.isActive, window.isKeyWindow, window.occlusionState.rawValue, web.isFlipped, web.visibleRect, String(describing: window.firstResponder))
             let native = CGPoint(x: point.x * web.pageZoom, y: web.isFlipped ? point.y * web.pageZoom : web.bounds.height - point.y * web.pageZoom)
             let location = web.convert(native, to: nil)
-            let target = window.contentView?.hitTest(window.contentView!.convert(location, from: nil))
+            let target = window.contentView?.hitTest(window.contentView!.superview!.convert(location, from: nil))
             var tree: [String] = []; var ancestor = target
             while let view = ancestor, tree.count < 10 { tree.append(String(describing: type(of: view))); ancestor = view.superview }
             print("INPUT_LOCATION", point, native, location, tree)
