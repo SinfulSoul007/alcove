@@ -802,19 +802,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         let closingID = store.focusedID
         let splitSurvivors = store.splitLayout?.tabIDs.filter { $0 != closingID } ?? []
-        if let closingID, isLocal(closingID) { store.close(closingID) }
-        if splitSurvivors.contains(where: { store.visiblePaneIDs.contains($0) && store.tab($0)?.url.isEmpty == false && isLocal($0) }) {
-            return
+        let selection = store.tabSelectionGeneration
+        let finishClose = { [weak self, weak window, weak store] in
+            guard let self, let window, let store, !store.isShuttingDown, window.isVisible,
+                  self.browserStore(in: window) === store, store.tabSelectionGeneration == selection else { return }
+            if splitSurvivors.contains(where: { store.visiblePaneIDs.contains($0) && store.tab($0)?.url.isEmpty == false && isLocal($0) }) {
+                return
+            }
+            let visibleTabs = store.extensionPopupProfileID == nil ? store.space.tabs : store.extensionPopupTabs
+            guard let next = visibleTabs.first(where: { !$0.pinned && !$0.url.isEmpty && isLocal($0.id) }) else {
+                window.performClose(nil)
+                return
+            }
+            if store.focusedID.map(isLocal) != true {
+                if store.extensionPopupProfileID == nil { store.select(next.id) }
+                else { store.selectExtensionPopupTab(next.id) }
+            }
         }
-        let visibleTabs = store.extensionPopupProfileID == nil ? store.space.tabs : store.extensionPopupTabs
-        guard let next = visibleTabs.first(where: { !$0.pinned && !$0.url.isEmpty && isLocal($0.id) }) else {
-            window.performClose(nil)
-            return
-        }
-        if store.focusedID.map(isLocal) != true {
-            if store.extensionPopupProfileID == nil { store.select(next.id) }
-            else { store.selectExtensionPopupTab(next.id) }
-        }
+        if let closingID, isLocal(closingID) { store.close(closingID, afterClosing: finishClose) }
+        else { finishClose() }
     }
     @objc func reopen() { guard activeQuick == nil, let store = activeStore, store.canModifyLocalMetadata, !store.profileUnavailable(store.activeProfileID) else { return }; store.reopenClosed() }
     @objc func reload() { activeWebView?.reload() }

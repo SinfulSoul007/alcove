@@ -81,6 +81,7 @@ extension BrowserStore {
         return responder === web || responder.isDescendant(of: web)
     }
     @discardableResult func playEaselCapture(_ key: EaselLivePageKey, in preferredCanvas: EaselCanvasView? = nil) throws -> WKWebView {
+        guard metadataWriter.easelTabCloseRequests[key.tabID] == nil else { throw EaselLivePageError.closing }
         let canvases = (isPrivate ? self : metadataWriter).easelCanvasViews.allObjects
         func eligible(_ canvas: EaselCanvasView) -> Bool {
             canvas.store === self && canvas.tabID == key.tabID && canvas.isCurrentPresentation && canvas.window != nil
