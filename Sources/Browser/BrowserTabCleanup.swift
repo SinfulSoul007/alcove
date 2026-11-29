@@ -99,7 +99,13 @@ extension BrowserStore {
         checkIdleTabs(candidates, allowing: { owner, _ in owner.canCleanUpTabs && owner.space.id == spaceID }) { store, idle in
             store.clearingToday = false
             guard store.canCleanUpTabs, store.space.id == spaceID else { return }
-            for id in idle { store.close(id) }
+            for id in idle {
+                if EaselRoute.isNative(store.tab(id)?.url ?? "") {
+                    _ = store.beginEaselTabClose(id, afterClosing: nil, whileEligible: { [weak store] in
+                        store?.canCleanUpTabs == true && store?.space.id == spaceID
+                    })
+                } else { store.close(id) }
+            }
         }
     }
 
@@ -121,11 +127,19 @@ extension BrowserStore {
             let protected = store.archiveExclusions
             let approved = Set(idle).subtracting(protected)
             guard !approved.isEmpty else { return }
+            let nativeParents = Set(approved.filter { EaselRoute.isNative(store.tab($0)?.url ?? "") })
+            for id in nativeParents {
+                _ = store.beginEaselTabClose(id, afterClosing: nil, archiving: true, whileEligible: { [weak store] in
+                    guard let store else { return false }
+                    return store.canCleanUpTabs && store.preferences.archiveAfterDays == days && !store.archiveExclusions.contains(id)
+                })
+            }
+            guard store.canCleanUpTabs else { return }
             var owners: [UUID: UUID] = [:]
             var exclusions = protected
             for space in store.session.spaces {
                 for tab in space.tabs {
-                    if approved.contains(tab.id) { owners[tab.id] = space.effectiveProfileID }
+                    if approved.contains(tab.id), !nativeParents.contains(tab.id) { owners[tab.id] = space.effectiveProfileID }
                     else { exclusions.insert(tab.id) }
                 }
             }
@@ -197,52 +211,11 @@ extension BrowserStore {
         }
         checkIdlePages(requests) { store, idle in
             let parents = Set(available.filter { Set($0.pages.keys).isSubset(of: idle) }.map { $0.tab.id })
-            store.finishIdleCaptureTabs(available, idle: parents, allowing: eligible, then: complete)
+            let approved = Set(store.validIdleTabs(available, idle: parents).filter { eligible(store, $0) })
+            // Qualification never stops a child. Native parents enter their
+            // guarded durable close/archive transaction before any teardown.
+            complete(store, available.map(\.tab.id).filter { approved.contains($0) })
         }
-    }
-
-    /// Keep the native parent and its hosts alive until each actual child has
-    /// completed common retirement, including a possible fullscreen return.
-    private func finishIdleCaptureTabs(_ candidates: [CleanupTab], idle: Set<UUID>,
-                                       allowing eligible: @escaping (BrowserStore, UUID) -> Bool,
-                                       then complete: @escaping (BrowserStore, [UUID]) -> Void) {
-        let approved = Set(validIdleTabs(candidates, idle: idle).filter { eligible(self, $0) })
-        let captures = candidates.filter { candidate in
-            approved.contains(candidate.tab.id) && candidate.pages.contains { id, page in
-                page.store?.liveCapturePage(id)?.key.tabID == candidate.tab.id
-            }
-        }
-        guard !captures.isEmpty else { complete(self, candidates.map(\.tab.id).filter { approved.contains($0) }); return }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            var retired = Set<UUID>()
-            for candidate in captures {
-                guard eligible(self, candidate.tab.id), self.validIdleTabs([candidate], idle: [candidate.tab.id]).contains(candidate.tab.id) else { continue }
-                var finished = true
-                for (id, page) in candidate.pages {
-                    guard eligible(self, candidate.tab.id), let owner = page.store, page.matchesAvailableDocument(in: owner, tabID: id),
-                          let record = owner.liveCapturePage(id), record.key.tabID == candidate.tab.id else { finished = false; break }
-                    guard await owner.stopEaselCapture(record.key) else { finished = false; break }
-                }
-                if finished { retired.insert(candidate.tab.id) }
-            }
-            let captureIDs = Set(captures.map { $0.tab.id })
-            let ordinary = candidates.filter { !captureIDs.contains($0.tab.id) }
-            var accepted = Set(self.validIdleTabs(ordinary, idle: approved).filter { eligible(self, $0) })
-            let currentPages = self.cleanupPagesByTab()
-            for candidate in captures where retired.contains(candidate.tab.id) {
-                guard eligible(self, candidate.tab.id), self.canCleanUpTabs, self.cleanupTabStillMatches(candidate), currentPages[candidate.tab.id]?.isEmpty != false else { continue }
-                accepted.insert(candidate.tab.id)
-            }
-            complete(self, candidates.map(\.tab.id).filter { accepted.contains($0) })
-        }
-    }
-
-    private func cleanupTabStillMatches(_ candidate: CleanupTab) -> Bool {
-        guard let space = session.spaces.first(where: { $0.id == candidate.spaceID }),
-              space.effectiveProfileID == candidate.profileID, !profileUnavailable(candidate.profileID),
-              let tab = space.tabs.first(where: { $0.id == candidate.tab.id }) else { return false }
-        return !tab.pinned && tab.url == candidate.tab.url && tab.lastAccessed == candidate.tab.lastAccessed
     }
 
     private func checkIdlePages(_ requests: [(id: UUID, web: WKWebView)],
