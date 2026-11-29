@@ -40,7 +40,10 @@ private enum CleanupTransactionError: Error { case timeout(String) }
             let canvas = EaselCanvasView(store: store, tabID: tab); canvas.frame = window.contentLayoutRect; window.contentView = canvas; window.orderFrontRegardless()
             let pages = try items.map { try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: $0.id), in: canvas) }
             for (index, web) in pages.enumerated() {
-                try await wait("owned form load") { !web.isLoading && (try? await web.evaluateJavaScript("document.getElementById('player') !== null")) as? Bool == true }
+                try await wait("owned form load") {
+                    guard !web.isLoading else { return false }
+                    return (try? await web.evaluateJavaScript("document.getElementById('player') !== null")) as? Bool == true
+                }
                 _ = try await web.callAsyncJavaScript("const a=document.getElementById('player');a.volume=0;await a.play();window.ownedCleanupDraft=value;return true;", arguments: ["value": "unsaved form \(index) 🌲"], contentWorld: .page)
                 await withCheckedContinuation { reply in web.pauseAllMediaPlayback { reply.resume() } }
                 try await wait("actual paused native media") {
