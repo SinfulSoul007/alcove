@@ -85,6 +85,14 @@ private enum LiveInputFixtureError: Error { case timeout, target }
                 event.flags = flags
                 units.withUnsafeBufferPointer { event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress!) }
                 guard let native = NSEvent(cgEvent: event) else { return }
+                // Test-generated shortcuts go through AppKit's public menu
+                // key-equivalent handler, then its actual responder action.
+                // Unicode text and mouse events remain queued native input.
+                if down, modifiers.contains(.command) {
+                    let handled = app.mainMenu?.performKeyEquivalent(native) == true
+                    print("INPUT_NATIVE_KEY_EQUIVALENT", text, handled, String(describing: app.mainMenu))
+                    if handled { continue }
+                }
                 app.postEvent(native, atStart: false)
             }
             try? await Task.sleep(for: .milliseconds(25))
