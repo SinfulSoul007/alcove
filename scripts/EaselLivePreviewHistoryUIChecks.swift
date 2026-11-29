@@ -19,19 +19,34 @@ private struct OwnedWindowCaptureError: Error, CustomStringConvertible {
         }
         // Apple's public API supplies only content this process may capture
         // without TCC consent. Never enumerate broader desktop content.
-        let content = try await SCShareableContent.currentProcess
         let pid = ProcessInfo.processInfo.processIdentifier
-        guard let owned = content.windows.first(where: {
-            $0.windowID == CGWindowID(window.windowNumber) && $0.owningApplication?.processID == pid
-        }) else {
-            throw OwnedWindowCaptureError(description: "The exact owned window is unavailable to the OS compositor")
+        var captured: CGImage?
+        for attempt in 0..<3 {
+            guard window.isVisible else { throw OwnedWindowCaptureError(description: "The owned capture window was closed") }
+            let content = try await SCShareableContent.currentProcess
+            guard let owned = content.windows.first(where: {
+                $0.windowID == CGWindowID(window.windowNumber) && $0.owningApplication?.processID == pid
+            }) else {
+                throw OwnedWindowCaptureError(description: "The exact owned window is unavailable to the OS compositor")
+            }
+            let configuration = SCStreamConfiguration()
+            configuration.width = Int(owned.frame.width.rounded(.up))
+            configuration.height = Int(owned.frame.height.rounded(.up))
+            configuration.showsCursor = false
+            do {
+                captured = try await SCScreenshotManager.captureImage(
+                    contentFilter: SCContentFilter(desktopIndependentWindow: owned), configuration: configuration)
+                break
+            } catch {
+                let native = error as NSError
+                guard attempt < 2, native.domain == "com.apple.ScreenCaptureKit.SCStreamErrorDomain", native.code == -3812 else { throw error }
+                // A newly attached sheet can precede its compositor surface.
+                // Re-query only this same owned window after a bounded wait.
+                print("OWNED_WINDOW_COMPOSITOR_RETRY", kind, attempt + 1)
+                try await Task.sleep(for: .milliseconds(150))
+            }
         }
-        let configuration = SCStreamConfiguration()
-        configuration.width = Int(owned.frame.width.rounded(.up))
-        configuration.height = Int(owned.frame.height.rounded(.up))
-        configuration.showsCursor = false
-        let image = try await SCScreenshotManager.captureImage(
-            contentFilter: SCContentFilter(desktopIndependentWindow: owned), configuration: configuration)
+        guard let image = captured else { throw OwnedWindowCaptureError(description: "No owned-window image was returned") }
         guard image.width >= 400, image.height >= 300,
               let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
             throw OwnedWindowCaptureError(description: "The OS compositor did not return a usable owned-window image")
@@ -96,10 +111,16 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
             print("NATIVE_MENU_ROUTE", redo ? "Redo" : "Undo", "active", NSApp.isActive, "key", window.isKeyWindow,
                   "firstResponder", String(describing: window.firstResponder), "redoEnabledBeforeUpdate", enabledBeforeUpdate, "redoEnabled", redoItem?.isEnabled == true,
                   "target", String(describing: target), "valid", redoItem.map { (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem($0) == true } == true)
+            if redo {
+                guard redoItem?.keyEquivalent.lowercased() == "z", redoItem?.keyEquivalentModifierMask == [.command, .shift] else { return false }
+            }
+            // Stock NSMenu's direct API matches the base character in this
+            // synthesized event (owned control VM1232). This exercises native
+            // menu routing, not physical keyboard/layout/IME behavior.
             guard NSApp.isActive, window.isKeyWindow,
                   let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: redo ? [.command, .shift] : .command,
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, characters: redo ? "Z" : "z", charactersIgnoringModifiers: redo ? "Z" : "z", isARepeat: false, keyCode: 6) else { return false }
+                    context: nil, characters: "z", charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6) else { return false }
             return NSApp.mainMenu?.performKeyEquivalent(with: event) == true
         }
         func exercise(failedSave: Bool = false) async throws {
