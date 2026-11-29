@@ -7,8 +7,18 @@ private enum LiveInputFixtureError: Error { case timeout, target }
 /// Observes the DOM only. Clicks and text enter through real window event
 /// dispatch, hit testing, WebKit focus and its native text input path.
 @main struct EaselLiveInputChecks {
-    @MainActor static func main() async throws {
-        let app = NSApplication.shared; app.setActivationPolicy(.regular); setbuf(stdout, nil)
+    @MainActor static func main() {
+        setbuf(stdout, nil)
+        let app = NSApplication.shared; app.setActivationPolicy(.regular)
+        print("OWNED_LIVE_INPUT_ENTRY")
+        Task { @MainActor in
+            do { exit(try await run()) }
+            catch { print("FAIL: Owned native input fixture: \(error)"); exit(1) }
+        }
+        app.run()
+    }
+    @MainActor static func run() async throws -> Int32 {
+        let app = NSApplication.shared
         guard let value = ProcessInfo.processInfo.environment["ALCOVE_LIVE_INPUT_URL"], let address = URL(string: value) else { throw LiveInputFixtureError.target }
         var checks = 0, failures = 0
         func check(_ value: Bool, _ name: String) { checks += 1; print("\(value ? "PASS" : "FAIL"): \(name)"); if !value { failures += 1 } }
@@ -32,6 +42,7 @@ private enum LiveInputFixtureError: Error { case timeout, target }
         window.contentView = canvas; window.makeKeyAndOrderFront(nil); app.activate()
         let web = try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: item.id))
         guard await eventually({ !web.isLoading && web.url == address }) else { throw LiveInputFixtureError.timeout }
+        print("OWNED_LIVE_INPUT_PAGE_READY", window.windowNumber, web.bounds)
         func dispatchQueuedEvents() {
             for _ in 0..<100 {
                 guard let event = app.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .keyDown, .keyUp], until: Date(), inMode: .default, dequeue: true) else { return }
@@ -75,6 +86,6 @@ private enum LiveInputFixtureError: Error { case timeout, target }
         }
         check(!FileManager.default.fileExists(atPath: root.path), "Actual private webpage interaction creates no normal metadata directory")
         print("Easel live input checks: \(checks) checked, \(failures) failed")
-        exit(failures == 0 ? 0 : 1)
+        return failures == 0 ? 0 : 1
     }
 }
