@@ -356,17 +356,42 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         }
         throw InstalledSmokeError.missing("owned live browser window")
     }
+    @MainActor static func dumpOwnedExportUI(_ app: NSRunningApplication, _ stage: String) throws {
+        print("OWNED_EXPORT_STAGE", stage)
+        for element in try nodes(app) {
+            let role = text(element, kAXRoleAttribute)
+            if [kAXWindowRole, kAXSheetRole, kAXTextFieldRole, kAXComboBoxRole, kAXPopUpButtonRole, kAXButtonRole, kAXStaticTextRole].contains(role) {
+                let values = labels(element)
+                if values.contains(where: { !$0.isEmpty }) {
+                    print("OWNED_EXPORT_AX", stage, role, values, "enabled", attribute(element, kAXEnabledAttribute) as Any)
+                }
+            }
+        }
+    }
     @MainActor static func exportLiveBoard(_ app: NSRunningApplication, board: String, fileExtension: String) async throws {
         let file = try await fileMenu(in: app); try press(file, "Open export menu")
         let title = fileExtension == "png" ? "Export Easel as PNG…" : "Export Easel as HTML…"
         try press(try await menuItem(title, below: file, app: app), title)
         _ = try await find("Save", in: app)
+        try dumpOwnedExportUI(app, "save-panel")
         try await key(5, flags: [.maskCommand, .maskShift], app: app)
+        try dumpOwnedExportUI(app, "go-to-open")
         try await typeName(evidence.path, in: app)
+        try dumpOwnedExportUI(app, "path-entered")
         try await key(36, app: app)
+        try dumpOwnedExportUI(app, "directory-accepted")
         try press(try await find("Save", in: app), "Save owned export")
+        try dumpOwnedExportUI(app, "save-accepted")
         let output = evidence.appendingPathComponent(board + "." + fileExtension)
         for _ in 0..<100 { if FileManager.default.fileExists(atPath: output.path) { break }; await pause() }
+        if !FileManager.default.fileExists(atPath: output.path) {
+            try dumpOwnedExportUI(app, "missing-output")
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            for directory in [evidence!, home.appendingPathComponent("Documents"), home.appendingPathComponent("Desktop"), home.appendingPathComponent("Downloads"), home.appendingPathComponent("Library/Containers/dev.openbrowser.mac/Data/Documents")] {
+                let matches = ((try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []).filter { $0.lastPathComponent.hasPrefix(board) }
+                print("OWNED_EXPORT_MATCHES", directory.path, matches.map(\.lastPathComponent))
+            }
+        }
         let bytes = try Data(contentsOf: output)
         let valid: Bool
         if fileExtension == "png" { valid = NSBitmapImageRep(data: bytes).map { $0.pixelsWide > 1 && $0.pixelsHigh > 1 } == true }
