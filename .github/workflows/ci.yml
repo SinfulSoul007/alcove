@@ -1,10 +1,10 @@
-name: Owned shared-window preview actions
+name: Owned shared-window preview cancellation
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  shared-preview:
+  shared-preview-cancellation:
     runs-on: macos-15
     timeout-minutes: 25
     steps:
@@ -12,15 +12,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Compile and run genuine fullscreen lifecycle
-        run: bash scripts/build.sh easel-live-shared-preview-test
+        run: bash scripts/run-easel-live-shared-preview-cancellation.sh
       - name: Retain exact native evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: live-shared-preview-native
+          name: live-shared-preview-cancellation-native
           if-no-files-found: error
           retention-days: 14
           path: |
-            .build/live-shared-preview-hosted/**/input.log
-            .build/live-shared-preview-hosted/**/input.json
-            .build/live-shared-preview-hosted/**/server.log
+            .build/live-shared-preview-cancellation-hosted/**/input.log
+            .build/live-shared-preview-cancellation-hosted/**/input.json
+            .build/live-shared-preview-cancellation-hosted/**/server.log
