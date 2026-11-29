@@ -90,6 +90,9 @@ jobs:
           test -s .build/fullscreen/installed/owned-site.json || { cat .build/fullscreen/installed/owned-site.log; exit 62; }
           ALCOVE_INSTALLED_TEST_SITE="$(python3 -c 'import json;print(json.load(open(".build/fullscreen/installed/owned-site.json"))["url"])')"
           export ALCOVE_INSTALLED_TEST_SITE
+          python3 scripts/sample-owned-installed-phase.py &
+          owned_sampler_pid=$!
+          trap 'kill "$owned_site_pid" "$owned_sampler_pid" 2>/dev/null || true' EXIT
           caffeinate -dis .build/installed-smoke 2>&1 | tee .build/fullscreen/installed/native.log
       - name: Require complete ordinary-app results
         run: |

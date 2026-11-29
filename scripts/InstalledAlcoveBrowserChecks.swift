@@ -146,8 +146,8 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         }
         await pause(250)
     }
-    @MainActor static func navigate(_ path: String, in app: NSRunningApplication, window: AXUIElement? = nil) async throws {
-        try await key(37, flags: .maskCommand, app: app)
+    @MainActor static func navigate(_ path: String, in app: NSRunningApplication, window: AXUIElement? = nil, newTab: Bool = false) async throws {
+        try await key(newTab ? 17 : 37, flags: .maskCommand, app: app)
         let address = try await find("Search or Enter URL…", in: app, window: window)
         guard AXUIElementSetAttributeValue(address, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { throw InstalledSmokeError.missing("focused browser address") }
         try await typeName(path, in: app)
@@ -245,8 +245,10 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         try check(pinLabels.contains(where: { $0 == "Alcove owned page one" || $0.hasSuffix(", Alcove owned page one") }), "The actual Pin shortcut moves the website into the separate Pinned shelf")
         let folderFile = try await fileMenu(in: app)
         try press(folderFile, "File before new folder")
+        try markOwnedPhase(app, "new-folder-modal")
         try press(try await menuItem("New Folder…", below: folderFile, app: app), "New Folder")
         let folderName = try await find("Folder name", in: app)
+        try markOwnedPhase(app, "folder-field-ready")
         _ = AXUIElementSetAttributeValue(folderName, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         try await typeName("Installed QA Folder", in: app)
         try press(try await find("Create Folder", in: app), "Create owned folder")
@@ -329,6 +331,20 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys]).write(to: evidence.appendingPathComponent("installed-result.json"), options: .atomic)
         print("Installed Alcove smoke checks:", checks, "checked, 0 failed")
     }
+    @MainActor static func markOwnedPhase(_ app: NSRunningApplication, _ phase: String) throws {
+        let record: [String: Any] = ["pid": app.processIdentifier, "phase": phase, "started": Date().timeIntervalSince1970]
+        try JSONSerialization.data(withJSONObject: record).write(to: evidence.appendingPathComponent("phase.json"), options: .atomic)
+    }
+    @MainActor static func focusOwnedWindow(_ window: AXUIElement, app: NSRunningApplication) async throws {
+        let raised = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        guard raised == .success else { throw InstalledSmokeError.ax("raise restored browser window", raised.rawValue) }
+        for _ in 0..<100 {
+            if let focused = attribute(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute),
+               CFGetTypeID(focused) == AXUIElementGetTypeID(), CFEqual(focused, window) { return }
+            await pause()
+        }
+        throw InstalledSmokeError.timeout("actual restored browser window focus")
+    }
     @MainActor static func actualBrowserWindow(_ app: NSRunningApplication, isPrivate: Bool) async throws -> AXUIElement {
         for _ in 0..<100 {
             let windows = attribute(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement] ?? []
@@ -362,6 +378,8 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         guard let path = ProcessInfo.processInfo.environment["ALCOVE_INSTALLED_APP"], let site = ProcessInfo.processInfo.environment["ALCOVE_INSTALLED_TEST_SITE"] else { throw InstalledSmokeError.environment("missing installed live fixture") }
         let url = URL(fileURLWithPath: path, isDirectory: true)
         var app = try await launch(url)
+        // Wait for the ordinary encrypted restore before sending commands.
+        _ = try await find("Canvas note", in: app)
         for isPrivate in [false, true] {
             let scope = isPrivate ? "private" : "normal"
             let board = isPrivate ? "Installed Private Capture" : "Installed Normal Capture"
@@ -369,12 +387,13 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
                 let file = try await fileMenu(in: app); try press(file, "Open private menu")
                 try press(try await menuItem("New Private Window", below: file, app: app), "New owned private capture window")
                 _ = try await find("PRIVATE WINDOW · History is not saved. Downloads stay on disk.", in: app)
-            } else { try await key(17, flags: .maskCommand, app: app) }
+            }
             var window = try await actualBrowserWindow(app, isPrivate: isPrivate)
+            try await focusOwnedWindow(window, app: app)
             if isPrivate {
                 try check(!descendantLabels(window, ownedPID: app.processIdentifier).contains("Installed Normal Capture"), "The installed private capture window excludes the normal saved board")
             }
-            try await navigate(site + "/live", in: app, window: window)
+            try await navigate(site + "/live", in: app, window: window, newTab: !isPrivate)
             _ = try await find("Owned live draft", in: app, window: window)
             let file = try await fileMenu(in: app); try press(file, "Open actual capture menu")
             try press(try await menuItem("Capture Page to Easel…", below: file, app: app), "Capture actual owned webpage")
