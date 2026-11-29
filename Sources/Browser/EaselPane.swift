@@ -82,7 +82,7 @@ struct EaselPane: View {
                         Button("Taller") { canvas.moveSelected(dx: 0, dy: 20, resize: true) }
                         Button("Shorter") { canvas.moveSelected(dx: 0, dy: -20, resize: true) }
                         Button("Delete Selected Cards", role: .destructive) { canvas.deleteSelected() }
-                    }.disabled(canvas.selection.isEmpty)
+                    }.disabled(canvas.selection.isEmpty || canvas.hasPendingSelectionEdit)
                     Divider()
                     Button("Zoom In") { canvas.setZoom(canvas.magnification * 1.2) }
                     Button("Zoom Out") { canvas.setZoom(canvas.magnification / 1.2) }
@@ -123,7 +123,7 @@ struct EaselPane: View {
                 Button("Shorter") { canvas.moveSelected(dx: 0, dy: -20, resize: true) }
                 Divider()
                 Button("Delete Selected Cards", role: .destructive) { canvas.deleteSelected() }
-            } label: { Label("Arrange", systemImage: "square.3.layers.3d") }.disabled(canvas.selection.isEmpty)
+            } label: { Label("Arrange", systemImage: "square.3.layers.3d") }.disabled(canvas.selection.isEmpty || canvas.hasPendingSelectionEdit)
             Menu {
                 Button("PNG Image…") { canvas.requestExport(.png) }
                 Button("Portable HTML…") { canvas.requestExport(.html) }

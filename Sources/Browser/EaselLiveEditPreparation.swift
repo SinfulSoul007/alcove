@@ -2,7 +2,7 @@ import AppKit
 import WebKit
 import BrowserCore
 
-@MainActor private struct EaselEditPageSnapshot {
+@MainActor fileprivate struct EaselEditPageSnapshot {
     let owner: BrowserStore
     let record: EaselLivePageRecord
     let web: WKWebView
@@ -13,6 +13,12 @@ import BrowserCore
             !record.isRetiring && record.stopTask == nil && owner.ownsLiveCapture(record) &&
             owner.documentIdentity(for: web) === document && owner.presentationIdentity(for: web) === presentation
     }
+}
+
+@MainActor struct EaselLiveEditPreparation {
+    fileprivate let source: BrowserStore
+    fileprivate let plan: EaselEditPlan
+    fileprivate let pages: [EaselEditPageSnapshot]
 }
 
 extension BrowserStore {
@@ -39,7 +45,7 @@ extension BrowserStore {
     /// Preparation returns borrowed views without discarding documents or
     /// changing saved definitions. The later durable transaction owns teardown.
     /// Newer navigation, Stop, parent closure or board edits cancel this plan.
-    func returnEaselLivePagesBeforeEdit(_ plan: EaselEditPlan) async throws {
+    func prepareEaselLivePageReturn(_ plan: EaselEditPlan) throws -> EaselLiveEditPreparation {
         guard canModifyLocalMetadata else { throw ProfileError.locked }
         let affected = invalidatedEaselLivePages(in: plan.document, profileID: plan.profileID, easelID: plan.original.id)
         let pages = try affected.map { owner, record in
@@ -47,6 +53,12 @@ extension BrowserStore {
             return EaselEditPageSnapshot(owner: owner, record: record, web: web,
                 document: owner.documentIdentity(for: web), presentation: owner.presentationIdentity(for: web))
         }
+        return EaselLiveEditPreparation(source: self, plan: plan, pages: pages)
+    }
+
+    func returnEaselLivePagesBeforeEdit(_ preparation: EaselLiveEditPreparation) async throws {
+        guard preparation.source === self else { throw CancellationError() }
+        let plan = preparation.plan, pages = preparation.pages
         @MainActor func isCurrent() -> Bool {
             guard !isShuttingDown, let context = easelContext(for: plan.tab.id),
                   context.profileID == plan.profileID, context.easel.id == plan.original.id,
