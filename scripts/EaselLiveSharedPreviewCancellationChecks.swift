@@ -109,6 +109,8 @@ private enum SharedPreviewCancellationError: Error { case timeout(String), fixtu
                   "\(scope) uses independent registered pages in two real windows of one normal group")
             window.makeKeyAndOrderFront(nil)
             try await require("source fullscreen window") { window.isKeyWindow }
+            let visibility = try? await web.evaluateJavaScript("document.visibilityState")
+            print("OWNED_BEFORE_FULLSCREEN", scope, visibility ?? "nil", "ownWindow", web.window === window, "visible", window.isVisible, "key", window.isKeyWindow, "webHidden", web.isHiddenOrHasHiddenAncestor, "rect", web.visibleRect)
             _ = try await web.callAsyncJavaScript("await document.getElementById('element').requestFullscreen();return true;", contentWorld: .page)
             try await require("actual borrowed item fullscreen") { web.fullscreenState == .inFullscreen && (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed == true }
             let presentationWindow = web.window

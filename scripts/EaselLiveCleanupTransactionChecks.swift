@@ -80,7 +80,14 @@ private enum CleanupTransactionError: Error { case timeout(String) }
             try await wait("owned cached-data recovery") { !store.unlocking }
             check(started && store.savingEnabled && store.tab(tab) != nil, "\(scope) recovery keeps the retained parent available for a fresh retry")
             check(ids.enumerated().allSatisfy { store.views[$0.element] === pages[$0.offset] }, "\(scope) recovery preserves both original native documents")
+            for (i, web) in pages.enumerated() {
+                let state = await withCheckedContinuation { reply in web.requestMediaPlaybackState { reply.resume(returning: $0) } }
+                let dom = try? await web.evaluateJavaScript("JSON.stringify({paused:document.getElementById('player').paused,visibility:document.visibilityState})")
+                print("OWNED_RETRY_BEFORE", scope, i, state.rawValue, dom ?? "nil", "loading", web.isLoading, "retiring", store.liveCapturePage(ids[i])?.isRetiring as Any)
+            }
+            print("OWNED_RETRY_STORE", scope, "saving", store.savingEnabled, "initial", store.awaitingInitialMetadata, "operation", store.profileDataOperationInProgress, "unavailable", store.profileUnavailable(profile), "close", store.easelTabCloseRequests[tab] != nil, "selected", store.focusedID == tab, "message", store.message ?? "nil")
             cleanup()
+            print("OWNED_RETRY_REQUESTED", scope, "clearing", store.clearingToday, "archiving", store.archivingOldTabs, "close", store.easelTabCloseRequests[tab] != nil)
             let completed = await { () async -> Bool in
                 let deadline = ContinuousClock.now.advanced(by: .seconds(12))
                 while ContinuousClock.now < deadline {

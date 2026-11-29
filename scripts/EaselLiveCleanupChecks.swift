@@ -122,6 +122,11 @@ private enum LiveCleanupFixtureError: Error { case timeout(String) }
             }
             for tab in [playing.tab, idle.tab, ordinary] { store.update(tab) { $0.lastAccessed = .distantPast } }
             let firstState = await state(playing.pages[0]), secondState = await state(playing.pages[1])
+            for web in [playing.pages[0], playing.pages[1], idle.pages[0], ordinaryWeb] {
+                let observed = await state(web)
+                let dom = try? await web.evaluateJavaScript("JSON.stringify({paused:document.getElementById('player').paused,visibility:document.visibilityState})")
+                print("OWNED_CLEANUP_MEDIA", scope, observed.rawValue, dom ?? "nil", "loading", web.isLoading, "mounted", web.window != nil)
+            }
             check(firstState != .playing && secondState == .playing && playerOwner.views[playingIDs[1]] === playing.pages[1], "\(scope) begins with an actually playing background child and an independently paused sibling")
             func cleanup() async throws {
                 if archive { store.preferences.archiveAfterDays = 1; store.archiveOldTabs(); try await wait { !store.archivingOldTabs } }
