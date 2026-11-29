@@ -84,16 +84,28 @@ private enum FullscreenCloseError: Error { case timeout(String), fixture }
             }
             let web = pages[0], ids = pages.map { store.liveCaptureID(for: $0)! }, documents = pages.map { store.documentIdentity(for: $0) }
             check(pages.allSatisfy { $0.configuration.preferences.isElementFullscreenEnabled && $0.navigationDelegate === store }, "\(scope) uses production configured and registered live pages")
-            window.makeFirstResponder(web)
+            let focusAccepted = window.makeFirstResponder(web)
             guard let point = try await web.evaluateJavaScript("(()=>{const r=enter.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()") as? [String: Double], let x = point["x"], let y = point["y"] else { throw FullscreenCloseError.fixture }
             let local = NSPoint(x: x, y: web.isFlipped ? y : web.bounds.height - y), location = web.convert(local, to: nil)
+            var target = window.contentView.flatMap { content in content.superview.map { content.hitTest($0.convert(location, from: nil)) } } ?? nil
+            var ancestors: [String] = []
+            while let view = target, ancestors.count < 12 { ancestors.append(String(describing: type(of: view))); target = view.superview }
+            print("OWNED_FULLSCREEN_TARGET", scope, "focus", focusAccepted, "active", NSApp.isActive, "key", window.isKeyWindow,
+                  "web", web.frame, web.bounds, web.visibleRect, "canvas", canvas.frame, canvas.documentVisibleRect,
+                  "point", local, location, "ancestors", ancestors)
             for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 guard let event = NSEvent.mouseEvent(with: kind, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: window.windowNumber, context: nil, eventNumber: 8, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0) else { throw FullscreenCloseError.fixture }
                 NSApp.postEvent(event, atStart: false)
             }
-            try await require("genuine captured page fullscreen") {
-                web.fullscreenState == .inFullscreen && (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed == true
+            do {
+                try await require("genuine captured page fullscreen") {
+                    web.fullscreenState == .inFullscreen && (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed == true
+                }
+            } catch {
+                print("OWNED_FULLSCREEN_ENTRY_STATE", web.fullscreenState.rawValue,
+                      (try? await web.evaluateJavaScript("JSON.stringify({click:window.ownedClick,result:window.entry,focus:document.hasFocus(),enabled:document.fullscreenEnabled})")) ?? "unavailable")
+                throw error
             }
             let trusted = (try? await web.evaluateJavaScript("window.ownedClick?.trusted===true&&window.ownedClick?.active===true")) as? Bool == true
             check(trusted && web.window !== window, "\(scope) a trusted native click enters genuine WebKit fullscreen")
