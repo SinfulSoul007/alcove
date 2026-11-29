@@ -82,6 +82,16 @@ private enum LiveFocusError: Error { case unavailable, timeout(String) }
             check((extensionWindow.activeTab(for: context) as? NativeExtensionTab) === second, "The actual extension activeTab query returns the focused second card")
             check(delegate.activeWebView === pages[1] && delegate.outputTarget(in: window)?.web === pages[1], "Native page commands and output resolve the verified focused live child")
             check(window.extensionCommandSource?() === pages[1], "The primary window's extension command source follows the actual focused child")
+            delegate.find()
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func findField() -> NSTextField? { window.contentView.flatMap { descendants($0).compactMap { $0 as? NSTextField }.first { $0.placeholderString == "Find in page" } } }
+            try await require("actual native Find field") { findField() != nil }
+            guard let field = findField(), window.makeFirstResponder(field) else { throw LiveFocusError.unavailable }
+            try await require("actual Find chrome first responder") { field.currentEditor().map { window.firstResponder === $0 } == true }
+            store.findText = "owned-missing-" + UUID().uuidString; store.findResult = "waiting"; store.findNext()
+            check(await eventually(seconds: 3) { store.findResult == "No matches" }, "Find retains the exact live page while its actual native search field owns focus")
+            store.findVisible = false
+            guard window.makeFirstResponder(pages[1]) else { throw LiveFocusError.unavailable }
             let reload = NSMenuItem(title: "Reload", action: #selector(AppDelegate.reload), keyEquivalent: "r")
             check(delegate.validateMenuItem(reload), "Reload is available while the real live webpage has focus")
             delegate.reload()

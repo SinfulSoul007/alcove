@@ -35,10 +35,10 @@ output=log.read_text(errors='replace') if log.exists() else ''
 print(output,flush=True)
 if result is not None:print('OWNED_APP_LAUNCH_EXIT',result.returncode,result.stdout,flush=True)
 passes=len(re.findall(r'^PASS:',output,re.M));failures=len(re.findall(r'^FAIL:',output,re.M))
-good=result is not None and result.returncode==0 and passes==15 and failures==0 and re.search(r'^Easel live focus checks: 15 checked, 0 failed$',output,re.M)
+good=result is not None and result.returncode==0 and passes==16 and failures==0 and re.search(r'^Easel live focus checks: 16 checked, 0 failed$',output,re.M)
 inputs={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for folder in ('Sources','Resources','scripts') for p in sorted(Path(folder).rglob('*')) if p.is_file()}
 receipt={'source':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'inputs':inputs,'good':bool(good),'launchExit':None if result is None else result.returncode,'passCount':passes,'failCount':failures,'binarySHA256':hashlib.sha256((Path(sys.argv[1])/'Contents/MacOS/LiveFocus').read_bytes()).hexdigest(),'coreSHA256':hashlib.sha256((log.parent/'libBrowserCore.dylib').read_bytes()).hexdigest(),'architecture':os.uname().machine,'driver':'One original unchanged standalone main owns NSApplication.run in its own LaunchServices process. Actual AppKit window and firstResponder, real WebKit pages and native extension adapter callbacks; no simulated window focus or physical-input claim.'}
 log.with_suffix('.json').write_text(json.dumps(receipt,indent=2)+'\n')
-if not good:print('FAIL: Full nativeFocus15 summary and complete process required',flush=True)
+if not good:print('FAIL: Full nativeFocus16 summary and complete process required',flush=True)
 sys.exit(0 if good else 1)
 PYRUN
