@@ -295,6 +295,14 @@ run_easel_live_close_checks() {
     return "$result"
 }
 if [[ "${1:-}" == "easel-live-close-test" ]]; then run_easel_live_close_checks; exit; fi
+run_easel_live_item_checks() {
+    local result=0
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/EaselLiveItemRetirementChecks.swift -o "$MANUAL/easel-live-item-checks"
+    run_easel_live_media_binary "$MANUAL/easel-live-item-checks" || result=1
+    run_easel_live_preview_checks || result=1
+    return "$result"
+}
+if [[ "${1:-}" == "easel-live-item-test" ]]; then run_easel_live_item_checks; exit; fi
 run_metadata_cached_retry_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/MetadataCachedRetryChecks.swift -o "$MANUAL/metadata-cached-retry-checks"
     "$MANUAL/metadata-cached-retry-checks"
