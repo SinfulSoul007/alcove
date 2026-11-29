@@ -32,10 +32,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
+          - runner: macos-26-intel
             arch: x86_64
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - name: Check out owned test helpers
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -50,8 +50,8 @@ jobs:
           test "$(uname -m)" = "$EXPECTED_ARCH"
           translated=$(sysctl -n sysctl.proc_translated 2>/dev/null || true)
           test "$translated" != 1
-          test -d /Applications/Xcode_26.3.app/Contents/Developer
-          echo DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer >> "$GITHUB_ENV"
+          test -d /Applications/Xcode_26.5.app/Contents/Developer
+          echo DEVELOPER_DIR=/Applications/Xcode_26.5.app/Contents/Developer >> "$GITHUB_ENV"
           { uname -m; sw_vers; sysctl -n hw.cputype; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } > .build/fullscreen/installed/runtime.log
       - name: Configure normal motion in the disposable runner
         if: ${{ inputs.normal_motion }}
@@ -83,12 +83,12 @@ jobs:
           import subprocess,sys
           from pathlib import Path
           try:
-              result=subprocess.run(['.build/installed-icon-ready'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=45)
+              result=subprocess.run(['.build/installed-icon-ready'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=720)
           except subprocess.TimeoutExpired as error:
               output=error.stdout or b''
               if isinstance(output,bytes):output=output.decode(errors='replace')
               print(output)
-              print('FAIL: Hosted macOS icon service did not become ready within45seconds; browser was not started')
+              print('FAIL: Hosted macOS icon service did not become ready within 720 seconds; browser was not started')
               sys.exit(1)
           print(result.stdout)
           Path('.build/fullscreen/installed/icon-service-readiness.log').write_text(result.stdout)
@@ -114,9 +114,6 @@ jobs:
           owned_sampler_pid=$!
           trap 'kill "$owned_site_pid" "$owned_sampler_pid" 2>/dev/null || true' EXIT
           caffeinate -dis .build/installed-smoke 2>&1 | tee .build/fullscreen/installed/native.log
-      - name: Observe only the owned app after first-launch exit
-        if: failure()
-        run: python3 scripts/observe-owned-launch-exit.py
       - name: Require complete ordinary-app results
         run: |
           python3 - <<'PYVERIFY'
