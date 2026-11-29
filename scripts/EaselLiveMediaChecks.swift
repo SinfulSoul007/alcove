@@ -111,6 +111,10 @@ private enum LiveMediaFixtureError: Error { case timeout }
                 let movedCanvas = EaselCanvasView(store: destination, tabID: tab); movedCanvas.frame = movedWindow.contentLayoutRect; movedWindow.contentView = movedCanvas; movedWindow.orderFrontRegardless()
                 let movedPlayback = await state(secondWeb)
                 check(destination.views[secondID] === secondWeb && destination.documentIdentity(for: secondWeb) === secondDocument && secondWeb.window === movedWindow && movedPlayback == .playing, "Protected normal handoff preserves the same actual playing capture and document")
+                // The native media reply can precede the presentation-change
+                // acknowledgement. Observe the settled result without pausing
+                // or otherwise changing either page after the actual handoff.
+                try await wait { await state(firstWeb) != .playing }
                 let firstState = await state(firstWeb)
                 check(destination.views[firstID] === firstWeb && destination.documentIdentity(for: firstWeb) === firstDocument && firstState != .playing, "Protected normal handoff also preserves the independently paused sibling capture")
                 let destinationRows = await destination.playingSidebarTabs(), formerRows = await store.playingSidebarTabs()

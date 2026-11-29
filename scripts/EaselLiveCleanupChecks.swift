@@ -121,6 +121,16 @@ private enum LiveCleanupFixtureError: Error { case timeout(String) }
                 _ = playerOwner.newTab(); destinationWindow.contentView = NSView(frame: destinationWindow.contentLayoutRect)
             }
             for tab in [playing.tab, idle.tab, ordinary] { store.update(tab) { $0.lastAccessed = .distantPast } }
+            // Qualify the actual background sessions after their final mount.
+            // Stock WebKit may reset playback status while visibility changes.
+            for web in [playing.pages[0], playing.pages[1], idle.pages[0], ordinaryWeb] + (betaPage.map { [$0] } ?? []) {
+                try await wait {
+                    (try? await web.evaluateJavaScript("document.visibilityState")) as? String == "hidden"
+                }
+            }
+            for web in [playing.pages[0], idle.pages[0], ordinaryWeb] { try await play(web); try await pause(web) }
+            try await play(playing.pages[1])
+            if let betaPage { try await play(betaPage) }
             let firstState = await state(playing.pages[0]), secondState = await state(playing.pages[1])
             check(firstState != .playing && secondState == .playing && playerOwner.views[playingIDs[1]] === playing.pages[1], "\(scope) begins with an actually playing background child and an independently paused sibling")
             func cleanup() async throws {
