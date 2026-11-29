@@ -32,8 +32,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - runner: macos-26
+            arch: arm64
+            developer: /Applications/Xcode_26.5.app/Contents/Developer
           - runner: macos-15
             arch: arm64
+            developer: /Applications/Xcode_26.3.app/Contents/Developer
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
@@ -44,14 +48,15 @@ jobs:
       - name: Verify actual runtime architecture and select SDK
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
+          OWNED_DEVELOPER_DIR: ${{ matrix.developer }}
         run: |
           set -euo pipefail
           mkdir -p .build/fullscreen/installed
           test "$(uname -m)" = "$EXPECTED_ARCH"
           translated=$(sysctl -n sysctl.proc_translated 2>/dev/null || true)
           test "$translated" != 1
-          test -d /Applications/Xcode_26.3.app/Contents/Developer
-          echo DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer >> "$GITHUB_ENV"
+          test -d "$OWNED_DEVELOPER_DIR"
+          echo "DEVELOPER_DIR=$OWNED_DEVELOPER_DIR" >> "$GITHUB_ENV"
           { uname -m; sw_vers; sysctl -n hw.cputype; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } > .build/fullscreen/installed/runtime.log
       - name: Configure normal motion in the disposable runner
         if: ${{ inputs.normal_motion }}
@@ -133,6 +138,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: installed-alcove-${{ matrix.arch }}-${{ github.run_id }}
+          name: installed-alcove-${{ matrix.runner }}-${{ matrix.arch }}-${{ github.run_id }}
           retention-days: 14
           path: .build/fullscreen/installed/
