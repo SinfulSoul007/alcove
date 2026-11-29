@@ -52,14 +52,32 @@ private enum LiveInputFixtureError: Error { case timeout, target }
         _ = try store.editEasel(in: tab, expectedRevision: store.easelContext(for: tab)!.easel.revision, edits: [.replace(item)])
         let canvas = EaselCanvasView(store: store, tabID: tab); canvas.frame = window.contentLayoutRect
         window.contentView = canvas; window.makeKeyAndOrderFront(nil); app.activate()
-        let web = try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: item.id))
-        guard await eventually({ !web.isLoading && web.url == address }) else { throw LiveInputFixtureError.timeout }
-        print("OWNED_LIVE_INPUT_PAGE_READY", window.windowNumber, web.bounds)
         guard await eventually({ app.isActive && window.isKeyWindow }) else {
             print("FAIL: Native input requires an actually active application and key window", app.isActive, window.isKeyWindow)
             return 1
         }
         print("OWNED_LIVE_INPUT_ACTIVE_KEY_WINDOW")
+        canvas.layoutSubtreeIfNeeded()
+        guard let controls = canvas.cards[item.id]?.liveControls else { throw LiveInputFixtureError.target }
+        controls.refresh(); canvas.layoutSubtreeIfNeeded()
+        func press(_ button: NSButton) async {
+            guard app.isActive, window.isKeyWindow, button.window === window, button.isEnabled, !button.isHidden else { return }
+            let location = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: kind, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 31, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1)!
+                app.postEvent(event, atStart: false)
+            }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        let captureKey = EaselLivePageKey(tabID: tab, itemID: item.id)
+        await press(controls.playStopButton)
+        guard await eventually({ store.liveCapturePage(for: captureKey)?.web.map { !$0.isLoading && $0.url == address } == true }),
+              let web = store.liveCapturePage(for: captureKey)?.web else { throw LiveInputFixtureError.timeout }
+        let pageID = store.liveCaptureID(for: web)!
+        check(store.views[pageID] === web && controls.playStopButton.accessibilityLabel()?.lowercased().contains("close") == true,
+              "Posted native mouse input presses visible Play and mounts the real webpage")
+        print("OWNED_LIVE_INPUT_PAGE_READY", window.windowNumber, web.bounds)
         func click(css point: CGPoint) async {
             print("INPUT_STATE", app.isActive, window.isKeyWindow, window.occlusionState.rawValue, web.isFlipped, web.visibleRect, String(describing: window.firstResponder))
             let native = CGPoint(x: point.x * web.pageZoom, y: web.isFlipped ? point.y * web.pageZoom : web.bounds.height - point.y * web.pageZoom)
@@ -149,6 +167,12 @@ private enum LiveInputFixtureError: Error { case timeout, target }
             check(store.liveCaptureID(for: web) != nil && web.bounds.size == CGSize(width: 800, height: 600),
                   "Zoom \(zoom) keeps the same page and captured native viewport")
         }
+        canvas.setZoom(1); canvas.contentView.scroll(to: .zero); canvas.reflectScrolledClipView(canvas.contentView); canvas.layoutSubtreeIfNeeded()
+        controls.refresh(); canvas.layoutSubtreeIfNeeded()
+        await press(controls.playStopButton)
+        let stopped = await eventually { store.liveCapturePage(for: captureKey) == nil }
+        check(stopped && store.views[pageID] == nil && canvas.cards[item.id]?.liveContent == nil && canvas.cards[item.id]?.imageContent?.isHidden == false,
+              "Posted native mouse input presses visible Stop and returns to the saved fallback")
         check(!FileManager.default.fileExists(atPath: root.path), "Actual private webpage interaction creates no normal metadata directory")
         print("Easel live input checks: \(checks) checked, \(failures) failed")
         return failures == 0 ? 0 : 1
