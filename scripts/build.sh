@@ -5,6 +5,7 @@ if [[ "${1:-}" == "easel-live-input-test" ]]; then exec bash scripts/run-easel-l
 if [[ "${1:-}" == "easel-live-fullscreen-test" ]]; then exec bash scripts/run-easel-live-fullscreen-lifecycle.sh; fi
 if [[ "${1:-}" == "easel-live-item-fullscreen-test" ]]; then exec bash scripts/run-easel-live-item-fullscreen.sh; fi
 if [[ "${1:-}" == "easel-live-item-cancellation-test" ]]; then exec bash scripts/run-easel-live-item-cancellation.sh; fi
+if [[ "${1:-}" == "easel-live-item-navigation-test" ]]; then exec bash scripts/run-easel-live-item-navigation.sh; fi
 SDK="${BROWSER_SDK:-$(xcrun --show-sdk-path)}"
 if [[ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ]]; then
     SDK="${BROWSER_SDK:-/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk}"

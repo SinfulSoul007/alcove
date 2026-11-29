@@ -664,8 +664,12 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func loadWebsite(_ web: WKWebView, to url: URL) {
         fullscreenSelectionRequests.removeValue(forKey: ObjectIdentifier(web))
         let fullscreen = (web as? SplitDropWebView)?.websiteFullscreen
-        let profile = profileID(for: web), document = documentIdentity(for: web), presentation = presentationIdentity(for: web)
         let needsExit = fullscreen?.isBorrowed == true || web.fullscreenState != .notInFullscreen
+        // Acceptance precedes both native return and WebKit's navigation
+        // callbacks. Revoke older document-bound work before either can yield;
+        // a queued edit must not delete the page this request will navigate.
+        if needsExit { invalidateDocumentIdentity(for: web) }
+        let profile = profileID(for: web), document = documentIdentity(for: web), presentation = presentationIdentity(for: web)
         cancelWebsitePrompts(for: web)
         guard needsExit, let fullscreen else { web.load(URLRequest(url: url)); return }
         // The accepted URL belongs to this exact source, even if another tab
