@@ -32,8 +32,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15-intel
-            arch: x86_64
+          - runner: macos-15
+            arch: arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
@@ -114,9 +114,6 @@ jobs:
           owned_sampler_pid=$!
           trap 'kill "$owned_site_pid" "$owned_sampler_pid" 2>/dev/null || true' EXIT
           caffeinate -dis .build/installed-smoke 2>&1 | tee .build/fullscreen/installed/native.log
-      - name: Observe only the owned app after first-launch exit
-        if: failure()
-        run: python3 scripts/observe-owned-launch-exit.py
       - name: Require complete ordinary-app results
         run: |
           python3 - <<'PYVERIFY'
