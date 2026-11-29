@@ -28,7 +28,7 @@ import WebKit
         func observe(_ stage:String) async throws {
             let state=await withCheckedContinuation { r in web.requestMediaPlaybackState {r.resume(returning:$0)} }
             let dom=try await web.evaluateJavaScript("JSON.stringify({paused:document.getElementById('player').paused,time:document.getElementById('player').currentTime,visibility:document.visibilityState})")
-            print("STOCK_STATE",regular ? "regular":"prohibited",stage,state.rawValue,dom,"mounted",web.window != nil)
+            print("STOCK_STATE",regular ? "regular":"prohibited",stage,state.rawValue,dom ?? "nil","mounted",web.window != nil)
         }
         func play() async throws {_ = try await web.callAsyncJavaScript("const a=document.getElementById('player');a.volume=0;await a.play();return true;",contentWorld:.page)}
         func pause() async {await withCheckedContinuation { r in web.pauseAllMediaPlayback {r.resume()} }}
