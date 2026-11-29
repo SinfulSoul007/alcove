@@ -29,7 +29,7 @@ private struct CleanupTab {
     let tab: BrowserCore.Tab
     let spaceID: UUID
     let profileID: UUID
-    let page: CleanupPage?
+    let pages: [UUID: CleanupPage]
 }
 
 extension BrowserStore {
@@ -96,7 +96,7 @@ extension BrowserStore {
         let candidates = cleanupTabs(in: [space]) { !$0.pinned && !$0.url.isEmpty }
         guard !candidates.isEmpty else { return }
         clearingToday = true
-        checkIdleTabs(candidates) { store, idle in
+        checkIdleTabs(candidates, allowing: { owner, _ in owner.canCleanUpTabs && owner.space.id == spaceID }) { store, idle in
             store.clearingToday = false
             guard store.canCleanUpTabs, store.space.id == spaceID else { return }
             for id in idle { store.close(id) }
@@ -114,7 +114,7 @@ extension BrowserStore {
         }
         guard !candidates.isEmpty else { return }
         archivingOldTabs = true
-        checkIdleTabs(candidates) { store, idle in
+        checkIdleTabs(candidates, allowing: { owner, id in owner.canCleanUpTabs && owner.preferences.archiveAfterDays == days && !owner.archiveExclusions.contains(id) }) { store, idle in
             store.archivingOldTabs = false
             guard store.canCleanUpTabs else { return }
             guard store.preferences.archiveAfterDays == days else { store.archiveOldTabs(); return }
@@ -165,41 +165,84 @@ extension BrowserStore {
     }
 
     private func cleanupTabs(in spaces: [Space], where isEligible: (BrowserCore.Tab) -> Bool) -> [CleanupTab] {
-        let live = cleanupPageOwners()
+        let live = cleanupPagesByTab()
         var candidates: [CleanupTab] = []
         for space in spaces where !profileUnavailable(space.effectiveProfileID) {
             for tab in space.tabs where isEligible(tab) {
-                let page = live[tab.id].flatMap { owner in
-                    owner.views[tab.id].map { CleanupPage(store: owner, web: $0) }
-                }
-                candidates.append(CleanupTab(tab: tab, spaceID: space.id, profileID: space.effectiveProfileID, page: page))
+                candidates.append(CleanupTab(tab: tab, spaceID: space.id, profileID: space.effectiveProfileID, pages: live[tab.id] ?? [:]))
             }
         }
         return candidates
     }
 
-    private func cleanupPageOwners() -> [UUID: BrowserStore] {
-        var owners: [UUID: BrowserStore] = [:]
+    private func cleanupPagesByTab() -> [UUID: [UUID: CleanupPage]] {
+        var pages: [UUID: [UUID: CleanupPage]] = [:]
         for store in pageStores {
-            for id in store.views.keys { owners[id] = store }
+            for (id, web) in store.views {
+                let parent = store.liveCapturePage(id)?.key.tabID ?? id
+                pages[parent, default: [:]][id] = CleanupPage(store: store, web: web)
+            }
         }
-        return owners
+        return pages
     }
 
-    private func checkIdleTabs(_ candidates: [CleanupTab], then complete: @escaping (BrowserStore, [UUID]) -> Void) {
-        var unloaded = Set<UUID>()
+    private func checkIdleTabs(_ candidates: [CleanupTab], allowing eligible: @escaping (BrowserStore, UUID) -> Bool,
+                               then complete: @escaping (BrowserStore, [UUID]) -> Void) {
+        var available: [CleanupTab] = []
         var requests: [(id: UUID, web: WKWebView)] = []
         for candidate in candidates {
-            let id = candidate.tab.id
-            if let page = candidate.page {
-                if let web = page.web, page.matchesAvailableDocument(in: page.store, tabID: id) {
-                    requests.append((id, web))
-                }
-            } else { unloaded.insert(id) }
+            guard candidate.pages.allSatisfy({ $0.value.matchesAvailableDocument(in: $0.value.store, tabID: $0.key) }) else { continue }
+            available.append(candidate)
+            requests.append(contentsOf: candidate.pages.compactMap { id, page in page.web.map { (id, $0) } })
         }
         checkIdlePages(requests) { store, idle in
-            complete(store, store.validIdleTabs(candidates, idle: idle.union(unloaded)))
+            let parents = Set(available.filter { Set($0.pages.keys).isSubset(of: idle) }.map { $0.tab.id })
+            store.finishIdleCaptureTabs(available, idle: parents, allowing: eligible, then: complete)
         }
+    }
+
+    /// Keep the native parent and its hosts alive until each actual child has
+    /// completed common retirement, including a possible fullscreen return.
+    private func finishIdleCaptureTabs(_ candidates: [CleanupTab], idle: Set<UUID>,
+                                       allowing eligible: @escaping (BrowserStore, UUID) -> Bool,
+                                       then complete: @escaping (BrowserStore, [UUID]) -> Void) {
+        let approved = Set(validIdleTabs(candidates, idle: idle).filter { eligible(self, $0) })
+        let captures = candidates.filter { candidate in
+            approved.contains(candidate.tab.id) && candidate.pages.contains { id, page in
+                page.store?.liveCapturePage(id)?.key.tabID == candidate.tab.id
+            }
+        }
+        guard !captures.isEmpty else { complete(self, candidates.map(\.tab.id).filter { approved.contains($0) }); return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            var retired = Set<UUID>()
+            for candidate in captures {
+                guard eligible(self, candidate.tab.id), self.validIdleTabs([candidate], idle: [candidate.tab.id]).contains(candidate.tab.id) else { continue }
+                var finished = true
+                for (id, page) in candidate.pages {
+                    guard eligible(self, candidate.tab.id), let owner = page.store, page.matchesAvailableDocument(in: owner, tabID: id),
+                          let record = owner.liveCapturePage(id), record.key.tabID == candidate.tab.id else { finished = false; break }
+                    guard await owner.stopEaselCapture(record.key) else { finished = false; break }
+                }
+                if finished { retired.insert(candidate.tab.id) }
+            }
+            let captureIDs = Set(captures.map { $0.tab.id })
+            let ordinary = candidates.filter { !captureIDs.contains($0.tab.id) }
+            var accepted = Set(self.validIdleTabs(ordinary, idle: approved).filter { eligible(self, $0) })
+            let currentPages = self.cleanupPagesByTab()
+            for candidate in captures where retired.contains(candidate.tab.id) {
+                guard eligible(self, candidate.tab.id), self.canCleanUpTabs, self.cleanupTabStillMatches(candidate), currentPages[candidate.tab.id]?.isEmpty != false else { continue }
+                accepted.insert(candidate.tab.id)
+            }
+            complete(self, candidates.map(\.tab.id).filter { accepted.contains($0) })
+        }
+    }
+
+    private func cleanupTabStillMatches(_ candidate: CleanupTab) -> Bool {
+        guard let space = session.spaces.first(where: { $0.id == candidate.spaceID }),
+              space.effectiveProfileID == candidate.profileID, !profileUnavailable(candidate.profileID),
+              let tab = space.tabs.first(where: { $0.id == candidate.tab.id }) else { return false }
+        return !tab.pinned && tab.url == candidate.tab.url && tab.lastAccessed == candidate.tab.lastAccessed
     }
 
     private func checkIdlePages(_ requests: [(id: UUID, web: WKWebView)],
@@ -229,7 +272,7 @@ extension BrowserStore {
 
     private func validIdleTabs(_ candidates: [CleanupTab], idle: Set<UUID>) -> [UUID] {
         guard canCleanUpTabs, !idle.isEmpty else { return [] }
-        let live = cleanupPageOwners()
+        let live = cleanupPagesByTab()
         var current: [UUID: (tab: BrowserCore.Tab, spaceID: UUID, profileID: UUID)] = [:]
         for space in session.spaces where !profileUnavailable(space.effectiveProfileID) {
             for tab in space.tabs where idle.contains(tab.id) {
@@ -241,8 +284,9 @@ extension BrowserStore {
             guard let location = current[id], !location.tab.pinned,
                   location.spaceID == candidate.spaceID, location.profileID == candidate.profileID,
                   location.tab.url == candidate.tab.url, location.tab.lastAccessed == candidate.tab.lastAccessed else { return nil }
-            if let page = candidate.page { return page.matchesAvailableDocument(in: live[id], tabID: id) ? id : nil }
-            return live[id] == nil ? id : nil
+            let pages = live[id] ?? [:]
+            guard Set(pages.keys) == Set(candidate.pages.keys) else { return nil }
+            return candidate.pages.allSatisfy { pageID, page in page.matchesAvailableDocument(in: pages[pageID]?.store, tabID: pageID) } ? id : nil
         }
     }
 }

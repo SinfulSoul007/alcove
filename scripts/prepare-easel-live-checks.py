@@ -33,9 +33,20 @@ for name in sys.argv[2:]:
     (destination / source.name).write_text(re.sub(r"@main(?=\s+struct\s+" + name + r"\b)", "", text, count=1))
     receipt[str(source)] = hashlib.sha256(data).hexdigest()
 
-(destination / "RunFocusedEaselChecks.swift").write_text("""import Foundation
+(destination / "RunFocusedEaselChecks.swift").write_text("""import AppKit
 @main struct RunFocusedEaselChecks {
-    @MainActor static func main() async throws {
+    @MainActor static func main() {
+        let application = NSApplication.shared
+        setbuf(stdout, nil)
+        Task { @MainActor in
+            do { try await runSelectedFixture(); exit(0) }
+            catch { print("FAIL: Focused Easel fixture:", error); exit(1) }
+        }
+        application.run()
+        print("FAIL: Native event loop ended before the focused fixture completed")
+        exit(1)
+    }
+    @MainActor static func runSelectedFixture() async throws {
         switch CommandLine.arguments.dropFirst().first {
 """ + "\n".join(cases) + """
         default: fatalError("Select a focused Easel fixture")
