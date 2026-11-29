@@ -19,13 +19,13 @@ private struct OwnedWindowCaptureError: Error, CustomStringConvertible {
         }
         // Apple's public API supplies only content this process may capture
         // without TCC consent. Never enumerate broader desktop content.
-        let pid = ProcessInfo.processInfo.processIdentifier
+        let pid = ProcessInfo.processInfo.processIdentifier, ownedWindowID = CGWindowID(window.windowNumber)
         var captured: CGImage?
         for attempt in 0..<3 {
             guard window.isVisible else { throw OwnedWindowCaptureError(description: "The owned capture window was closed") }
             let content = try await SCShareableContent.currentProcess
             guard let owned = content.windows.first(where: {
-                $0.windowID == CGWindowID(window.windowNumber) && $0.owningApplication?.processID == pid
+                $0.windowID == ownedWindowID && $0.owningApplication?.processID == pid
             }) else {
                 throw OwnedWindowCaptureError(description: "The exact owned window is unavailable to the OS compositor")
             }
@@ -56,7 +56,7 @@ private struct OwnedWindowCaptureError: Error, CustomStringConvertible {
         let name = kind + "-window.png"
         try png.write(to: root.appendingPathComponent(name), options: .atomic)
         let record: [String: Any] = ["method": "SCScreenshotManager.desktopIndependentWindow",
-            "case": kind, "ownedProcessID": pid, "ownedWindowID": owned.windowID,
+            "case": kind, "ownedProcessID": pid, "ownedWindowID": ownedWindowID,
             "width": image.width, "height": image.height,
             "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined(),
             "contentScope": "currentProcess", "permissionsRequested": false,
