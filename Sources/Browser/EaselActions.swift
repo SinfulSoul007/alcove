@@ -17,6 +17,14 @@ enum EaselActionError: LocalizedError {
     }
 }
 
+struct EaselEditPlan {
+    let tab: BrowserCore.Tab
+    let profileID: UUID
+    let spaceID: UUID?
+    let original: Easel, edited: Easel
+    let document: BrowserDocument
+}
+
 extension BrowserStore {
     func easelContext(for tabID: UUID) -> EaselTabContext? {
         guard !isShuttingDown, let tab = tab(tabID), let route = EaselRoute.parse(tab.url),
@@ -75,21 +83,10 @@ extension BrowserStore {
     }
     /// The draft coordinator uses this transaction primitive to avoid recursive flushing.
     @discardableResult func commitEaselEdits(in tabID: UUID, expectedRevision: UUID, edits: [EaselEdit], at date: Date = Date(), beforePublish: (() -> Void)? = nil) throws -> Easel {
-        guard let tab = tab(tabID), let route = EaselRoute.parse(tab.url), let profile = profileID(for: tabID) else { throw EaselActionError.missing }
-        try requireSpaceProfile(profile)
-        if let windowGroup, windowGroup.presentation(tabID: tabID, in: self) != .owned { throw EaselActionError.notPresented }
-        var candidate = makeDocument(), records = candidate.library(for: profile)
-        guard let index = records.easels?.firstIndex(where: { $0.id == route.id }), let original = records.easels?[index] else { throw EaselActionError.missing }
-        guard original.revision == expectedRevision else { throw EaselError.staleRevision }
-        var edited = original
-        for edit in edits { try edited.apply(edit, expectedRevision: edited.revision, at: date) }
-        guard edited != original else { return original }
-        records.easels?[index] = edited
-        if edited.title != original.title {
-            refreshEaselTitles(edited, profile: profile, in: &candidate, library: &records)
-        }
-        candidate.setLibrary(records, for: profile)
-        let retiring = invalidatedEaselLivePages(in: candidate, profileID: profile, easelID: route.id)
+        let plan = try plannedEaselEdits(in: tabID, expectedRevision: expectedRevision, edits: edits, at: date)
+        guard plan.edited != plan.original else { return plan.original }
+        let candidate = plan.document
+        let retiring = invalidatedEaselLivePages(in: candidate, profileID: plan.profileID, easelID: plan.original.id)
         guard retiring.allSatisfy({ owner, record in
             guard let web = owner.views[record.id] else { return true }
             return web.fullscreenState == .notInFullscreen &&
@@ -104,7 +101,26 @@ extension BrowserStore {
                 owner.discardView(record.id); owner.revision += 1; owner.extensionBrowserStateChanged()
             }
         })
-        return edited
+        return plan.edited
+    }
+
+    func plannedEaselEdits(in tabID: UUID, expectedRevision: UUID, edits: [EaselEdit], at date: Date = Date()) throws -> EaselEditPlan {
+        guard let tab = tab(tabID), let route = EaselRoute.parse(tab.url), let profile = profileID(for: tabID) else { throw EaselActionError.missing }
+        try requireSpaceProfile(profile)
+        if let windowGroup, windowGroup.presentation(tabID: tabID, in: self) != .owned { throw EaselActionError.notPresented }
+        var candidate = makeDocument(), records = candidate.library(for: profile)
+        guard let index = records.easels?.firstIndex(where: { $0.id == route.id }), let original = records.easels?[index] else { throw EaselActionError.missing }
+        guard original.revision == expectedRevision else { throw EaselError.staleRevision }
+        var edited = original
+        for edit in edits { try edited.apply(edit, expectedRevision: edited.revision, at: date) }
+        records.easels?[index] = edited
+        if edited.title != original.title {
+            refreshEaselTitles(edited, profile: profile, in: &candidate, library: &records)
+        }
+        candidate.setLibrary(records, for: profile)
+        return EaselEditPlan(tab: tab, profileID: profile,
+            spaceID: session.spaces.first(where: { $0.tabs.contains(where: { $0.id == tabID }) })?.id,
+            original: original, edited: edited, document: candidate)
     }
 
     /// A saved board can have distinct live presentations in several tabs and
