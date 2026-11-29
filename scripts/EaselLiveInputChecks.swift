@@ -1,0 +1,80 @@
+import AppKit
+import WebKit
+import BrowserCore
+
+private enum LiveInputFixtureError: Error { case timeout, target }
+
+/// Observes the DOM only. Clicks and text enter through real window event
+/// dispatch, hit testing, WebKit focus and its native text input path.
+@main struct EaselLiveInputChecks {
+    @MainActor static func main() async throws {
+        let app = NSApplication.shared; app.setActivationPolicy(.regular); setbuf(stdout, nil)
+        guard let value = ProcessInfo.processInfo.environment["ALCOVE_LIVE_INPUT_URL"], let address = URL(string: value) else { throw LiveInputFixtureError.target }
+        var checks = 0, failures = 0
+        func check(_ value: Bool, _ name: String) { checks += 1; print("\(value ? "PASS" : "FAIL"): \(name)"); if !value { failures += 1 } }
+        func eventually(_ condition: () async -> Bool) async -> Bool {
+            for _ in 0..<1000 { if await condition() { return true }; try? await Task.sleep(for: .milliseconds(10)) }
+            return false
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.LiveInput." + UUID().uuidString)
+        let store = BrowserStore(isPrivate: true, dataRoot: root, keyProvider: { _ in fatalError("Private input requested a normal key") })
+        store.onboardingVisible = false
+        let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 1000, height: 700), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.title = "Alcove Owned Live Input"
+        defer { window.contentView = nil; window.close(); store.shutdown(); try? FileManager.default.removeItem(at: root) }
+        let raster = try EaselRaster(data: Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQyAv4DwADjgHmDCzF+wAAAABJRU5ErkJggg==")!)
+        let geometry = EaselCaptureGeometry(viewport: try EaselCaptureViewport(width: 800, height: 600, scrollX: 0, scrollY: 0, pageZoom: 1),
+            crop: try EaselCaptureCrop(x: 0.15, y: 0.1, width: 0.7, height: 0.7))
+        let tab = try store.createEasel(), added = try store.addEaselImage(raster, to: store.easelImageDestination(for: tab), sourceURL: address.absoluteString, sourceTitle: "Owned native input", liveGeometry: geometry)
+        let item = try EaselItem(id: added.id, frame: EaselFrame(x: 60, y: 60, width: 600, height: 500), content: added.content)
+        _ = try store.editEasel(in: tab, expectedRevision: store.easelContext(for: tab)!.easel.revision, edits: [.replace(item)])
+        let canvas = EaselCanvasView(store: store, tabID: tab); canvas.frame = window.contentLayoutRect
+        window.contentView = canvas; window.makeKeyAndOrderFront(nil); app.activate()
+        let web = try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: item.id))
+        guard await eventually({ !web.isLoading && web.url == address }) else { throw LiveInputFixtureError.timeout }
+        func dispatchQueuedEvents() {
+            for _ in 0..<100 {
+                guard let event = app.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .keyDown, .keyUp], until: Date(), inMode: .default, dequeue: true) else { return }
+                // Every synthesized event must belong to this owned window.
+                guard event.window === window else { continue }
+                window.sendEvent(event)
+            }
+        }
+        func click(css point: CGPoint) {
+            let native = CGPoint(x: point.x * web.pageZoom, y: web.isFlipped ? point.y * web.pageZoom : web.bounds.height - point.y * web.pageZoom)
+            let location = web.convert(native, to: nil)
+            let down = NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+            let up = NSEvent.mouseEvent(with: .leftMouseUp, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0)!
+            app.postEvent(down, atStart: false); app.postEvent(up, atStart: false); dispatchQueuedEvents()
+        }
+        func key(_ text: String, modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0) {
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = NSEvent.keyEvent(with: kind, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!
+                app.postEvent(event, atStart: false)
+            }
+            dispatchQueuedEvents()
+        }
+        var expectedClicks = 0
+        for zoom in [CGFloat(0.25), 0.5, 1, 2] {
+            canvas.setZoom(zoom); canvas.contentView.scroll(to: .zero); canvas.reflectScrolledClipView(canvas.contentView); canvas.layoutSubtreeIfNeeded()
+            click(css: CGPoint(x: 280, y: 140)); expectedClicks += 1
+            let clicked = await eventually { (try? await web.evaluateJavaScript("window.clicks")) as? Int == expectedClicks }
+            let clickTrusted = (try? await web.evaluateJavaScript("window.clickTrusted")) as? Bool
+            check(clicked && clickTrusted == true,
+                  "Native mouse reaches the cropped webpage button at canvas zoom \(zoom)")
+            click(css: CGPoint(x: 340, y: 250))
+            key("a", modifiers: .command)
+            let text = "Alcove \(zoom) 🌲 مرحبا"
+            for character in text { key(String(character)); try? await Task.sleep(for: .milliseconds(5)) }
+            let typed = await eventually { (try? await web.evaluateJavaScript("document.querySelector('#draft').value")) as? String == text }
+            let inputTrusted = (try? await web.evaluateJavaScript("window.inputTrusted")) as? Bool
+            check(typed && inputTrusted == true,
+                  "Native text input preserves Unicode inside the cropped page at canvas zoom \(zoom)")
+            check(store.liveCaptureID(for: web) != nil && web.bounds.size == CGSize(width: 800, height: 600),
+                  "Zoom \(zoom) keeps the same page and captured native viewport")
+        }
+        check(!FileManager.default.fileExists(atPath: root.path), "Actual private webpage interaction creates no normal metadata directory")
+        print("Easel live input checks: \(checks) checked, \(failures) failed")
+        exit(failures == 0 ? 0 : 1)
+    }
+}

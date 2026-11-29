@@ -20,8 +20,8 @@ private enum LiveHandoffFixtureError: Error { case timeout }
             for _ in 0..<1200 { if await condition() { return }; try await Task.sleep(for: .milliseconds(10)) }
             throw LiveHandoffFixtureError.timeout
         }
-        func exercise() async throws {
-            let key = SymmetricKey(size: .bits256), root = BrowserStore(dataRoot: rootURL, keyProvider: { _ in key })
+        func exercise(autoClose: Bool = false) async throws {
+            let key = SymmetricKey(size: .bits256), root = BrowserStore(dataRoot: rootURL.appendingPathComponent(autoClose ? "automatic" : "explicit"), keyProvider: { _ in key })
             root.onboardingVisible = false
             let profile = try root.createProfile(name: "Owned capture handoff"); try websites.register(profile)
             let owner = BrowserWindowOwner(store: root), first = try owner.acquirePrimaryStore()
@@ -43,6 +43,21 @@ private enum LiveHandoffFixtureError: Error { case timeout }
             let pageID = root.liveCaptureID(for: web)!, document = root.documentIdentity(for: web)
             let oldProtection = WebsiteProtectionSource(store: root, web: web, profileID: profile)
             let group = root.windowGroup!
+            if autoClose {
+                owner.release(first.lease)
+                destination.select(tab)
+                let nextCanvas = EaselCanvasView(store: destination, tabID: tab)
+                nextCanvas.frame = secondWindow.contentLayoutRect; secondWindow.contentView = nextCanvas; nextCanvas.reconcile()
+                check(destination.views[pageID] === web && root.views[pageID] == nil && destination.liveCapturePage(pageID)?.key == captureKey,
+                      "Closing a capture's current owner automatically transfers the same child to a surviving window")
+                check(web.window === secondWindow && destination.documentIdentity(for: web) === document,
+                      "Automatic close handoff preserves the native host and real document identity")
+                check((try? await web.evaluateJavaScript("window.handoffDraft")) as? String == "kept 🌲 مرحبا",
+                      "Automatic window-close handoff preserves the actual live document state")
+                check(oldProtection.currentWeb == nil && destination.isCurrentLiveCapture(web, focused: false),
+                      "Automatic handoff revokes the closed owner and grants visibility only to the surviving native card")
+                return
+            }
             check(destination.easelContext(for: tab) == nil && destination.views[pageID] == nil,
                   "A second window cannot render or register another owner's native capture")
             let claimed = group.claimPresentation(tabID: tab, in: destination)
@@ -68,6 +83,7 @@ private enum LiveHandoffFixtureError: Error { case timeout }
                   "Closing the former owner cannot close an already transferred live page")
         }
         try await exercise()
+        try await exercise(autoClose: true)
         guard await websites.cleanup() else { exit(1) }
         print("Easel live handoff checks: \(checks) checked, \(failures) failed")
         exit(failures == 0 ? 0 : 1)
