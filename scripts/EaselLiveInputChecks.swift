@@ -60,15 +60,7 @@ private enum LiveInputFixtureError: Error { case timeout, target }
             return 1
         }
         print("OWNED_LIVE_INPUT_ACTIVE_KEY_WINDOW")
-        func dispatchQueuedEvents() {
-            for _ in 0..<100 {
-                guard let event = app.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .keyDown, .keyUp], until: Date(), inMode: .default, dequeue: true) else { return }
-                // Every synthesized event must belong to this owned window.
-                guard event.window === window || (event.window == nil && app.keyWindow === window && [.keyDown, .keyUp].contains(event.type)) else { continue }
-                app.sendEvent(event)
-            }
-        }
-        func click(css point: CGPoint) {
+        func click(css point: CGPoint) async {
             print("INPUT_STATE", app.isActive, window.isKeyWindow, window.occlusionState.rawValue, web.isFlipped, web.visibleRect, String(describing: window.firstResponder))
             let native = CGPoint(x: point.x * web.pageZoom, y: web.isFlipped ? point.y * web.pageZoom : web.bounds.height - point.y * web.pageZoom)
             let location = web.convert(native, to: nil)
@@ -78,9 +70,9 @@ private enum LiveInputFixtureError: Error { case timeout, target }
             print("INPUT_LOCATION", point, native, location, tree)
             let down = NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
             let up = NSEvent.mouseEvent(with: .leftMouseUp, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0)!
-            app.postEvent(down, atStart: false); app.postEvent(up, atStart: false); dispatchQueuedEvents()
+            app.postEvent(down, atStart: false); app.postEvent(up, atStart: false); try? await Task.sleep(for: .milliseconds(25))
         }
-        func key(_ text: String, modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0) {
+        func key(_ text: String, modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0) async {
             guard app.keyWindow === window else { return }
             let units = Array(text.utf16)
             for down in [true, false] {
@@ -95,7 +87,7 @@ private enum LiveInputFixtureError: Error { case timeout, target }
                 guard let native = NSEvent(cgEvent: event) else { return }
                 app.postEvent(native, atStart: false)
             }
-            dispatchQueuedEvents()
+            try? await Task.sleep(for: .milliseconds(25))
         }
         let control = NativeInputControl()
         let button = NSButton(title: "Native control", target: control, action: #selector(NativeInputControl.clicked))
@@ -106,31 +98,31 @@ private enum LiveInputFixtureError: Error { case timeout, target }
             let event = NSEvent.mouseEvent(with: kind, location: controlPoint, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 99, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1)!
             app.postEvent(event, atStart: false)
         }
-        dispatchQueuedEvents()
+        try? await Task.sleep(for: .milliseconds(25))
         print("INPUT_NATIVE_CONTROL", control.clicks, controlPoint)
         button.removeFromSuperview()
         let textControl = NSTextField(frame: NSRect(x: 130, y: 10, width: 360, height: 24))
         canvas.addSubview(textControl); window.makeFirstResponder(textControl)
-        for character in "Native 🌲 مرحبا" { key(String(character)); try? await Task.sleep(for: .milliseconds(5)) }
+        for character in "Native 🌲 مرحبا" { await key(String(character)); try? await Task.sleep(for: .milliseconds(5)) }
         check(await eventually { textControl.stringValue == "Native 🌲 مرحبا" }, "The identical native keyboard fixture preserves emoji and Arabic in a standard AppKit text field")
-        key("a", modifiers: .command)
-        for character in "Replaced 🌲" { key(String(character)); try? await Task.sleep(for: .milliseconds(5)) }
+        await key("a", modifiers: .command)
+        for character in "Replaced 🌲" { await key(String(character)); try? await Task.sleep(for: .milliseconds(5)) }
         check(await eventually { textControl.stringValue == "Replaced 🌲" }, "The native keyboard fixture routes standard Select All before replacement typing")
         print("INPUT_NATIVE_TEXT_CONTROL", textControl.stringValue)
         textControl.removeFromSuperview()
         var expectedClicks = 0
         for zoom in [CGFloat(0.25), 0.5, 1, 2] {
             canvas.setZoom(zoom); canvas.contentView.scroll(to: .zero); canvas.reflectScrolledClipView(canvas.contentView); canvas.layoutSubtreeIfNeeded()
-            click(css: CGPoint(x: 280, y: 140)); expectedClicks += 1
+            await click(css: CGPoint(x: 280, y: 140)); expectedClicks += 1
             let clicked = await eventually { (try? await web.evaluateJavaScript("window.clicks")) as? Int == expectedClicks }
             print("INPUT_CLICK_OBSERVATION", String(describing: try? await web.evaluateJavaScript("JSON.stringify({clicks:window.clicks, active:document.activeElement.tagName,focus:document.hasFocus(),width:innerWidth,height:innerHeight,scrollX,scrollY,button:document.querySelector('#counter').getBoundingClientRect().toJSON()})")))
             let clickTrusted = (try? await web.evaluateJavaScript("window.clickTrusted")) as? Bool
             check(clicked && clickTrusted == true,
                   "Native mouse reaches the cropped webpage button at canvas zoom \(zoom)")
-            click(css: CGPoint(x: 340, y: 250))
-            key("a", modifiers: .command)
+            await click(css: CGPoint(x: 340, y: 250))
+            await key("a", modifiers: .command)
             let text = "Alcove \(zoom) 🌲 مرحبا"
-            for character in text { key(String(character)); try? await Task.sleep(for: .milliseconds(5)) }
+            for character in text { await key(String(character)); try? await Task.sleep(for: .milliseconds(5)) }
             let typed = await eventually { (try? await web.evaluateJavaScript("document.querySelector('#draft').value")) as? String == text }
             print("INPUT_TEXT_OBSERVATION", String(describing: try? await web.evaluateJavaScript("JSON.stringify({value:document.querySelector('#draft').value,active:document.activeElement.tagName,focus:document.hasFocus()})")))
             let undoReady = await eventually { web.undoManager?.canUndo == true }
