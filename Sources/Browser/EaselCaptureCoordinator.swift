@@ -16,16 +16,17 @@ struct EaselCaptureChoice {
 
 @MainActor final class EaselCaptureCoordinator {
     private final class Job {
-        enum Phase { case before, snapshot, after, ready, preview }
+        enum Phase { case before, snapshot, after, ready, preview, publishing }
         let source: EaselCaptureSource
         var phase: Phase = .before
         var beforeViewport: EaselCaptureViewport?
         var readiness: EaselSheetReadiness?
         var cancelPresentation: (() -> Void)?
         var monitor: Task<Void, Never>?
-        var snapshotReceived: Bool { phase == .ready || phase == .preview }
+        var publication: Task<Void, Never>?
+        var snapshotReceived: Bool { phase == .ready || phase == .preview || phase == .publishing }
         init(source: EaselCaptureSource) { self.source = source }
-        deinit { monitor?.cancel() }
+        deinit { monitor?.cancel(); publication?.cancel() }
     }
     private let environment: EaselCaptureEnvironment
     private var jobs: [ObjectIdentifier: Job] = [:]
@@ -110,9 +111,12 @@ struct EaselCaptureChoice {
                     guard let store = job.source.store else { throw SearchInputError.contextChanged }
                     let crop = target.definition.crop
                     let clipped = try raster.cropped(to: CGRect(x: crop.x, y: crop.y, width: crop.width, height: crop.height))
-                    _ = try store.publishEaselLivePreview(clipped, from: job.source, liveGeometry: EaselCaptureGeometry(viewport: viewport, crop: crop))
-                } catch { job.source.store?.message = "Couldn’t update this preview. " + error.localizedDescription }
-                finish(key, job: job); return
+                    try publishLivePreview(clipped, geometry: EaselCaptureGeometry(viewport: viewport, crop: crop), store: store, key: key, job: job)
+                } catch {
+                    job.source.store?.message = "Couldn’t update this preview. " + error.localizedDescription
+                    finish(key, job: job)
+                }
+                return
             }
         }
         job.phase = .ready
@@ -129,7 +133,8 @@ struct EaselCaptureChoice {
                 if let target = job.source.liveTarget {
                     guard case .existing(let id, let revision) = choice.destination, id == target.easelID,
                           revision == target.revision, let geometry = choice.liveGeometry else { throw SearchInputError.contextChanged }
-                    _ = try store.publishEaselLivePreview(choice.raster, from: job.source, liveGeometry: geometry)
+                    try self.publishLivePreview(choice.raster, geometry: geometry, store: store, key: key, job: job)
+                    return
                 } else {
                     _ = try store.publishEaselCapture(choice.raster, from: job.source, destination: choice.destination, liveGeometry: choice.liveGeometry)
                 }
@@ -143,9 +148,42 @@ struct EaselCaptureChoice {
         })
         job.readiness?.start()
     }
+    private func publishLivePreview(_ raster: EaselRaster, geometry: EaselCaptureGeometry,
+                                    store: BrowserStore, key: ObjectIdentifier, job: Job) throws {
+        guard let preparation = try store.prepareEaselLivePreviewReturn(raster, from: job.source, liveGeometry: geometry) else {
+            _ = try store.publishEaselLivePreview(raster, from: job.source, liveGeometry: geometry)
+            finish(key, job: job)
+            return
+        }
+        job.phase = .publishing
+        job.publication = Task { @MainActor [weak self, weak job] in
+            guard let self, let job else { return }
+            do {
+                try Task.checkCancellation()
+                guard self.jobs[key] === job, job.phase == .publishing, job.source.isCurrent else { throw CancellationError() }
+                try await store.returnEaselLivePagesBeforeEdit(preparation)
+                try Task.checkCancellation()
+                guard self.jobs[key] === job, job.source.isCurrent else { throw CancellationError() }
+                do {
+                    _ = try store.publishEaselLivePreview(raster, from: job.source, liveGeometry: geometry)
+                } catch {
+                    // A failed durable write may itself lock saving. Report
+                    // that error in the context validated just before the call.
+                    if self.jobs[key] === job { store.message = "Couldn’t save this capture. " + error.localizedDescription }
+                }
+                self.finish(key, job: job)
+            } catch is CancellationError {
+                self.finish(key, job: job)
+            } catch {
+                if self.jobs[key] === job, job.source.isCurrent { store.message = "Couldn’t save this capture. " + error.localizedDescription }
+                self.finish(key, job: job)
+            }
+        }
+    }
     private func finish(_ key: ObjectIdentifier, job: Job) {
         guard jobs[key] === job else { return }
         jobs.removeValue(forKey: key); job.monitor?.cancel(); job.monitor = nil
+        job.publication?.cancel(); job.publication = nil
         if let store = job.source.store, !store.isShuttingDown { store.revision += 1 }
         job.readiness?.cancel(); job.readiness = nil
         let cancel = job.cancelPresentation; job.cancelPresentation = nil; cancel?()

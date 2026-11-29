@@ -8,6 +8,7 @@ if [[ "${1:-}" == "easel-live-item-cancellation-test" ]]; then exec bash scripts
 if [[ "${1:-}" == "easel-live-item-navigation-test" ]]; then exec bash scripts/run-easel-live-item-navigation.sh; fi
 if [[ "${1:-}" == "easel-live-shared-item-test" ]]; then exec bash scripts/run-easel-live-shared-item.sh; fi
 if [[ "${1:-}" == "easel-live-composed-input-test" ]]; then exec bash scripts/run-easel-live-composed-input.sh; fi
+if [[ "${1:-}" == "easel-live-shared-preview-test" ]]; then exec bash scripts/run-easel-live-shared-preview.sh; fi
 SDK="${BROWSER_SDK:-$(xcrun --show-sdk-path)}"
 if [[ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ]]; then
     SDK="${BROWSER_SDK:-/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk}"
