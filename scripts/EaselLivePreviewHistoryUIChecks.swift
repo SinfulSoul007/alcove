@@ -85,6 +85,12 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
             guard await eventually(condition) else { throw PreviewHistoryUIError.timeout(label) }
         }
         func shortcut(_ window: NSWindow, redo: Bool = false) -> Bool {
+            let edit = NSApp.mainMenu?.items.first { $0.title == "Edit" }?.submenu
+            let redoItem = edit?.items.first { $0.action == #selector(EaselCanvasDocumentView.redo(_:)) }
+            let target = NSApp.target(forAction: #selector(EaselCanvasDocumentView.redo(_:)))
+            print("NATIVE_MENU_ROUTE", redo ? "Redo" : "Undo", "active", NSApp.isActive, "key", window.isKeyWindow,
+                  "firstResponder", String(describing: window.firstResponder), "redoEnabled", redoItem?.isEnabled == true,
+                  "target", String(describing: target), "valid", redoItem.map { (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem($0) == true } == true)
             guard NSApp.isActive, window.isKeyWindow,
                   let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: redo ? [.command, .shift] : .command,
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

@@ -3,15 +3,22 @@ import CryptoKit
 import BrowserCore
 
 @main struct EaselCanvasHistoryWriteChecks {
-    @MainActor static func main() throws {
-        NSApplication.shared.setActivationPolicy(.prohibited)
-        setbuf(stdout, nil)
+    @MainActor static func main() {
+        let app = NSApplication.shared; app.setActivationPolicy(.prohibited); setbuf(stdout, nil)
+        Task { @MainActor in
+            do { try await run() }
+            catch { print("FAIL: Owned canvas history write fixture:", error); exit(1) }
+        }
+        app.run()
+        print("FAIL: Native history event loop ended before its summary"); exit(1)
+    }
+    @MainActor static func run() async throws {
         var checks = 0, failures = 0
         func check(_ value: Bool, _ message: String) {
             checks += 1; print("\(value ? "PASS" : "FAIL"): \(message)")
             if !value { failures += 1 }
         }
-        func exercise(redo: Bool) throws {
+        func exercise(redo: Bool) async throws {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.HistoryWrite." + UUID().uuidString)
             let key = SymmetricKey(size: .bits256)
             let writer = BrowserStore(dataRoot: root, keyProvider: { _ in key })
@@ -40,6 +47,8 @@ import BrowserCore
             check(redo ? !history.canUndo : !history.canRedo,
                   "\(operation) creates no phantom native inverse action on failure")
             let recovered = writer.unlockLocalData(keyProvider: { key })
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while writer.unlocking && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
             check(recovered && writer.savingEnabled && (redo ? history.canRedo : history.canUndo),
                   "\(operation) saved-data recovery keeps the original action available for retry")
             if redo { history.redo() } else { history.undo() }
@@ -53,8 +62,8 @@ import BrowserCore
                   "\(operation) history failure and recovery retain protected normal storage")
             withExtendedLifetime((owner, canvas, history)) {}
         }
-        try exercise(redo: false)
-        try exercise(redo: true)
+        try await exercise(redo: false)
+        try await exercise(redo: true)
         print("Easel canvas history write checks: \(checks) checked, \(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }
