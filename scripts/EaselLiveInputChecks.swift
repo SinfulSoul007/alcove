@@ -59,7 +59,7 @@ private enum LiveInputFixtureError: Error { case timeout, target }
                 guard let event = app.nextEvent(matching: [.leftMouseDown, .leftMouseUp, .keyDown, .keyUp], until: Date(), inMode: .default, dequeue: true) else { return }
                 // Every synthesized event must belong to this owned window.
                 guard event.window === window else { continue }
-                window.sendEvent(event)
+                app.sendEvent(event)
             }
         }
         func click(css point: CGPoint) {
