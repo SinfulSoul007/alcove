@@ -12,6 +12,9 @@ import BrowserCore
 }
 @MainActor final class OwnedSidebarWindow:NSWindow {
     var closeRequests = 0
+    // This fixture supplies its own key window and records Close without
+    // presenting an OS window. Model the visible-window command precondition.
+    override var isVisible: Bool { true }
     override func performClose(_ sender:Any?) {closeRequests += 1}
     override func makeKeyAndOrderFront(_ sender:Any?) {}
 }

@@ -55,6 +55,20 @@ private enum CleanupTransactionError: Error { case timeout(String) }
             let definition = store.easelContext(for: tab)!.easel, assets = try store.easelAssets(for: profile)
             _ = store.newTab(); window.contentView = NSView(frame: window.contentLayoutRect)
             store.update(tab) { $0.lastAccessed = .distantPast }
+            // WebKit can reset its native playback status when a view leaves a
+            // window. Establish this fixture's idle background session after
+            // its actual visibility transition, without changing cleanup policy.
+            for web in pages {
+                try await wait("background document visibility") {
+                    (try? await web.evaluateJavaScript("document.visibilityState")) as? String == "hidden"
+                }
+                _ = try await web.callAsyncJavaScript("const a=document.getElementById('player');await a.play();return true;", contentWorld: .page)
+                await withCheckedContinuation { reply in web.pauseAllMediaPlayback { reply.resume() } }
+                try await wait("background native Pause") {
+                    let state = await withCheckedContinuation { reply in web.requestMediaPlaybackState { reply.resume(returning: $0) } }
+                    return state == .paused || state == .none
+                }
+            }
             store.flush(); let beforeBytes = try Data(contentsOf: store.sessionURL)
             let scope = archive ? "Automatic archive" : "Clear Today"
             check(store.tab(tab)?.pinned == false && ids.count == 2 && ids.allSatisfy { store.liveCapturePage($0) != nil }, "\(scope) begins with two genuine idle form documents on one unpinned saved parent")

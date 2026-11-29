@@ -108,7 +108,12 @@ private enum SharedPreviewCancellationError: Error { case timeout(String), fixtu
             check(editWeb !== web && editID != id && editing.windowGroup === store.windowGroup,
                   "\(scope) uses independent registered pages in two real windows of one normal group")
             window.makeKeyAndOrderFront(nil)
-            try await require("source fullscreen window") { window.isKeyWindow }
+            try await require("source fullscreen document visibility") {
+                guard window.isKeyWindow, web.window === window, !web.isHiddenOrHasHiddenAncestor,
+                      !web.visibleRect.isEmpty else { return false }
+                // AppKit key-window delivery precedes WebKit's visibility IPC.
+                return (try? await web.evaluateJavaScript("document.visibilityState")) as? String == "visible"
+            }
             _ = try await web.callAsyncJavaScript("await document.getElementById('element').requestFullscreen();return true;", contentWorld: .page)
             try await require("actual borrowed item fullscreen") { web.fullscreenState == .inFullscreen && (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed == true }
             let presentationWindow = web.window
