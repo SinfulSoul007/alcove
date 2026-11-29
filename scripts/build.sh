@@ -101,7 +101,7 @@ run_easel_draft_checks() {
 }
 if [[ "${1:-}" == "easel-draft-test" ]]; then run_easel_draft_checks; exit; fi
 run_easel_canvas_checks() {
-    for fixture in EaselCanvasChecks EaselLibraryChecks EaselPaneChecks; do
+    for fixture in EaselCanvasChecks EaselCanvasHistoryWriteChecks EaselLibraryChecks EaselPaneChecks; do
         xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" "scripts/$fixture.swift" -o "$MANUAL/$fixture"
         "$MANUAL/$fixture"
     done

@@ -87,9 +87,14 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
         func shortcut(_ window: NSWindow, redo: Bool = false) -> Bool {
             let edit = NSApp.mainMenu?.items.first { $0.title == "Edit" }?.submenu
             let redoItem = edit?.items.first { $0.action == #selector(EaselCanvasDocumentView.redo(_:)) }
+            let enabledBeforeUpdate = redoItem?.isEnabled == true
+            // A direct performKeyEquivalent call skips the normal user-event
+            // menu update. Use AppKit validation before routing the shortcut.
+            // https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/MenuList/Articles/EnablingMenuItems.html
+            edit?.update()
             let target = NSApp.target(forAction: #selector(EaselCanvasDocumentView.redo(_:)))
             print("NATIVE_MENU_ROUTE", redo ? "Redo" : "Undo", "active", NSApp.isActive, "key", window.isKeyWindow,
-                  "firstResponder", String(describing: window.firstResponder), "redoEnabled", redoItem?.isEnabled == true,
+                  "firstResponder", String(describing: window.firstResponder), "redoEnabledBeforeUpdate", enabledBeforeUpdate, "redoEnabled", redoItem?.isEnabled == true,
                   "target", String(describing: target), "valid", redoItem.map { (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem($0) == true } == true)
             guard NSApp.isActive, window.isKeyWindow,
                   let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: redo ? [.command, .shift] : .command,
