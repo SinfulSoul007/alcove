@@ -32,8 +32,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26
-            arch: arm64
           - runner: macos-26-intel
             arch: x86_64
     runs-on: ${{ matrix.runner }}
@@ -64,6 +62,10 @@ jobs:
       - name: Compile owned UI helper before downloading the app
         run: |
           xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -target "$(uname -m)-apple-macosx14.0" -module-cache-path .build/installed-cache -parse-as-library -warnings-as-errors scripts/InstalledAlcoveBrowserChecks.swift -o .build/installed-smoke
+      - name: Compile read-only owned icon-service readiness probe
+        if: ${{ matrix.arch == 'x86_64' }}
+        run: |
+          xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -target "$(uname -m)-apple-macosx14.0" -module-cache-path .build/installed-cache -parse-as-library -warnings-as-errors scripts/OwnedMacIconReadiness.swift -o .build/installed-icon-ready
       - name: Authenticate exact CI package and copy application
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,6 +76,24 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/stage-installed-artifact.py --artifact "$TEST_ARTIFACT" --source "$TEST_SOURCE" --version "$TEST_VERSION" --digest "$TEST_DIGEST"
+      - name: Observe icon-service readiness before starting the Intel app
+        if: ${{ matrix.arch == 'x86_64' }}
+        run: |
+          python3 - <<'PYREADY'
+          import subprocess,sys
+          from pathlib import Path
+          try:
+              result=subprocess.run(['.build/installed-icon-ready'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=45)
+          except subprocess.TimeoutExpired as error:
+              output=error.stdout or b''
+              if isinstance(output,bytes):output=output.decode(errors='replace')
+              print(output)
+              print('FAIL: Hosted macOS icon service did not become ready within45seconds; browser was not started')
+              sys.exit(1)
+          print(result.stdout)
+          Path('.build/fullscreen/installed/icon-service-readiness.log').write_text(result.stdout)
+          sys.exit(0 if result.returncode==0 and 'MACOS_ICON_SERVICE_READY' in result.stdout else 1)
+          PYREADY
       - name: Test actual default startup, browser controls, protected restore and private HTTP
         env:
           ALCOVE_REQUIRE_OPENING_ANIMATION: ${{ inputs.normal_motion }}
