@@ -253,7 +253,29 @@ import Combine
             guard current.id == snapshot.id, current.revision == historyRevision else { throw EaselError.staleRevision }
             let changes: [EaselEdit] = [.remove(Set(current.items.map(\.id)))] + snapshot.items.map(EaselEdit.insert) + [.rename(snapshot.title)]
             _ = try commit(changes, expected: current.revision, name: name, beforePublish: { self.store?.adoptEaselLiveDefinitions(snapshot, in: self.tabID) })
-        } catch { store?.message = "Couldn’t undo this canvas edit. " + error.localizedDescription; reconcile() }
+        } catch {
+            if isCurrentPresentation, let bound = context, bound.profileID == profileID,
+               bound.easel.id == snapshot.id, bound.easel.revision == historyRevision,
+               store?.canModifyLocalMetadata == false, history.isUndoing || history.isRedoing {
+                retainFailedHistoryAction(entry, revision: bound.easel.revision)
+            }
+            store?.message = "Couldn’t restore this canvas edit. " + error.localizedDescription; reconcile()
+        }
+    }
+    private func retainFailedHistoryAction(_ entry: HistorySnapshot, revision: UUID) {
+        // Foundation moves the action even when its transaction fails. Give it
+        // a no-op inverse, then immediately move that registration back. Only
+        // native history changes; the failed document transaction is not retried.
+        history.registerUndo(withTarget: historyTarget) { target in
+            MainActor.assumeIsolated {
+                guard let owner = target.owner, owner.isCurrentPresentation, let bound = owner.context,
+                      bound.profileID == entry.profileID, bound.easel.id == entry.snapshot.id,
+                      bound.easel.revision == revision, owner.historyRevision == revision else { return }
+                owner.registerUndo(entry.snapshot, profileID: entry.profileID, expected: revision, name: entry.name)
+            }
+        }
+        history.setActionName(entry.name)
+        history.restoreFailedAction = true
     }
     /// Interpose before native history begins so a borrowed affected page can
     /// return while the original Undo/Redo entry is still intact.
@@ -384,6 +406,7 @@ import Combine
 
 private final class EaselCanvasUndoManager: UndoManager, @unchecked Sendable {
     @MainActor weak var owner: EaselCanvasView?
+    @MainActor var restoreFailedAction = false
     override func undo() {
         MainActor.assumeIsolated {
             if owner?.deferHistoryIfNeeded(redo: false) != true { performNative(redo: false) }
@@ -395,7 +418,12 @@ private final class EaselCanvasUndoManager: UndoManager, @unchecked Sendable {
         }
     }
     @MainActor func performNative(redo: Bool) {
+        restoreFailedAction = false
         if redo { super.redo() } else { super.undo() }
+        if restoreFailedAction {
+            restoreFailedAction = false
+            if redo { super.undo() } else { super.redo() }
+        }
     }
 }
 

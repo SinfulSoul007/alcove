@@ -88,7 +88,7 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
             guard NSApp.isActive, window.isKeyWindow,
                   let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: redo ? [.command, .shift] : .command,
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, characters: redo ? "Z" : "z", charactersIgnoringModifiers: "z", isARepeat: false, keyCode: 6) else { return false }
+                    context: nil, characters: redo ? "Z" : "z", charactersIgnoringModifiers: redo ? "Z" : "z", isARepeat: false, keyCode: 6) else { return false }
             return NSApp.mainMenu?.performKeyEquivalent(with: event) == true
         }
         func exercise(failedSave: Bool = false) async throws {
@@ -278,6 +278,7 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
                     check(available && store.views[replayID] === replay && replayWindow !== window,
                           "\(operation) begins with the genuine native history entry and another window's borrowed replay")
                     let handled = shortcut(editWindow, redo: redo)
+                    print("NATIVE_HISTORY_MENU", operation, "handled", handled, "pending", editCanvas.hasPendingSelectionEdit, "undo", editCanvas.undoManager?.canUndo == true, "redo", editCanvas.undoManager?.canRedo == true)
                     let stillAvailable = redo ? editCanvas.undoManager?.canRedo == true : editCanvas.undoManager?.canUndo == true
                     check(handled && stillAvailable && editCanvas.hasPendingSelectionEdit && editing.easelContext(for: editTab)?.easel == before,
                           "\(operation) defers its native menu action without consuming history or publishing before return")
