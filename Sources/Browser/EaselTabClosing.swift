@@ -34,6 +34,7 @@ extension BrowserStore {
             return true
         }
         guard let original = tab(id), let route = EaselRoute.parse(original.url) else { return false }
+        guard flushEaselDrafts(tabID: id) else { return true }
         guard !isShuttingDown, isPrivate || savingEnabled, let profile = profileID(for: id),
               !profileUnavailable(profile),
               let board = library(for: profile).easels?.first(where: { $0.id == route.id }) else {

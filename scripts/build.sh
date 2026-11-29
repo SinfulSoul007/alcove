@@ -317,6 +317,18 @@ run_easel_live_item_checks() {
     return "$result"
 }
 if [[ "${1:-}" == "easel-live-item-test" ]]; then run_easel_live_item_checks; exit; fi
+run_easel_live_review_checks() {
+    local fixture
+    for fixture in EaselLiveCleanupTransactionChecks EaselLiveExtensionNavigationChecks; do
+        xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/OwnedExtensionControllers.swift "scripts/$fixture.swift" -o "$MANUAL/$fixture"
+        if [[ "$fixture" == EaselLiveCleanupTransactionChecks ]]; then
+            run_easel_live_media_binary "$MANUAL/$fixture"
+        else
+            run_easel_capture_website_binary "$MANUAL/$fixture"
+        fi
+    done
+}
+if [[ "${1:-}" == "easel-live-review-test" ]]; then run_easel_live_review_checks; exit; fi
 run_metadata_cached_retry_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/MetadataCachedRetryChecks.swift -o "$MANUAL/metadata-cached-retry-checks"
     "$MANUAL/metadata-cached-retry-checks"

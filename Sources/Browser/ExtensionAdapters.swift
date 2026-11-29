@@ -130,10 +130,11 @@ import BrowserCore
                     window.tabKeys = tabKeys
                     let peekID:UUID?,selected:UUID?
                     switch reference.kind {
-                    case .primary:peekID = client.peekPages[.primary]?.id;selected = client.activeProfileID == localProfileID ? client.focusedID : client.session.spaces.first(where:{$0.effectiveProfileID == localProfileID})?.selected
+                    case .primary:peekID = client.peekPages[.primary]?.id;selected = client.activeProfileID == localProfileID ? (client.focusedEaselLivePage(in: reference.window).flatMap { client.liveCaptureID(for: $0) } ?? client.focusedID) : client.session.spaces.first(where:{$0.effectiveProfileID == localProfileID})?.selected
                     case .quick(let id):peekID = client.peekPages[.quick(id)]?.id;selected = id
                     }
-                    window.activeKey = tabKeys.first(where:{$0.isPeek && $0.id == peekID}) ?? tabKeys.first(where:{$0.id == selected}) ?? tabKeys.first
+                    let selectedNativeCanvas = selected.flatMap { client.tab($0)?.url }.map(EaselRoute.isNative) == true
+                    window.activeKey = tabKeys.first(where:{$0.isPeek && $0.id == peekID}) ?? tabKeys.first(where:{$0.id == selected}) ?? (selectedNativeCanvas ? nil : tabKeys.first)
                     if let activated = window.activeKey.flatMap({nativeTabs[$0]}),activated !== oldActive {runtime.controller.didActivateTab(activated,previousActiveTab:oldActive)}
                 }
             }

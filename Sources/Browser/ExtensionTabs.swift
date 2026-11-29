@@ -248,8 +248,14 @@ struct NativeExtensionTabState:Equatable {
         guard let store = live(context),let window = browserWindow else {completionHandler(ExtensionHostError.stale);return}
         if !key.isPeek {
             if let capture = store.liveCapturePage(key.id) {
-                do { try store.activateExtensionTab(capture.key.tabID, profileID: capture.profileID) }
-                catch { completionHandler(error); return }
+                guard let logical = window.reference.window else { completionHandler(ExtensionHostError.stale); return }
+                store.activateEaselLivePage(capture.id, in: logical, whileAuthorized: { [weak self, weak store] in
+                    guard let self, let store else { return false }; return self.live(context) === store && self.browserWindow === window
+                }) { [weak host] error in
+                    guard error == nil else { completionHandler(error); return }
+                    host?.synchronizeBrowserState(); window.focus(for: context, completionHandler: completionHandler)
+                }
+                return
             } else if store.quickPage(key.id) != nil {store.focusedQuickPageID = key.id;store.quickPageRequested?(key.id)}
             else {
                 do {try store.activateExtensionTab(key.id,profileID:store.isPrivate ? BrowserProfile.defaultID : key.profileID)}

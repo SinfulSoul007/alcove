@@ -67,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let target = fullscreenTarget(in: activeBrowserWindow) { return target.web }
         if let quick = activeQuick { return quick.activeWebView }
         guard let store = activeStore else { return nil }
-        return store.primaryPeekView ?? store.currentView
+        return store.primaryPeekView ?? store.focusedEaselLivePage(in: activeBrowserWindow) ?? store.currentView
     }
     func outputTarget(in window: NSWindow?) -> (store: BrowserStore, web: WKWebView, window: NSWindow)? {
         if let target = fullscreenTarget(in: window) { return (target.store, target.web, target.window) }
@@ -76,7 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let quick = quickWindows.values.first(where: { $0.window === window }) {
             store = quick.store; web = quick.activeWebView
         } else if let primary = windows[window] {
-            store = primary; web = primary.primaryPeekView ?? primary.currentView
+            store = primary; web = primary.primaryPeekView ?? primary.focusedEaselLivePage(in: window) ?? primary.currentView
         } else { return nil }
         guard let web, web.window === window, store.isVisibleWebsite(web) else { return nil }
         return (store, web, window)
@@ -154,7 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             guard let self, let window = event.window, let store = self.windows[window],
                   store.primaryPeekView == nil, !store.commandVisible, store.visibleRecentTabSwitcher == nil else { return event }
             for (id, web) in store.views where web.window === window {
-                if web.convert(web.bounds, to: nil).contains(event.locationInWindow) { store.focusPane(id); break }
+                if web.convert(web.bounds, to: nil).contains(event.locationInWindow) { store.focusPane(store.liveCapturePage(id)?.key.tabID ?? id); break }
             }
             return event
         }
@@ -383,7 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let frame = NSRect(x: 0, y: 0, width: compact ? 760 : 1260, height: compact ? 600 : 820)
         let window = ExtensionCommandWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.needsInitialPageFocus = true
-        window.extensionStore=store;window.extensionCommandSource={[weak store] in store?.primaryPeekView ?? store?.currentView}
+        window.extensionStore=store;window.extensionCommandSource={[weak store, weak window] in store?.primaryPeekView ?? store?.focusedEaselLivePage(in: window) ?? store?.currentView}
         window.title = store.isPrivate ? "Alcove — Private" : "Alcove"; window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false; window.delegate = self
         let minimum = compact ? NSSize(width: 440, height: 340) : NSSize(width: 800, height: 540)

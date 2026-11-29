@@ -175,6 +175,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var easelImageGenerations: [UUID: UUID] = [:]
     let easelCanvasViews = NSHashTable<EaselCanvasView>.weakObjects()
     var easelLivePages: [UUID: EaselLivePageRecord] = [:]
+    var easelLiveFocusRequestID: UUID?
     var easelTabCloseRequests: [UUID: EaselTabCloseRequest] = [:]
     var retainedEaselImagePreviews: EaselImagePreviewCache?
     @Published var savingEnabled = true { didSet { windowGroup?.writerStateDidChange(from: self) } }
