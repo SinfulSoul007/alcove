@@ -60,7 +60,7 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         }
         return result
     }
-    @MainActor static func find(_ label: String, in app: NSRunningApplication, menus: Bool = false, window: AXUIElement? = nil) async throws -> AXUIElement {
+    @MainActor static func find(_ label: String, in app: NSRunningApplication, menus: Bool = false, window: AXUIElement? = nil, role: String? = nil) async throws -> AXUIElement {
         for _ in 0..<100 {
             let all = try nodes(app, menus: menus, window: window)
             if all.contains(where: { labels($0).contains("Skip opening animation") }) {
@@ -72,7 +72,10 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
                     try await capture(app, "installed-opening-progress")
                 }
             }
-            if let found = all.first(where: { labels($0).contains(label) && (label != "Continue" || attribute($0, kAXEnabledAttribute) as? Bool == true) }) { return found }
+            if let found = all.first(where: { element in
+                labels(element).contains(label) && (role.map { text(element, kAXRoleAttribute) == $0 } ?? true) &&
+                    (label != "Continue" || attribute(element, kAXEnabledAttribute) as? Bool == true)
+            }) { return found }
             if app.isTerminated { throw InstalledSmokeError.launch }
             await pause()
         }
@@ -394,7 +397,7 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
                 try check(!descendantLabels(window, ownedPID: app.processIdentifier).contains("Installed Normal Capture"), "The installed private capture window excludes the normal saved board")
             }
             try await navigate(site + "/live", in: app, window: window, newTab: !isPrivate)
-            _ = try await find("Owned live draft", in: app, window: window)
+            _ = try await find("Owned live draft", in: app, window: window, role: kAXTextFieldRole)
             let file = try await fileMenu(in: app); try press(file, "Open actual capture menu")
             try press(try await menuItem("Capture Page to Easel…", below: file, app: app), "Capture actual owned webpage")
             let live = try await find("Live capture", in: app)
@@ -409,13 +412,14 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
             try check(!(try nodes(app, window: window)).contains(where: { labels($0).contains("Owned live draft") }), "The installed " + scope + " saved capture initially exposes its offline fallback")
             try await capture(app, "installed-live-" + scope + "-offline", windowTitle: isPrivate ? "Alcove — Private" : nil)
             try press(try await find("Play captured webpage", in: app, window: window), "Play actual saved capture")
-            let input = try await find("Owned live draft", in: app, window: window)
+            let input = try await find("Owned live draft", in: app, window: window, role: kAXTextFieldRole)
+            print("OWNED_INSTALLED_LIVE_INPUT", scope, text(input, kAXRoleAttribute), text(input, kAXValueAttribute))
             try check(text(input, kAXValueAttribute) == "original", "The installed " + scope + " Play button loads the real original form")
             guard AXUIElementSetAttributeValue(input, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success else { throw InstalledSmokeError.missing("actual live form focus") }
             let draft = "Owned " + scope + " live draft 🌲 café"
             try await typeName(draft, in: app)
             try check(text(input, kAXValueAttribute) == draft, "The installed " + scope + " live capture accepts actual Unicode keyboard input")
-            try press(try await find("Increase owned count", in: app, window: window), "Click actual live webpage button")
+            try press(try await find("Increase owned count", in: app, window: window, role: kAXButtonRole), "Click actual live webpage button")
             _ = try await find("Owned count: 1", in: app, window: window)
             try check(true, "The installed " + scope + " capture routes native button input to its actual webpage")
             try await capture(app, "installed-live-" + scope + "-input", windowTitle: isPrivate ? "Alcove — Private" : nil)
@@ -432,7 +436,7 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
                 try check(!(try nodes(app, window: window)).contains(where: { labels($0).contains("Owned live draft") }), "The ordinary installed app cold-restores the live capture as an offline saved card")
                 try await capture(app, "installed-live-normal-cold-offline")
                 try press(try await find("Play captured webpage", in: app, window: window), "Play after actual cold reopen")
-                let fresh = try await find("Owned live draft", in: app, window: window)
+                let fresh = try await find("Owned live draft", in: app, window: window, role: kAXTextFieldRole)
                 try check(text(fresh, kAXValueAttribute) == "original", "Explicit Play after cold reopen creates a fresh webpage without persisting the previous live form")
                 try press(try await find("Stop and close live page", in: app, window: window), "Stop cold-reopened live page")
                 _ = try await find("Play captured webpage", in: app, window: window)
