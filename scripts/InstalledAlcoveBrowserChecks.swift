@@ -41,26 +41,35 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         if menus, let menu = attribute(application, kAXMenuBarAttribute) { queue.append((unsafeBitCast(menu, to: AXUIElement.self), 0)) }
         if let window { queue.append((window, 0)) }
         else if let windows = attribute(application, kAXWindowsAttribute) as? [AXUIElement] { queue.append(contentsOf: windows.map { ($0, 0) }) }
-        var result: [AXUIElement] = []
+        var result: [AXUIElement] = [], visited: [AXUIElement] = []
         while !queue.isEmpty && result.count < 600 {
-            let (element, depth) = queue.removeFirst(); var pid: pid_t = 0
-            let identityResult = AXUIElementGetPid(element, &pid)
-            guard identityResult == .success && pid == app.processIdentifier else {
-                let role = text(element, kAXRoleAttribute), token = "\(pid):\(depth):\(role)"
+            let (element, depth) = queue.removeFirst()
+            if visited.contains(where: { CFEqual($0, element) }) { continue }
+            visited.append(element)
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(element, &pid) == .success else { continue }
+            if pid != app.processIdentifier {
+                // WebKit and native remote controls may have another process.
+                // Follow only this owned tree and require its public AX window
+                // to belong to Alcove; a scoped query must match that window.
+                var windowPID: pid_t = 0
+                guard let value = attribute(element, kAXWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { continue }
+                let owningWindow = unsafeBitCast(value, to: AXUIElement.self)
+                guard AXUIElementGetPid(owningWindow, &windowPID) == .success, windowPID == app.processIdentifier,
+                      window.map({ CFEqual($0, owningWindow) }) ?? true else { continue }
+                let role = text(element, kAXRoleAttribute), token = "accepted:\(pid):\(depth):\(role)"
                 if observedAXBoundaries.insert(token).inserted {
-                    var windowPID: pid_t = 0
-                    if let value = attribute(element, kAXWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() {
-                        _ = AXUIElementGetPid(unsafeBitCast(value, to: AXUIElement.self), &windowPID)
-                    }
-                    print("OWNED_AX_REMOTE_BOUNDARY", pid, "depth", depth, "role", role, "windowPID", windowPID, "bundle", NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "nil")
+                    print("OWNED_AX_REMOTE_ACCEPTED", pid, "depth", depth, "role", role, "windowPID", windowPID, "scopedWindowMatched", window != nil)
                 }
-                continue
             }
             result.append(element)
             if depth == 32, observedAXBoundaries.insert("depth32:" + text(element, kAXRoleAttribute)).inserted {
                 print("OWNED_AX_DEPTH_BOUNDARY", text(element, kAXRoleAttribute), labels(element))
             }
-            if depth < 32, let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] { queue.append(contentsOf: children.map { ($0, depth + 1) }) }
+            if depth < 32 {
+                let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+                queue.append(contentsOf: children.map { ($0, depth + 1) })
+            }
         }
         return result
     }
@@ -386,6 +395,7 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
     @MainActor static func exportLiveBoard(_ app: NSRunningApplication, board: String, fileExtension: String) async throws {
         let file = try await fileMenu(in: app); try press(file, "Open export menu")
         let title = fileExtension == "png" ? "Export Easel as PNG…" : "Export Easel as HTML…"
+        try markOwnedPhase(app, "native-export-" + fileExtension)
         try press(try await menuItem(title, below: file, app: app), title)
         let location = try await find("Where:", in: app, role: kAXPopUpButtonRole)
         guard text(location, kAXValueAttribute) == "Documents" else { throw InstalledSmokeError.environment("native save destination must be the fresh runner's Documents folder") }
@@ -402,6 +412,7 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
             valid = html.contains("data:image/png;base64,") && !html.contains("<script") && !html.contains("<iframe")
         }
         try check(valid, "The ordinary installed app exports its saved live-capture fallback as usable " + fileExtension)
+        try markOwnedPhase(app, "native-export-complete")
         try bytes.write(to: evidence.appendingPathComponent(output.lastPathComponent), options: .atomic)
         let receipt: [String: Any] = ["selectedNativeDirectory": "Documents", "actualSavedURL": output.path, "bytes": bytes.count, "sha256": SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(), "method": "Actual ordinary app File menu and native NSSavePanel Save action", "arbitraryDirectoryKeyboardNavigationQualified": false]
         try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys]).write(to: evidence.appendingPathComponent("installed-export-" + fileExtension + ".json"), options: .atomic)
