@@ -36,7 +36,7 @@ except subprocess.TimeoutExpired:
 output=log.read_text(errors='replace') if log.exists() else ''
 print(output,flush=True)
 if result is not None:print('OWNED_APP_LAUNCH_EXIT',result.returncode,result.stdout,flush=True)
-good=result is not None and result.returncode==0 and re.search(r'^Easel live input checks: 13 checked, 0 failed$',output,re.M) and not re.search(r'^FAIL:',output,re.M)
+good=result is not None and result.returncode==0 and re.search(r'^Easel live input checks: 17 checked, 0 failed$',output,re.M) and not re.search(r'^FAIL:',output,re.M)
 if not good:print('FAIL: Actual complete native input summary required',flush=True)
 sys.exit(0 if good else 1)
 PYRUN

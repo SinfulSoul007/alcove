@@ -95,6 +95,10 @@ extension BrowserStore {
         easelLivePages[record.id] = record
         let web = view(for: record.id, deferringInitialNavigation: true)
         record.web = web; web.pageZoom = value.viewport.pageZoom
+        // WebKit registers asynchronous text edits. They must not enter the
+        // canvas's explicitly grouped document history, including in fullscreen
+        // or during window handoff where the page can outlive its native card.
+        (web as? SplitDropWebView)?.useLiveCaptureEditingHistory()
         card.mountLivePage(record, store: self)
         guard record.host?.window === canvas.window, ownsLiveCapture(record) else {
             discardView(record.id); throw EaselLivePageError.unavailable
@@ -141,6 +145,7 @@ extension BrowserStore {
     func forgetEaselLivePage(_ id: UUID) {
         guard let record = easelLivePages.removeValue(forKey: id) else { return }
         record.stopTask?.cancel(); record.stopTask = nil
+        record.web?.undoManager?.removeAllActions()
         record.host?.detach(pageID: id)
     }
     func reconcileEaselLivePages() {

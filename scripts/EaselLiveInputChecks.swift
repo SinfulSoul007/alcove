@@ -108,6 +108,9 @@ private enum LiveInputFixtureError: Error { case timeout, target }
             for character in text { key(String(character)); try? await Task.sleep(for: .milliseconds(5)) }
             let typed = await eventually { (try? await web.evaluateJavaScript("document.querySelector('#draft').value")) as? String == text }
             print("INPUT_TEXT_OBSERVATION", String(describing: try? await web.evaluateJavaScript("JSON.stringify({value:document.querySelector('#draft').value,active:document.activeElement.tagName,focus:document.hasFocus()})")))
+            let undoReady = await eventually { web.undoManager?.canUndo == true }
+            check(undoReady && web.undoManager !== canvas.undoManager && web.undoManager?.groupsByEvent == true && canvas.undoManager?.canUndo == false,
+                  "Webpage text has independent automatic Undo history at canvas zoom \(zoom)")
             let inputTrusted = (try? await web.evaluateJavaScript("window.inputTrusted")) as? Bool
             check(typed && inputTrusted == true,
                   "Native text input preserves Unicode inside the cropped page at canvas zoom \(zoom)")
