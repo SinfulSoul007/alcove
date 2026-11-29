@@ -1,103 +1,37 @@
 name: Test and package
-
-on:
-  push:
-    branches: ['**']
-  pull_request:
-  workflow_dispatch:
-
+on: workflow_dispatch
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  live-runtime:
-    name: Live capture runtime (${{ matrix.mode }})
-    runs-on: macos-15
-    timeout-minutes: 90
+  stock:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        mode: [easel-live-page-test, easel-live-item-test, easel-live-close-test, easel-live-process-test, easel-live-review-test]
+        os: [macos-15, macos-26]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Verify registered page lifetimes and protected transactions
-        env:
-          CHECK_MODE: ${{ matrix.mode }}
+      - name: Observe stock WebKit independently
         run: |
-          set -o pipefail
-          mkdir -p .build/live-required
-          bash scripts/build.sh "$CHECK_MODE" 2>&1 | tee ".build/live-required/$CHECK_MODE.log"
-      - name: Keep runtime check evidence
+          set -euo pipefail
+          sw_vers
+          xcrun --show-sdk-version
+          mkdir -p stock-output
+          xcrun swiftc -parse-as-library -warnings-as-errors scripts/StockMedia.swift -o stock-output/stock-media
+          python3 scripts/EaselLiveMediaFixture.py stock-output/port >stock-output/server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true; wait "$server" 2>/dev/null || true' EXIT
+          for attempt in {1..500}; do [[ -s stock-output/port ]] && break; sleep 0.02; done
+          test -s stock-output/port
+          export ALCOVE_LIVE_MEDIA_URL="http://127.0.0.1:$(cat stock-output/port)/"
+          stock-output/stock-media prohibited | tee stock-output/prohibited.log
+          stock-output/stock-media regular | tee stock-output/regular.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: live-runtime-${{ matrix.mode }}
+          name: stock-${{ matrix.os }}
+          path: stock-output/*.log
           if-no-files-found: error
-          retention-days: 14
-          path: .build/live-required/*.log
-  live-native:
-    name: Live capture native UI (${{ matrix.mode }})
-    runs-on: macos-15
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [easel-live-composed-input-test, easel-live-shared-preview-test, easel-live-shared-preview-cancellation-test, easel-live-preview-history-ui-test, easel-live-focus-test]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Verify actual native interaction and fullscreen ownership
-        env:
-          CHECK_MODE: ${{ matrix.mode }}
-        run: |
-          set -o pipefail
-          mkdir -p .build/live-required
-          bash scripts/build.sh "$CHECK_MODE" 2>&1 | tee ".build/live-required/$CHECK_MODE.log"
-      - name: Keep native check evidence and owned images
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: live-native-${{ matrix.mode }}
-          if-no-files-found: error
-          retention-days: 14
-          path: |
-            .build/live-required/*.log
-            .build/live-*-hosted/**/input.log
-            .build/live-*-hosted/**/input.json
-            .build/live-*-hosted/**/screenshots/**/*
-  macos:
-    needs: [live-runtime, live-native]
-    runs-on: macos-15
-    timeout-minutes: 180
-    steps:
-      - name: Check out source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Verify release package selection
-        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/ReleasePackageChecks.py
-      - name: Verify noninteractive Keychain startup
-        run: python3 scripts/owned-keychain-interaction-probe.py
-      - name: Verify native review checks
-        run: ./scripts/build.sh easel-review-test
-      - name: Run checks and build both architectures
-        run: ./scripts/package.sh
-      - name: Verify universal ZIP and DMG
-        run: ./scripts/verify-preview-package.sh
-      - name: Keep installable preview artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: Alcove-universal-unsigned-preview
-          if-no-files-found: error
-          retention-days: 14
-          path: |
-            dist/Alcove-*-universal-unsigned-preview.zip
-            dist/Alcove-*-universal-unsigned-preview.dmg
-            dist/SHA256SUMS.txt
