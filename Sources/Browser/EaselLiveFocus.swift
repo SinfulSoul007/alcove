@@ -4,7 +4,27 @@ import BrowserCore
 
 @MainActor private final class EaselFocusIntent { var interrupted = false }
 
+@MainActor struct EaselLiveFindTarget {
+    weak var record: EaselLivePageRecord?
+    func currentView(in store: BrowserStore) -> WKWebView? {
+        guard let record, store.liveCapturePage(record.id) === record, let web = record.web,
+              store.views[record.id] === web, store.focusedID == record.key.tabID,
+              store.isCurrentLiveCapture(web, focused: false) else { return nil }
+        return web
+    }
+}
+
 extension BrowserStore {
+    var primaryWebsiteView: WKWebView? { primaryPeekView ?? focusedEaselLivePage() ?? currentView }
+    func captureLiveFindTargetIfFocused() {
+        guard let web = focusedEaselLivePage(), let id = liveCaptureID(for: web), let record = liveCapturePage(id) else { return }
+        easelLiveFindTarget = EaselLiveFindTarget(record: record)
+    }
+    func beginPageFind() {
+        if !findVisible || easelLiveFindTarget?.currentView(in: self) == nil { easelLiveFindTarget = nil }
+        captureLiveFindTargetIfFocused()
+        findVisible = true
+    }
     /// Resolve the actual responder through the owned native mount. A canvas
     /// selection never implicitly grants page authority to its first card.
     func focusedEaselLivePage(in requestedWindow: NSWindow? = nil) -> WKWebView? {

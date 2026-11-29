@@ -16,7 +16,17 @@ import WebKit
         let accepted = super.makeFirstResponder(responder)
         if outer {
             changingFirstResponder = false
-            if accepted, firstResponder !== previous { extensionStore?.extensionBrowserStateChanged() }
+            if accepted, firstResponder !== previous {
+                extensionStore?.extensionBrowserStateChanged()
+                if extensionStore?.findVisible == true { extensionStore?.captureLiveFindTargetIfFocused() }
+                if let store = extensionStore, !store.easelLivePages.isEmpty {
+                    // AppKit can change focus during a native view update.
+                    // Refresh SwiftUI chrome on the next actor turn.
+                    Task { @MainActor [weak store] in
+                        guard let store, !store.isShuttingDown else { return }; store.revision += 1
+                    }
+                }
+            }
         }
         return accepted
     }

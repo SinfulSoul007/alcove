@@ -114,9 +114,18 @@ extension BrowserStore {
         return true
     }
     func findNext(backwards: Bool = false) {
-        guard let web = currentView, !findText.isEmpty else { findResult = ""; return }
+        captureLiveFindTargetIfFocused()
+        guard let web = easelLiveFindTarget?.currentView(in: self) ?? primaryPeekView ?? currentView,
+              !findText.isEmpty else { findResult = ""; return }
+        let query = findText, document = documentIdentity(for: web), presentation = presentationIdentity(for: web)
         let config = WKFindConfiguration(); config.backwards = backwards; config.wraps = true; config.caseSensitive = false
-        web.find(findText, configuration: config) { [weak self] result in self?.findResult = result.matchFound ? "" : "No matches" }
+        web.find(query, configuration: config) { [weak self, weak web] result in
+            guard let self, let web, self.findVisible, self.findText == query,
+                  self.documentIdentity(for: web) === document, self.presentationIdentity(for: web) === presentation,
+                  self.isVisibleWebsite(web),
+                  (self.easelLiveFindTarget?.currentView(in: self) ?? self.primaryPeekView ?? self.currentView) === web else { return }
+            self.findResult = result.matchFound ? "" : "No matches"
+        }
     }
     func zoom(_ amount: Double) { if let web = currentView { web.pageZoom = min(3, max(0.5, web.pageZoom + amount)) } }
     func addBookmark() {

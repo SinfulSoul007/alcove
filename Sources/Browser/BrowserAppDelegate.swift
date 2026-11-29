@@ -846,7 +846,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func find() {
         if deferFullscreenCommand(documentBound: true, perform: { [weak self] in self?.find() }) { return }
         if let source = activeWebView, let reader = activeStore?.readerSession(for: source) { reader.requestFind(); return }
-        if let quick = activeQuick { quick.state.showFind() } else { activeStore?.findVisible = true }
+        if let quick = activeQuick { quick.state.showFind() } else { activeStore?.beginPageFind() }
     }
     func easelCanvas(in window: NSWindow?) -> EaselCanvasView? {
         guard let window, window.attachedSheet == nil, fullscreenTarget(in: window) == nil,
