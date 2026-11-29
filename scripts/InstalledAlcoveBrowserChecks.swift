@@ -8,6 +8,7 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
     @MainActor static var owned: [NSRunningApplication] = []
     @MainActor static var checks = 0
     @MainActor static var evidence: URL!
+    @MainActor static var observedAXBoundaries = Set<String>()
     @MainActor static var openingObserved = false
     @MainActor static var openingCaptured = false
     static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -43,8 +44,22 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         var result: [AXUIElement] = []
         while !queue.isEmpty && result.count < 600 {
             let (element, depth) = queue.removeFirst(); var pid: pid_t = 0
-            guard AXUIElementGetPid(element, &pid) == .success && pid == app.processIdentifier else { continue }
+            let identityResult = AXUIElementGetPid(element, &pid)
+            guard identityResult == .success && pid == app.processIdentifier else {
+                let role = text(element, kAXRoleAttribute), token = "\(pid):\(depth):\(role)"
+                if observedAXBoundaries.insert(token).inserted {
+                    var windowPID: pid_t = 0
+                    if let value = attribute(element, kAXWindowAttribute), CFGetTypeID(value) == AXUIElementGetTypeID() {
+                        _ = AXUIElementGetPid(unsafeBitCast(value, to: AXUIElement.self), &windowPID)
+                    }
+                    print("OWNED_AX_REMOTE_BOUNDARY", pid, "depth", depth, "role", role, "windowPID", windowPID, "bundle", NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "nil")
+                }
+                continue
+            }
             result.append(element)
+            if depth == 32, observedAXBoundaries.insert("depth32:" + text(element, kAXRoleAttribute)).inserted {
+                print("OWNED_AX_DEPTH_BOUNDARY", text(element, kAXRoleAttribute), labels(element))
+            }
             if depth < 32, let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] { queue.append(contentsOf: children.map { ($0, depth + 1) }) }
         }
         return result
