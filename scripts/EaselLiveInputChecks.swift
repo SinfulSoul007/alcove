@@ -89,7 +89,7 @@ private enum LiveInputFixtureError: Error { case timeout, target }
                 // key-equivalent handler, then its actual responder action.
                 // Unicode text and mouse events remain queued native input.
                 if down, modifiers.contains(.command) {
-                    let handled = app.mainMenu?.performKeyEquivalent(native) == true
+                    let handled = app.mainMenu?.performKeyEquivalent(with: native) == true
                     print("INPUT_NATIVE_KEY_EQUIVALENT", text, handled, String(describing: app.mainMenu))
                     if handled { continue }
                 }
