@@ -40,15 +40,14 @@ private enum SharedItemError: Error { case timeout(String), fixture }
             return NSApp.mainMenu?.performKeyEquivalent(with: event) == true
         }
         func exercise(failedSave: Bool = false) async throws {
-            let isPrivate = false
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.SharedItem." + UUID().uuidString)
             let key = SymmetricKey(size: .bits256)
-            let writer = BrowserStore(isPrivate: isPrivate, dataRoot: root, keyProvider: { _ in
-                precondition(!isPrivate); return key
+            let writer = BrowserStore(isPrivate: false, dataRoot: root, keyProvider: { _ in
+                return key
             })
             writer.preferences.onboardingCompleted = true; writer.onboardingVisible = false
             writer.preferences.archiveAfterDays = 0; writer.preferences.suspendTabs = false; writer.preferences.automaticUpdateChecks = false
-            if !isPrivate { try websites.register(try writer.createProfile(name: "Owned fullscreen item")) }
+            try websites.register(try writer.createProfile(name: "Owned fullscreen item"))
             let delegate = AppDelegate(), owner = delegate.makeOwner(writer)
             delegate.normalOwner = owner; delegate.buildMenu(); delegate.openPrimary(owner)
             guard let window = delegate.primaryOwners.first(where: { $0.value === owner })?.key,
@@ -110,7 +109,7 @@ private enum SharedItemError: Error { case timeout(String), fixture }
             try await require("other window while source is genuinely borrowed") {
                 editWindow.isKeyWindow && web.fullscreenState == .inFullscreen && (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed == true
             }
-            writer.flush(); let saved = isPrivate ? nil : try Data(contentsOf: writer.sessionURL)
+            writer.flush(); let saved = try Data(contentsOf: writer.sessionURL)
             if failedSave { writer.vault = MetadataStore(url: root, key: key) }
             editCanvas.select(items[0].id)
             let accepted = editCanvas.deleteSelected()
@@ -156,8 +155,7 @@ private enum SharedItemError: Error { case timeout(String), fixture }
                     editing.liveCapturePage(for: EaselLivePageKey(tabID: editTab, itemID: items[0].id)) == nil,
                       "\(scope) Undo restores the saved item without automatically playing it")
             }
-            if isPrivate { check(!FileManager.default.fileExists(atPath: root.path), "\(scope) never writes normal saved files") }
-            else { check(try Data(contentsOf: writer.sessionURL).range(of: Data("Owned fullscreen item board".utf8)) == nil, "\(scope) normal saved data remains protected") }
+            check(try Data(contentsOf: writer.sessionURL).range(of: Data("Owned fullscreen item board".utf8)) == nil, "\(scope) normal saved data remains protected")
             if let fullscreen = (web as? SplitDropWebView)?.websiteFullscreen,
                fullscreen.isBorrowed || web.fullscreenState != .notInFullscreen {
                 let restored = await withCheckedContinuation { continuation in fullscreen.exitForRetirement { continuation.resume(returning: $0) } }
