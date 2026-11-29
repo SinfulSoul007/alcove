@@ -44,6 +44,7 @@ import Combine
         reconcile(); select(item.id)
     }
     private let history = UndoManager()
+    private var pendingSelectionEditID: UUID?
     private var historyRevision: UUID?
     private var historyImageIDs: Set<UUID> = []
     func retainedImageIDs(profile: UUID) -> Set<UUID> {
@@ -259,8 +260,40 @@ import Combine
     }
     private func performSelectionEdit(name: String, edits: (Easel) throws -> [EaselEdit]) -> Bool {
         do {
-            guard !selection.isEmpty, activate(), let store, store.flushEaselBoardDraftsIfPossible(in: tabID), let board = context?.easel else { return false }
-            let committed = try commit(edits(board), expected: board.revision, name: name)
+            guard pendingSelectionEditID == nil, !selection.isEmpty, activate(), let store,
+                  store.flushEaselBoardDraftsIfPossible(in: tabID), let context else { return false }
+            let board = context.easel, requested = try edits(board)
+            if store.hasFullscreenEaselLivePages(profileID: context.profileID, easelID: board.id) {
+                let plan = try store.plannedEaselEdits(in: tabID, expectedRevision: board.revision, edits: requested)
+                if store.easelEditNeedsFullscreenReturn(plan) {
+                    guard let expectedWindow = window else { return false }
+                    let requestID = UUID(), selected = selection, generation = store.tabSelectionGeneration
+                    pendingSelectionEditID = requestID
+                    Task { @MainActor [weak self, weak store, weak expectedWindow] in
+                        guard let self else { return }
+                        defer { if self.pendingSelectionEditID == requestID { self.pendingSelectionEditID = nil } }
+                        guard let store, let expectedWindow else { return }
+                        @MainActor func requestIsCurrent() -> Bool {
+                            self.pendingSelectionEditID == requestID && self.store === store && self.window === expectedWindow &&
+                                expectedWindow.isVisible && !expectedWindow.isMiniaturized && self.isCurrentPresentation &&
+                                self.context?.easel.revision == board.revision && self.selection == selected &&
+                                store.tabSelectionGeneration == generation && store.focusedID == self.tabID
+                        }
+                        do {
+                            guard requestIsCurrent() else { return }
+                            try await store.returnEaselLivePagesBeforeEdit(plan)
+                            guard requestIsCurrent() else { return }
+                            let committed = try self.commit(requested, expected: board.revision, name: name)
+                            if committed && expectedWindow.isKeyWindow && NSApp.isActive { expectedWindow.makeFirstResponder(self.canvas) }
+                        } catch is CancellationError { }
+                        catch {
+                            if requestIsCurrent() { store.message = error.localizedDescription; self.reconcile() }
+                        }
+                    }
+                    return true
+                }
+            }
+            let committed = try commit(requested, expected: board.revision, name: name)
             if committed { window?.makeFirstResponder(canvas) }
             return committed
         } catch { store?.message = error.localizedDescription; reconcile(); return false }
