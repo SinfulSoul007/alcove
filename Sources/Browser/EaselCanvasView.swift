@@ -43,7 +43,20 @@ import Combine
         registerUndo(before, profileID: profileID, expected: after.revision, name: "Draw")
         reconcile(); select(item.id)
     }
-    private let history = UndoManager()
+    private lazy var history: EaselCanvasUndoManager = {
+        let manager = EaselCanvasUndoManager(); manager.owner = self
+        return manager
+    }()
+    private final class HistorySnapshot: Sendable {
+        let snapshot: Easel, profileID: UUID, name: String
+        init(snapshot: Easel, profileID: UUID, name: String) {
+            self.snapshot = snapshot; self.profileID = profileID; self.name = name
+        }
+    }
+    private struct WeakHistorySnapshot { weak var value: HistorySnapshot? }
+    // Native UndoManager remains the owner and order of history. Weak indexes
+    // let us prepare its exact next action without consuming the native entry.
+    private var undoSnapshots: [WeakHistorySnapshot] = [], redoSnapshots: [WeakHistorySnapshot] = []
     @Published private var pendingSelectionEditID: UUID?
     var hasPendingSelectionEdit: Bool { pendingSelectionEditID != nil }
     private var historyRevision: UUID?
@@ -104,13 +117,13 @@ import Combine
             drawing.cancel()
             for card in cards.values { card.removeFromSuperview() }
             cards.removeAll(); selection.removeAll(); renderedProfileID = nil; renderedEaselID = nil; historyRevision = nil
-            if !history.isUndoing && !history.isRedoing { history.removeAllActions() }; historyImageIDs.removeAll(); return
+            if !history.isUndoing && !history.isRedoing { clearHistoryActions() }; historyImageIDs.removeAll(); return
         }
         let board = context.easel
         if renderedProfileID != context.profileID || renderedEaselID != board.id {
             drawing.cancel()
             selection.removeAll(); historyRevision = nil
-            if !history.isUndoing && !history.isRedoing { history.removeAllActions() }; historyImageIDs.removeAll()
+            if !history.isUndoing && !history.isRedoing { clearHistoryActions() }; historyImageIDs.removeAll()
             for card in cards.values { card.removeFromSuperview() }
             cards.removeAll(); renderedProfileID = context.profileID; renderedEaselID = board.id
         }
@@ -199,7 +212,7 @@ import Combine
     }
     private func registerUndo(_ snapshot: Easel, profileID: UUID, expected: UUID, name: String) {
         if !history.isUndoing && !history.isRedoing, let historyRevision, historyRevision != snapshot.revision {
-            history.removeAllActions(); historyImageIDs.removeAll()
+            clearHistoryActions(); historyImageIDs.removeAll()
         }
         historyRevision = expected
         historyImageIDs.formUnion(snapshot.items.compactMap { item -> UUID? in
@@ -207,22 +220,111 @@ import Combine
         })
         let grouped = !history.isUndoing && !history.isRedoing
         if grouped { history.beginUndoGrouping() }
+        let entry = HistorySnapshot(snapshot: snapshot, profileID: profileID, name: name)
+        if history.isUndoing { redoSnapshots.append(WeakHistorySnapshot(value: entry)) }
+        else {
+            undoSnapshots.append(WeakHistorySnapshot(value: entry))
+            if !history.isRedoing { redoSnapshots.removeAll() }
+        }
         history.registerUndo(withTarget: historyTarget) { target in
             // This view owns the manager on the main actor. Keep AppKit's
             // synchronous undo/redo grouping across older SDK annotations.
-            MainActor.assumeIsolated { target.owner?.restore(snapshot, profileID: profileID, name: name) }
+            MainActor.assumeIsolated { target.owner?.restore(entry) }
         }
         history.setActionName(name)
         if grouped { history.endUndoGrouping() }
     }
-    private func restore(_ snapshot: Easel, profileID: UUID, name: String) {
+    private func clearHistoryActions() {
+        history.removeAllActions(); undoSnapshots.removeAll(); redoSnapshots.removeAll()
+    }
+    private func historySnapshot(redo: Bool) -> HistorySnapshot? {
+        if redo {
+            redoSnapshots.removeAll { $0.value == nil }; return redoSnapshots.last?.value
+        }
+        undoSnapshots.removeAll { $0.value == nil }; return undoSnapshots.last?.value
+    }
+    private func restore(_ entry: HistorySnapshot) {
+        if history.isUndoing { undoSnapshots.removeAll { $0.value == nil || $0.value === entry } }
+        if history.isRedoing { redoSnapshots.removeAll { $0.value == nil || $0.value === entry } }
+        let snapshot = entry.snapshot, profileID = entry.profileID, name = entry.name
         do {
             guard let bound = context, bound.profileID == profileID else { throw SearchInputError.contextChanged }
             let current = bound.easel
             guard current.id == snapshot.id, current.revision == historyRevision else { throw EaselError.staleRevision }
             let changes: [EaselEdit] = [.remove(Set(current.items.map(\.id)))] + snapshot.items.map(EaselEdit.insert) + [.rename(snapshot.title)]
             _ = try commit(changes, expected: current.revision, name: name, beforePublish: { self.store?.adoptEaselLiveDefinitions(snapshot, in: self.tabID) })
-        } catch { store?.message = "Couldn’t undo this canvas edit. " + error.localizedDescription; reconcile() }
+        } catch {
+            if isCurrentPresentation, let bound = context, bound.profileID == profileID,
+               bound.easel.id == snapshot.id, bound.easel.revision == historyRevision,
+               store?.canModifyLocalMetadata == false, history.isUndoing || history.isRedoing {
+                retainFailedHistoryAction(entry, revision: bound.easel.revision)
+            }
+            store?.message = "Couldn’t restore this canvas edit. " + error.localizedDescription; reconcile()
+        }
+    }
+    private func retainFailedHistoryAction(_ entry: HistorySnapshot, revision: UUID) {
+        // Foundation moves the action even when its transaction fails. Give it
+        // a no-op inverse, then immediately move that registration back. Only
+        // native history changes; the failed document transaction is not retried.
+        history.registerUndo(withTarget: historyTarget) { target in
+            MainActor.assumeIsolated {
+                guard let owner = target.owner, owner.isCurrentPresentation, let bound = owner.context,
+                      bound.profileID == entry.profileID, bound.easel.id == entry.snapshot.id,
+                      bound.easel.revision == revision, owner.historyRevision == revision else { return }
+                owner.registerUndo(entry.snapshot, profileID: entry.profileID, expected: revision, name: entry.name)
+            }
+        }
+        history.setActionName(entry.name)
+        history.restoreFailedAction = true
+    }
+    /// Interpose before native history begins so a borrowed affected page can
+    /// return while the original Undo/Redo entry is still intact.
+    fileprivate func deferHistoryIfNeeded(redo: Bool) -> Bool {
+        if pendingSelectionEditID != nil { return true }
+        guard let store, let initial = context,
+              store.hasFullscreenEaselLivePages(profileID: initial.profileID, easelID: initial.easel.id) else { return false }
+        do {
+            guard activate(), store.flushEaselBoardDraftsIfPossible(in: tabID) else { return true }
+            guard let bound = context, let entry = historySnapshot(redo: redo),
+                  entry.profileID == bound.profileID, entry.snapshot.id == bound.easel.id,
+                  historyRevision == bound.easel.revision,
+                  (redo ? history.redoActionName : history.undoActionName) == entry.name else { return false }
+            let board = bound.easel
+            let changes: [EaselEdit] = [.remove(Set(board.items.map(\.id)))] + entry.snapshot.items.map(EaselEdit.insert) + [.rename(entry.snapshot.title)]
+            let plan = try store.plannedEaselEdits(in: tabID, expectedRevision: board.revision, edits: changes)
+            guard store.easelEditNeedsFullscreenReturn(plan) else { return false }
+            guard let expectedWindow = window, expectedWindow.isVisible, !expectedWindow.isMiniaturized else { return true }
+            let preparation = try store.prepareEaselLivePageReturn(plan)
+            let requestID = UUID(), generation = store.tabSelectionGeneration
+            pendingSelectionEditID = requestID
+            Task { @MainActor [weak self, weak store, weak expectedWindow] in
+                guard let self else { return }
+                defer { if self.pendingSelectionEditID == requestID { self.pendingSelectionEditID = nil } }
+                guard let store, let expectedWindow else { return }
+                @MainActor func isCurrent() -> Bool {
+                    self.pendingSelectionEditID == requestID && self.store === store && self.window === expectedWindow &&
+                        expectedWindow.isVisible && !expectedWindow.isMiniaturized && self.isCurrentPresentation &&
+                        self.context?.easel.revision == board.revision && self.historyRevision == board.revision &&
+                        store.canModifyLocalMetadata && store.tabSelectionGeneration == generation && store.focusedID == self.tabID &&
+                        self.historySnapshot(redo: redo) === entry &&
+                        (redo ? self.history.canRedo : self.history.canUndo) &&
+                        (redo ? self.history.redoActionName : self.history.undoActionName) == entry.name
+                }
+                do {
+                    guard isCurrent() else { return }
+                    try await store.returnEaselLivePagesBeforeEdit(preparation)
+                    try Task.checkCancellation()
+                    guard isCurrent() else { return }
+                    let before = self.context?.easel.revision
+                    self.history.performNative(redo: redo)
+                    if self.context?.easel.revision != before, expectedWindow.isKeyWindow, NSApp.isActive {
+                        expectedWindow.makeFirstResponder(self.canvas)
+                    }
+                } catch is CancellationError { }
+                catch { if isCurrent() { store.message = error.localizedDescription; self.reconcile() } }
+            }
+            return true
+        } catch { store.message = error.localizedDescription; return true }
     }
     @discardableResult func addImage(_ raster: EaselRaster, to destination: EaselImageDestination) throws -> EaselItem {
         guard activate(), let store, destination.tabID == tabID, let context else { throw EaselActionError.missing }
@@ -302,6 +404,29 @@ import Combine
     }
 }
 
+private final class EaselCanvasUndoManager: UndoManager, @unchecked Sendable {
+    @MainActor weak var owner: EaselCanvasView?
+    @MainActor var restoreFailedAction = false
+    override func undo() {
+        MainActor.assumeIsolated {
+            if owner?.deferHistoryIfNeeded(redo: false) != true { performNative(redo: false) }
+        }
+    }
+    override func redo() {
+        MainActor.assumeIsolated {
+            if owner?.deferHistoryIfNeeded(redo: true) != true { performNative(redo: true) }
+        }
+    }
+    @MainActor func performNative(redo: Bool) {
+        restoreFailedAction = false
+        if redo { super.redo() } else { super.undo() }
+        if restoreFailedAction {
+            restoreFailedAction = false
+            if redo { super.undo() } else { super.redo() }
+        }
+    }
+}
+
 extension EaselFrame { var rect: NSRect { NSRect(x: x, y: y, width: width, height: height) } }
 
 @MainActor final class EaselCanvasDocumentView: NSView, NSUserInterfaceValidations {
@@ -321,8 +446,8 @@ extension EaselFrame { var rect: NSRect { NSRect(x: x, y: y, width: width, heigh
     }
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         guard owner?.isCurrentPresentation == true else { return false }
-        if item.action == #selector(undo(_:)) { return undoManager?.canUndo == true }
-        if item.action == #selector(redo(_:)) { return undoManager?.canRedo == true }
+        if item.action == #selector(undo(_:)) { return owner?.hasPendingSelectionEdit == false && undoManager?.canUndo == true }
+        if item.action == #selector(redo(_:)) { return owner?.hasPendingSelectionEdit == false && undoManager?.canRedo == true }
         return true
     }
     override init(frame: NSRect) { super.init(frame: frame); setAccessibilityRole(.group); setAccessibilityLabel("Easel canvas") }

@@ -25,13 +25,16 @@ extension BrowserStore {
     /// A native parent has no WKWebView under its own UUID. Keep its child
     /// hosts alive through fullscreen return, then save before releasing any
     /// documents. The shared writer deduplicates requests from other windows.
-    func beginEaselTabClose(_ id: UUID, afterClosing: (() -> Void)?) -> Bool {
+    func beginEaselTabClose(_ id: UUID, afterClosing: (() -> Void)?, archiving: Bool = false,
+                            whileEligible: @escaping @MainActor () -> Bool = { true }) -> Bool {
+        guard whileEligible() else { return true }
         let writer = metadataWriter
         if let pending = writer.easelTabCloseRequests[id] {
             if let afterClosing { pending.completions.append(afterClosing) }
             return true
         }
         guard let original = tab(id), let route = EaselRoute.parse(original.url) else { return false }
+        guard flushEaselDrafts(tabID: id) else { return true }
         guard !isShuttingDown, isPrivate || savingEnabled, let profile = profileID(for: id),
               !profileUnavailable(profile),
               let board = library(for: profile).easels?.first(where: { $0.id == route.id }) else {
@@ -55,7 +58,7 @@ extension BrowserStore {
         }
         if captured.isEmpty {
             do {
-                try source.commitQuickDocument(source.documentClosingEasel(original, profile: profile), discarding: [id])
+                try source.commitQuickDocument(source.documentClosingEasel(original, profile: profile, archiving: archiving), discarding: [id])
                 afterClosing?()
             } catch { message = error.localizedDescription }
             return true
@@ -74,7 +77,7 @@ extension BrowserStore {
                 if writer.easelTabCloseRequests[id] === request { writer.easelTabCloseRequests.removeValue(forKey: id) }
             }
             @MainActor func parentIsCurrent() -> Bool {
-                !self.isShuttingDown && !source.isShuttingDown && !writer.isShuttingDown &&
+                whileEligible() && !self.isShuttingDown && !source.isShuttingDown && !writer.isShuttingDown &&
                     writer.easelTabCloseRequests[id] === request &&
                     self.pageStores.contains { $0 === source } &&
                     source.tab(id) == original && source.profileID(for: id) == profile &&
@@ -115,7 +118,7 @@ extension BrowserStore {
                     ($0.web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true
             }) else { return }
             do {
-                try source.commitQuickDocument(source.documentClosingEasel(original, profile: profile), discarding: [id], beforePublish: {
+                try source.commitQuickDocument(source.documentClosingEasel(original, profile: profile, archiving: archiving), discarding: [id], beforePublish: {
                     // Saving has succeeded and no actor suspension can replace
                     // this validated inventory before common teardown runs.
                     for page in pages { page.owner.discardView(page.record.id); page.owner.revision += 1; page.owner.extensionBrowserStateChanged() }
@@ -126,7 +129,8 @@ extension BrowserStore {
         }
         return true
     }
-    private func documentClosingEasel(_ original: BrowserCore.Tab, profile: UUID) throws -> BrowserDocument {
+    private func documentClosingEasel(_ original: BrowserCore.Tab, profile: UUID, archiving: Bool) throws -> BrowserDocument {
+        guard !archiving || !original.pinned else { throw EaselError.staleRevision }
         let id = original.id
         let spaceID = session.spaces.first { $0.tabs.contains { $0.id == id } }?.id
         var candidate = makeDocument(), records = candidate.library(for: profile)
@@ -145,7 +149,8 @@ extension BrowserStore {
                     }
                 }
             } else {
-                records.closedTabs.insert(original, at: 0); records.closedTabs = Array(records.closedTabs.prefix(30))
+                if archiving { records.archive.insert(original, at: 0) }
+                else { records.closedTabs.insert(original, at: 0); records.closedTabs = Array(records.closedTabs.prefix(30)) }
                 candidate.session.close(id, in: candidate.session.spaces[index].id)
             }
         } else if let favorite = records.favoriteTabs?.firstIndex(where: { $0.id == id }) {

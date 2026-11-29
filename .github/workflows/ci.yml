@@ -14,7 +14,66 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  live-runtime:
+    name: Live capture runtime (${{ matrix.mode }})
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [easel-live-page-test, easel-live-item-test, easel-live-close-test, easel-live-process-test, easel-live-review-test]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify registered page lifetimes and protected transactions
+        env:
+          CHECK_MODE: ${{ matrix.mode }}
+        run: |
+          set -o pipefail
+          mkdir -p .build/live-required
+          bash scripts/build.sh "$CHECK_MODE" 2>&1 | tee ".build/live-required/$CHECK_MODE.log"
+      - name: Keep runtime check evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: live-runtime-${{ matrix.mode }}
+          if-no-files-found: error
+          retention-days: 14
+          path: .build/live-required/*.log
+  live-native:
+    name: Live capture native UI (${{ matrix.mode }})
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [easel-live-composed-input-test, easel-live-shared-preview-test, easel-live-shared-preview-cancellation-test, easel-live-preview-history-ui-test, easel-live-focus-test]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify actual native interaction and fullscreen ownership
+        env:
+          CHECK_MODE: ${{ matrix.mode }}
+        run: |
+          set -o pipefail
+          mkdir -p .build/live-required
+          bash scripts/build.sh "$CHECK_MODE" 2>&1 | tee ".build/live-required/$CHECK_MODE.log"
+      - name: Keep native check evidence and owned images
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: live-native-${{ matrix.mode }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            .build/live-required/*.log
+            .build/live-*-hosted/**/input.log
+            .build/live-*-hosted/**/input.json
+            .build/live-*-hosted/**/screenshots/**/*
   macos:
+    needs: [live-runtime, live-native]
     runs-on: macos-15
     timeout-minutes: 180
     steps:

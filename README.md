@@ -6,15 +6,15 @@ A native, open-source WebKit browser for Mac, inspired by Arc’s sidebar, Space
 
 ## Download
 
-Download **0.21.0 preview**: [DMG](https://github.com/SinfulSoul007/alcove/releases/download/v0.21.0-preview.1/Alcove-0.21.0-universal-unsigned-preview.dmg) · [ZIP](https://github.com/SinfulSoul007/alcove/releases/download/v0.21.0-preview.1/Alcove-0.21.0-universal-unsigned-preview.zip) · [Release notes and verification](docs/releases/0.21.0-preview-verification.md).
+Download **0.22.1 preview**: [DMG](https://github.com/SinfulSoul007/alcove/releases/download/v0.22.1-preview.1/Alcove-0.22.1-universal-unsigned-preview.dmg) · [ZIP](https://github.com/SinfulSoul007/alcove/releases/download/v0.22.1-preview.1/Alcove-0.22.1-universal-unsigned-preview.zip) · [Release notes and verification](docs/releases/0.22.1-preview-verification.md).
 
-The development branch is preparing 0.22 with native Easels: notes, links, images, editable pen and shape drawings, undo and PNG/HTML export. See [drawing verification and remaining release checks](docs/goal/easel-drawing-verification.md). The 0.22.1 followup also prepares prompt-free automatic Keychain access: when an unsigned update needs authorization, Unlock Local Data starts the macOS prompt explicitly. These changes are not included in the public 0.21 download.
+The development branch is preparing **0.23** with interactive live webpages inside Easels, protected offline previews, and native card navigation. See the [candidate verification and remaining release gates](docs/releases/0.23.0-preview-verification.md). This candidate has not replaced the public download.
 
 Open the DMG and drag **Alcove.app** to Applications, or unzip it and move the app there. Quit an existing Alcove before replacing it. Both downloads contain the same universal app. [GitHub Releases](https://github.com/SinfulSoul007/alcove/releases) retains earlier previews.
 
 **The preview is ad hoc signed, not Developer ID signed or notarized by Apple.** Gatekeeper may warn or block it. Do not disable Gatekeeper or other system protections to run it. If macOS blocks this preview, build from source or wait for a notarized release. Published SHA-256 checksums identify the release files; they are not an independent security certification.
 
-The **0.21 preview** includes local Reader mode and profile-scoped bookmarks HTML export. Its complete source suite, both architectures, universal installers and publisher-signed updates passed verification. It uses system WebKit. The separately tested original-uBlock engine and developing website-fullscreen changes are not included.
+The **0.22.1 preview** includes Reader, bookmark HTML export, native Easels with drawings, and noninteractive automatic Keychain startup. Its source suite, both optimized architectures, universal installers, installed normal/private flows and publisher-signed update transition passed verification. It uses system WebKit; the separate experimental original-uBlock engine is not included.
 
 ## Features
 
@@ -175,7 +175,7 @@ Create verified universal release archives with:
 ./scripts/package.sh
 ```
 
-This runs core/store/profile/window-lifecycle/real-website/appearance/update checks, compiles both architectures, combines the executable, signs it ad hoc with sandbox/hardened-runtime entitlements, verifies signatures/architectures, generates an icon, and produces a ZIP and SHA256SUMS.txt, plus a DMG when disk-image services are available under `dist/`. It does not publish anything or use paid signing credentials. CI checks every push/PR; matching preview tags package and publish verified ZIP and DMG downloads. See [RELEASE.md](RELEASE.md).
+This runs core/store/profile/window-lifecycle/real-website/appearance/update checks, compiles both architectures, combines the executable, signs it ad hoc with sandbox/hardened-runtime entitlements, verifies signatures/architectures, generates an icon, and produces a ZIP and SHA256SUMS.txt, plus a DMG when disk-image services are available under `dist/`. It does not publish anything or use paid signing credentials. CI requires the live-capture runtime and native UI groups before its complete source checks and universal package job. Matching preview tags publish verified ZIP and DMG downloads. See [RELEASE.md](RELEASE.md).
 
 ## Shortcuts
 

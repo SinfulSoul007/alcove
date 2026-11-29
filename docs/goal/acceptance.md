@@ -6,6 +6,10 @@ The current public release is [0.22.1-preview.1](../releases/0.22.1-preview-veri
 
 Records below retain historical checkpoints, including public0.21 Reader/bookmark export. Their older pending/publication statements are superseded by this release record. The experimental full-uBlock engine and new interactive Live Capture branch remain separate from this public download.
 
+## Current 0.23 candidate
+
+The [0.23 candidate record](../releases/0.23.0-preview-verification.md) adds live Easel pages, protected fallback/history transactions and verified focused-card command routing. One complete feature review produced three important integration fixes; targeted checks and the 610-assertion regression group pass. Find's actual native field also passes its followup. Required CI now includes stable live runtime groups and separate native UI qualification before packaging. Final exact-source CI, both architectures, universal installers, downloaded mount, installed normal/private flow and public update transition are still pending. The public release remains 0.22.1; the full browser goal stays active.
+
 ## Latest developing verification
 
 The earlier fully packaged developing browser source `211039f6d49959ad06e902c0058363902d9014ea` is separate from public0.21. [Complete CI for that source](https://github.com/SinfulSoul007/alcove/actions/runs/46002402149) and independent download-backed ZIP/read-only DMG verification pass. The [combined focus witness](https://github.com/SinfulSoul007/alcove/actions/runs/46026610743) passes101 checks with zero cycles on macOS26.5. The [sidebar layout/render witness](https://github.com/SinfulSoul007/alcove/actions/runs/46027394148) passes111 checks. Its component bitmaps omit remote WebKit page layers and native window controls; they are not complete-window evidence.

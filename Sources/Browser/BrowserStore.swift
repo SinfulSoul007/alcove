@@ -124,7 +124,8 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var linkRuleCatalogCache: LinkRuleCatalog?
     var libraryVisible: Bool { get { presentedPanel == .library } set { if newValue { presentedPanel = .library } else if libraryVisible { presentedPanel = nil } } }
     var settingsVisible: Bool { get { presentedPanel == .settings } set { if newValue { presentedPanel = .settings } else if settingsVisible { presentedPanel = nil } } }
-    @Published var findVisible = false
+    @Published var findVisible = false { didSet { if !findVisible { easelLiveFindTarget = nil } } }
+    var easelLiveFindTarget: EaselLiveFindTarget?
     @Published var findText = ""
     @Published var findResult = ""
     @Published var downloads: [DownloadItem] = []
@@ -175,6 +176,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var easelImageGenerations: [UUID: UUID] = [:]
     let easelCanvasViews = NSHashTable<EaselCanvasView>.weakObjects()
     var easelLivePages: [UUID: EaselLivePageRecord] = [:]
+    var easelLiveFocusRequestID: UUID?
     var easelTabCloseRequests: [UUID: EaselTabCloseRequest] = [:]
     var retainedEaselImagePreviews: EaselImagePreviewCache?
     @Published var savingEnabled = true { didSet { windowGroup?.writerStateDidChange(from: self) } }

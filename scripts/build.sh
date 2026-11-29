@@ -10,6 +10,8 @@ if [[ "${1:-}" == "easel-live-shared-item-test" ]]; then exec bash scripts/run-e
 if [[ "${1:-}" == "easel-live-composed-input-test" ]]; then exec bash scripts/run-easel-live-composed-input.sh; fi
 if [[ "${1:-}" == "easel-live-shared-preview-test" ]]; then exec bash scripts/run-easel-live-shared-preview.sh; fi
 if [[ "${1:-}" == "easel-live-shared-preview-cancellation-test" ]]; then exec bash scripts/run-easel-live-shared-preview-cancellation.sh; fi
+if [[ "${1:-}" == "easel-live-preview-history-ui-test" ]]; then exec bash scripts/run-easel-live-preview-history-ui.sh; fi
+if [[ "${1:-}" == "easel-live-focus-test" ]]; then exec bash scripts/run-easel-live-focus.sh; fi
 SDK="${BROWSER_SDK:-$(xcrun --show-sdk-path)}"
 if [[ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ]]; then
     SDK="${BROWSER_SDK:-/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk}"
@@ -100,7 +102,7 @@ run_easel_draft_checks() {
 }
 if [[ "${1:-}" == "easel-draft-test" ]]; then run_easel_draft_checks; exit; fi
 run_easel_canvas_checks() {
-    for fixture in EaselCanvasChecks EaselLibraryChecks EaselPaneChecks; do
+    for fixture in EaselCanvasChecks EaselCanvasHistoryWriteChecks EaselLibraryChecks EaselPaneChecks; do
         xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" "scripts/$fixture.swift" -o "$MANUAL/$fixture"
         "$MANUAL/$fixture"
     done
@@ -315,6 +317,18 @@ run_easel_live_item_checks() {
     return "$result"
 }
 if [[ "${1:-}" == "easel-live-item-test" ]]; then run_easel_live_item_checks; exit; fi
+run_easel_live_review_checks() {
+    local fixture
+    for fixture in EaselLiveCleanupTransactionChecks EaselLiveExtensionNavigationChecks; do
+        xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/OwnedExtensionControllers.swift "scripts/$fixture.swift" -o "$MANUAL/$fixture"
+        if [[ "$fixture" == EaselLiveCleanupTransactionChecks ]]; then
+            run_easel_live_media_binary "$MANUAL/$fixture"
+        else
+            run_easel_capture_website_binary "$MANUAL/$fixture"
+        fi
+    done
+}
+if [[ "${1:-}" == "easel-live-review-test" ]]; then run_easel_live_review_checks; exit; fi
 run_metadata_cached_retry_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/MetadataCachedRetryChecks.swift -o "$MANUAL/metadata-cached-retry-checks"
     "$MANUAL/metadata-cached-retry-checks"

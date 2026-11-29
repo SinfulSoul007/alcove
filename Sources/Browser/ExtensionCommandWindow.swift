@@ -9,6 +9,27 @@ import WebKit
     // Primary windows consume this on their first foreground presentation,
     // including windows created earlier without activation.
     var needsInitialPageFocus = false
+    private var changingFirstResponder = false
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let outer = !changingFirstResponder, previous = firstResponder
+        if outer { changingFirstResponder = true }
+        let accepted = super.makeFirstResponder(responder)
+        if outer {
+            changingFirstResponder = false
+            if accepted, firstResponder !== previous {
+                extensionStore?.extensionBrowserStateChanged()
+                if extensionStore?.findVisible == true { extensionStore?.captureLiveFindTargetIfFocused() }
+                if let store = extensionStore, !store.easelLivePages.isEmpty {
+                    // AppKit can change focus during a native view update.
+                    // Refresh SwiftUI chrome on the next actor turn.
+                    Task { @MainActor [weak store] in
+                        guard let store, !store.isShuttingDown else { return }; store.revision += 1
+                    }
+                }
+            }
+        }
+        return accepted
+    }
     override func performKeyEquivalent(with event:NSEvent) -> Bool {
         if super.performKeyEquivalent(with:event) {return true}
         guard attachedSheet==nil,isKeyWindow,
