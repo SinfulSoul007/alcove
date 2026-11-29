@@ -4,6 +4,11 @@ import BrowserCore
 
 private enum LiveInputFixtureError: Error { case timeout, target }
 
+@MainActor private final class NativeInputControl: NSObject {
+    var clicks = 0
+    @objc func clicked() { clicks += 1 }
+}
+
 /// Observes the DOM only. Clicks and text enter through real window event
 /// dispatch, hit testing, WebKit focus and its native text input path.
 @main struct EaselLiveInputChecks {
@@ -52,8 +57,13 @@ private enum LiveInputFixtureError: Error { case timeout, target }
             }
         }
         func click(css point: CGPoint) {
+            print("INPUT_STATE", app.isActive, window.isKeyWindow, window.occlusionState.rawValue, web.isFlipped, web.visibleRect, String(describing: window.firstResponder))
             let native = CGPoint(x: point.x * web.pageZoom, y: web.isFlipped ? point.y * web.pageZoom : web.bounds.height - point.y * web.pageZoom)
             let location = web.convert(native, to: nil)
+            let target = window.contentView?.hitTest(window.contentView!.convert(location, from: nil))
+            var tree: [String] = []; var ancestor = target
+            while let view = ancestor, tree.count < 10 { tree.append(String(describing: type(of: view))); ancestor = view.superview }
+            print("INPUT_LOCATION", point, native, location, tree)
             let down = NSEvent.mouseEvent(with: .leftMouseDown, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
             let up = NSEvent.mouseEvent(with: .leftMouseUp, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime + 0.02, windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0)!
             app.postEvent(down, atStart: false); app.postEvent(up, atStart: false); dispatchQueuedEvents()
@@ -65,11 +75,24 @@ private enum LiveInputFixtureError: Error { case timeout, target }
             }
             dispatchQueuedEvents()
         }
+        let control = NativeInputControl()
+        let button = NSButton(title: "Native control", target: control, action: #selector(NativeInputControl.clicked))
+        button.frame = NSRect(x: 10, y: 10, width: 110, height: 24)
+        canvas.addSubview(button)
+        let controlPoint = button.convert(NSPoint(x: 55, y: 12), to: nil)
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(with: kind, location: controlPoint, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 99, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1)!
+            app.postEvent(event, atStart: false)
+        }
+        dispatchQueuedEvents()
+        print("INPUT_NATIVE_CONTROL", control.clicks, controlPoint)
+        button.removeFromSuperview()
         var expectedClicks = 0
         for zoom in [CGFloat(0.25), 0.5, 1, 2] {
             canvas.setZoom(zoom); canvas.contentView.scroll(to: .zero); canvas.reflectScrolledClipView(canvas.contentView); canvas.layoutSubtreeIfNeeded()
             click(css: CGPoint(x: 280, y: 140)); expectedClicks += 1
             let clicked = await eventually { (try? await web.evaluateJavaScript("window.clicks")) as? Int == expectedClicks }
+            print("INPUT_CLICK_OBSERVATION", String(describing: try? await web.evaluateJavaScript("JSON.stringify({clicks:window.clicks, active:document.activeElement.tagName,focus:document.hasFocus(),width:innerWidth,height:innerHeight,scrollX,scrollY,button:document.querySelector('#counter').getBoundingClientRect().toJSON()})")))
             let clickTrusted = (try? await web.evaluateJavaScript("window.clickTrusted")) as? Bool
             check(clicked && clickTrusted == true,
                   "Native mouse reaches the cropped webpage button at canvas zoom \(zoom)")
@@ -78,6 +101,7 @@ private enum LiveInputFixtureError: Error { case timeout, target }
             let text = "Alcove \(zoom) 🌲 مرحبا"
             for character in text { key(String(character)); try? await Task.sleep(for: .milliseconds(5)) }
             let typed = await eventually { (try? await web.evaluateJavaScript("document.querySelector('#draft').value")) as? String == text }
+            print("INPUT_TEXT_OBSERVATION", String(describing: try? await web.evaluateJavaScript("JSON.stringify({value:document.querySelector('#draft').value,active:document.activeElement.tagName,focus:document.hasFocus()})")))
             let inputTrusted = (try? await web.evaluateJavaScript("window.inputTrusted")) as? Bool
             check(typed && inputTrusted == true,
                   "Native text input preserves Unicode inside the cropped page at canvas zoom \(zoom)")
