@@ -44,7 +44,8 @@ import Combine
         reconcile(); select(item.id)
     }
     private let history = UndoManager()
-    private var pendingSelectionEditID: UUID?
+    @Published private var pendingSelectionEditID: UUID?
+    var hasPendingSelectionEdit: Bool { pendingSelectionEditID != nil }
     private var historyRevision: UUID?
     private var historyImageIDs: Set<UUID> = []
     func retainedImageIDs(profile: UUID) -> Set<UUID> {
