@@ -155,4 +155,49 @@ extension BrowserStore {
         let viewport = record.definition.viewport
         web.callAsyncJavaScript("window.scrollTo(x,y); return true;", arguments: ["x": viewport.scrollX, "y": viewport.scrollY], in: nil, in: .defaultClient) { _ in }
     }
+    func canMoveEaselLivePages(tabID: UUID, profile: UUID, to destination: BrowserStore) -> Bool {
+        guard !isPrivate, !destination.isPrivate, !isShuttingDown, !destination.isShuttingDown,
+              let group = windowGroup, group === destination.windowGroup,
+              !profileUnavailable(profile), !destination.profileUnavailable(profile),
+              destination.profileID(for: tabID) == profile else { return false }
+        let candidate = destination.makeDocument()
+        return easelLivePages.values.filter { $0.key.tabID == tabID }.allSatisfy { record in
+            guard record.profileID == profile, !record.isRetiring, record.stopTask == nil,
+                  retainsLiveCapture(record, in: candidate), let web = record.web, views[record.id] === web,
+                  viewProfileIDs[record.id] == profile, destination.views[record.id] == nil,
+                  destination.liveCapturePage(for: record.key) == nil,
+                  web.fullscreenState == .notInFullscreen, (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true else { return false }
+            return destination.metadataWriter.matchesBoostWebsiteDataStore(web, profileID: profile)
+        }
+    }
+    @discardableResult func moveEaselLivePages(tabID: UUID, profile: UUID, to destination: BrowserStore) -> Bool {
+        guard canMoveEaselLivePages(tabID: tabID, profile: profile, to: destination) else { return false }
+        let records = easelLivePages.values.filter { $0.key.tabID == tabID }
+        var taken: [(record: EaselLivePageRecord, web: WKWebView, icon: NSImage?)] = []
+        for record in records {
+            // Keep the old runtime record until cancellation has restored any
+            // warning's address. Transfer the common document bindings first.
+            guard let page = takeRegisteredView(record.id, transferringTo: destination) else {
+                for previous in taken {
+                    destination.transferDocumentBindings(for: previous.web, to: self)
+                    if let icon = previous.icon { siteIcons[previous.record.id] = icon }
+                    registerView(previous.web, for: previous.record.id, profile: profile)
+                    previous.record.host?.mount(previous.record, store: self)
+                }
+                return false
+            }
+            taken.append((record, page.web, page.icon))
+        }
+        for page in taken {
+            let record = page.record
+            record.host?.detach(pageID: record.id); record.host = nil
+            easelLivePages.removeValue(forKey: record.id)
+            destination.easelLivePages[record.id] = record
+            if let icon = page.icon { destination.siteIcons[record.id] = icon }
+            destination.registerView(page.web, for: record.id, profile: profile)
+            extensionHosting?.sourceDocumentChanged(page.web)
+        }
+        revision += 1; destination.revision += 1
+        return true
+    }
 }
