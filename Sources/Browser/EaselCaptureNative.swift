@@ -43,7 +43,18 @@ extension EaselRaster {
                 if window?.attachedSheet === panel { window?.endSheet(panel, returnCode: .cancel) }
                 panel.orderOut(nil)
             }
-        })
+        }, viewport: { web, done in Self.viewport(web, done: done) })
+    }
+    private static func viewport(_ web: WKWebView, done: @escaping (Result<EaselCaptureViewport, Error>) -> Void) {
+        let bounds = web.bounds, zoom = web.pageZoom
+        web.callAsyncJavaScript("return [window.scrollX, window.scrollY];", arguments: [:], in: nil, in: .defaultClient) { [weak web] result in
+            do {
+                guard let web, web.bounds == bounds, web.pageZoom == zoom,
+                      let scroll = try result.get() as? [Double], scroll.count == 2 else { throw SearchInputError.contextChanged }
+                done(.success(try EaselCaptureViewport(width: Double(bounds.width), height: Double(bounds.height),
+                    scrollX: scroll[0], scrollY: scroll[1], pageZoom: zoom)))
+            } catch { done(.failure(error)) }
+        }
     }
 }
 
@@ -55,6 +66,7 @@ struct EaselCaptureBoard: Identifiable { let id: UUID, title: String, revision: 
     @Published var destination: UUID?
     @Published var name = "Page capture"
     @Published var crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+    @Published var isLive = false
     init(source: EaselCaptureSource, raster: EaselRaster) {
         self.source = source; self.raster = raster
         boards = Self.boards(from: source)
@@ -75,8 +87,22 @@ struct EaselCaptureBoard: Identifiable { let id: UUID, title: String, revision: 
             guard let board = boards.first(where: { $0.id == destination }) else { throw EaselError.staleRevision }
             target = .existing(id: board.id, revision: board.revision)
         } else { target = .new(title: name) }
-        return EaselCaptureChoice(raster: try raster.cropped(to: crop), destination: target)
+        let cropped = try raster.cropped(to: crop)
+        var geometry: EaselCaptureGeometry?
+        if isLive {
+            guard source.canCaptureLive, let viewport = source.capturedViewport else { throw EaselCapturePreviewError.liveGeometryUnavailable }
+            // CGRect's rounded edge sum can equal 1 while an extent exceeds 1-origin.
+            // Normalize only that rounding after the raster has validated the whole requested rectangle.
+            let x = Double(crop.minX), y = Double(crop.minY)
+            geometry = EaselCaptureGeometry(viewport: viewport, crop: try EaselCaptureCrop(x: x, y: y,
+                width: min(Double(crop.width), 1 - x), height: min(Double(crop.height), 1 - y)))
+        }
+        return EaselCaptureChoice(raster: cropped, destination: target, liveGeometry: geometry)
     }
+}
+private enum EaselCapturePreviewError: LocalizedError {
+    case liveGeometryUnavailable
+    var errorDescription: String? { "Live capture is unavailable for this preview. Save a static image, or capture the page again without scrolling or resizing." }
 }
 private struct EaselCapturePreview: View {
     let source: EaselCaptureSource, raster: EaselRaster

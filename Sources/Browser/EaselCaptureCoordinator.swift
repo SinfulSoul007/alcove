@@ -1,21 +1,29 @@
 import AppKit
 import WebKit
+import BrowserCore
 
-struct EaselCaptureChoice { let raster: EaselRaster; let destination: EaselCaptureDestination }
+struct EaselCaptureChoice {
+    let raster: EaselRaster
+    let destination: EaselCaptureDestination
+    var liveGeometry: EaselCaptureGeometry? = nil
+}
 @MainActor struct EaselCaptureEnvironment {
     var snapshot: (WKWebView, @escaping (Result<EaselRaster, Error>) -> Void) -> Void
     var preview: (EaselCaptureSource, EaselRaster, NSWindow, @escaping (EaselCaptureChoice?) throws -> Void) -> (() -> Void)
+    var viewport: ((WKWebView, @escaping (Result<EaselCaptureViewport, Error>) -> Void) -> Void)? = nil
     static var live: Self { EaselCaptureNative().environment }
 }
 
 @MainActor final class EaselCaptureCoordinator {
     private final class Job {
+        enum Phase { case before, snapshot, after, ready, preview }
         let source: EaselCaptureSource
-        var previewing = false
-        var snapshotReceived = false
+        var phase: Phase = .before
+        var beforeViewport: EaselCaptureViewport?
         var readiness: EaselSheetReadiness?
         var cancelPresentation: (() -> Void)?
         var monitor: Task<Void, Never>?
+        var snapshotReceived: Bool { phase == .ready || phase == .preview }
         init(source: EaselCaptureSource) { self.source = source }
         deinit { monitor?.cancel() }
     }
@@ -29,7 +37,7 @@ struct EaselCaptureChoice { let raster: EaselRaster; let destination: EaselCaptu
         let source: EaselCaptureSource
         do { source = try EaselCaptureSource(web: web, store: store, window: window) }
         catch { store.message = "Bring the page into this window before capturing it."; return }
-        guard let rendered = source.renderedWeb else { return }
+        guard source.renderedWeb != nil else { return }
         let job = Job(source: source); jobs[key] = job
         job.monitor = Task { [weak self, weak job] in
             let deadline = ContinuousClock.now.advanced(by: .seconds(20))
@@ -43,37 +51,63 @@ struct EaselCaptureChoice { let raster: EaselRaster; let destination: EaselCaptu
                 }
             }
         }
+        if source.canCaptureLive, let read = environment.viewport, let rendered = source.renderedWeb {
+            read(rendered) { [weak self, weak job] result in
+                guard let self, let job, self.jobs[key] === job, job.phase == .before else { return }
+                guard job.source.isCurrent else { self.finish(key, job: job); return }
+                if case .success(let viewport) = result { job.beforeViewport = viewport }
+                self.snapshot(key, job: job)
+            }
+        } else { snapshot(key, job: job) }
+    }
+    private func snapshot(_ key: ObjectIdentifier, job: Job) {
+        guard let rendered = job.source.renderedWeb else { finish(key, job: job); return }
+        job.phase = .snapshot
         environment.snapshot(rendered) { [weak self, weak job] result in
-            guard let self, let job, self.jobs[key] === job, !job.snapshotReceived else { return }
-            guard job.source.isCurrent, let window = job.source.window else { self.finish(key, job: job); return }
+            guard let self, let job, self.jobs[key] === job, job.phase == .snapshot else { return }
+            guard job.source.isCurrent else { self.finish(key, job: job); return }
             switch result {
             case .failure(let error):
                 job.source.store?.message = "Couldn’t capture this page. " + error.localizedDescription
                 self.finish(key, job: job)
             case .success(let raster):
-                job.snapshotReceived = true
-                job.readiness = EaselSheetReadiness(window: window, isCurrent: { [weak self, weak job] in
-                    guard let self, let job, self.jobs[key] === job else { return false }
-                    return job.source.isCurrent
-                }, ready: { [weak self, weak job] in
-                    guard let self, let job, self.jobs[key] === job, let window = job.source.window else { return }
-                    job.previewing = true
-                    let cancel = self.environment.preview(job.source, raster, window) { [weak self, weak job] choice in
-                        guard let self, let job, self.jobs[key] === job, job.previewing else { return }
-                        guard let choice else { self.finish(key, job: job); return }
-                        guard job.source.isCurrent, let store = job.source.store else { throw SearchInputError.contextChanged }
-                        _ = try store.publishEaselCapture(choice.raster, from: job.source, destination: choice.destination)
-                        self.finish(key, job: job)
+                if job.source.canCaptureLive, let read = self.environment.viewport, let rendered = job.source.renderedWeb {
+                    job.phase = .after
+                    read(rendered) { [weak self, weak job] result in
+                        guard let self, let job, self.jobs[key] === job, job.phase == .after else { return }
+                        guard job.source.isCurrent else { self.finish(key, job: job); return }
+                        if case .success(let viewport) = result, viewport == job.beforeViewport {
+                            job.source.bindCapturedViewport(viewport)
+                        }
+                        self.preview(raster, key: key, job: job)
                     }
-                    if self.jobs[key] === job { job.cancelPresentation = cancel } else { cancel() }
-                }, canceled: { [weak self, weak job] in
-                    guard let self, let job, self.jobs[key] === job else { return }
-                    job.source.store?.message = "Page capture was canceled because its window changed or it waited too long. Try again."
-                    self.finish(key, job: job)
-                })
-                job.readiness?.start()
+                } else { self.preview(raster, key: key, job: job) }
             }
         }
+    }
+    private func preview(_ raster: EaselRaster, key: ObjectIdentifier, job: Job) {
+        guard let window = job.source.window else { finish(key, job: job); return }
+        job.phase = .ready
+        job.readiness = EaselSheetReadiness(window: window, isCurrent: { [weak self, weak job] in
+            guard let self, let job, self.jobs[key] === job else { return false }
+            return job.source.isCurrent
+        }, ready: { [weak self, weak job] in
+            guard let self, let job, self.jobs[key] === job, job.phase == .ready, let window = job.source.window else { return }
+            job.phase = .preview
+            let cancel = self.environment.preview(job.source, raster, window) { [weak self, weak job] choice in
+                guard let self, let job, self.jobs[key] === job, job.phase == .preview else { return }
+                guard let choice else { self.finish(key, job: job); return }
+                guard job.source.isCurrent, let store = job.source.store else { throw SearchInputError.contextChanged }
+                _ = try store.publishEaselCapture(choice.raster, from: job.source, destination: choice.destination, liveGeometry: choice.liveGeometry)
+                self.finish(key, job: job)
+            }
+            if self.jobs[key] === job { job.cancelPresentation = cancel } else { cancel() }
+        }, canceled: { [weak self, weak job] in
+            guard let self, let job, self.jobs[key] === job else { return }
+            job.source.store?.message = "Page capture was canceled because its window changed or it waited too long. Try again."
+            self.finish(key, job: job)
+        })
+        job.readiness?.start()
     }
     private func finish(_ key: ObjectIdentifier, job: Job) {
         guard jobs[key] === job else { return }

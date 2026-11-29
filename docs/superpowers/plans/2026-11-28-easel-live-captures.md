@@ -44,9 +44,9 @@
 
 **Interfaces:** `EaselItemContent.liveCapture(EaselLiveCapture)`, format11. `EaselCaptureGeometry(viewport:crop:)` is a captured immutable value, separate from runtime views. Add `EaselItemContent.previewAssetID: UUID?` for common reference accounting and a derived `imagePreview` tuple (assetID, pixelWidth, pixelHeight, optional sourceURL/sourceTitle) for the same fallback renderer. Neither derived property is encoded. Extend publication with an optional immutable live definition; static callers retain current behavior. Destination/revision/profile checks and asset rollback remain common.
 
-- [ ] Write RED cases for format10 migration/newer refusal, encrypted/private roundtrip, image-reference/undo/prune accounting, geometry changing during snapshot, Reader static-only availability, stale destination/source cancellation, save failure rollback and inert offline outputs. Preserve all earlier image/capture/drawing/export assertions.
-- [ ] Integrate the content model and shared preview rendering/export. Capture native WK bounds/pageZoom plus CSS scroll at both ends of the real snapshot; reject moved geometry. Save crop/config/preview atomically. Expose no nonfunctional Play action before Task3.
-- [ ] Run actual page and ready-Reader capture, private/no-key, native fallback pixels, export and existing ownership/history regressions in VM/CI. Strict compile, commit and task-done with `./scripts/build.sh easel-live-capture-test`.
+- [x] Write RED cases for format10 migration/newer refusal, encrypted/private roundtrip, image-reference/undo/prune accounting, geometry changing during snapshot, Reader static-only availability, stale destination/source cancellation, save failure rollback and inert offline outputs. Preserve all earlier image/capture/drawing/export assertions.
+- [x] Integrate the content model and shared preview rendering/export. Capture native WK bounds/pageZoom plus CSS scroll at both ends of the real snapshot; reject moved geometry. Save crop/config/preview atomically. Expose no nonfunctional Play action before Task3.
+- [x] Run actual page and ready-Reader capture, private/no-key, native fallback pixels, export and existing ownership/history regressions in VM/CI. Strict compile, commit and task-done with `./scripts/build.sh easel-live-capture-test`.
 
 ### Task 3: Registered live pages, browser policy and native interaction
 

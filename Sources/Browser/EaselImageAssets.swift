@@ -48,7 +48,8 @@ extension BrowserStore {
         return windowGroup?.extensionPresentationIdentity(for: destination.tabID) === destination.presentation
     }
     @discardableResult func addEaselImage(_ raster: EaselRaster, to destination: EaselImageDestination,
-                                         sourceURL: String? = nil, sourceTitle: String? = nil) throws -> EaselItem {
+                                         sourceURL: String? = nil, sourceTitle: String? = nil,
+                                         liveGeometry: EaselCaptureGeometry? = nil) throws -> EaselItem {
         guard isCurrentEaselImageDestination(destination) else { throw SearchInputError.contextChanged }
         let assets = try easelAssets(for: destination.profileID)
         let id = try assets.put(raster.data)
@@ -56,8 +57,11 @@ extension BrowserStore {
         defer { if !committed { try? assets.remove(id) } }
         let width = min(640, max(120, Double(raster.pixelWidth)))
         let height = min(640, max(80, width * Double(raster.pixelHeight) / Double(raster.pixelWidth)))
+        let content = try liveGeometry?.content(assetID: id, raster: raster, sourceURL: sourceURL, sourceTitle: sourceTitle)
+            ?? .image(assetID: id, pixelWidth: raster.pixelWidth, pixelHeight: raster.pixelHeight,
+                      sourceURL: sourceURL, sourceTitle: sourceTitle)
         let item = try EaselItem(frame: EaselFrame(x: 80, y: 80, width: width, height: height),
-                                 content: .image(assetID: id, pixelWidth: raster.pixelWidth, pixelHeight: raster.pixelHeight, sourceURL: sourceURL, sourceTitle: sourceTitle))
+                                 content: content)
         guard isCurrentEaselImageDestination(destination) else { throw SearchInputError.contextChanged }
         _ = try editEasel(in: destination.tabID, expectedRevision: destination.revision, edits: [.insert(item)])
         committed = true; return item

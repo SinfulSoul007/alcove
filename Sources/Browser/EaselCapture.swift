@@ -2,6 +2,18 @@ import AppKit
 import WebKit
 import BrowserCore
 
+struct EaselCaptureGeometry: Equatable, Sendable {
+    let viewport: EaselCaptureViewport
+    let crop: EaselCaptureCrop
+
+    func content(assetID: UUID, raster: EaselRaster, sourceURL: String?, sourceTitle: String?) throws -> EaselItemContent {
+        guard let sourceURL, let sourceTitle else { throw EaselError.invalidContent }
+        return .liveCapture(try EaselLiveCapture(previewAssetID: assetID,
+            pixelWidth: raster.pixelWidth, pixelHeight: raster.pixelHeight,
+            sourceURL: sourceURL, sourceTitle: sourceTitle, viewport: viewport, crop: crop))
+    }
+}
+
 /// One exact live document owns a capture through snapshot, preview and publish.
 /// A destination picker may change selection; it cannot change this source.
 @MainActor final class EaselCaptureSource {
@@ -10,6 +22,7 @@ import BrowserCore
     weak var window: NSWindow?
     weak var renderedWeb: WKWebView?
     private weak var reader: ReaderSession?
+    private(set) var capturedViewport: EaselCaptureViewport?
     let profileID: UUID, generation: UUID
     let document: NSUUID, presentation: NSUUID
     let url: URL, title: String
@@ -45,6 +58,11 @@ import BrowserCore
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.user == nil, url.password == nil, url.absoluteString.utf8.count <= 8192 else { return nil }
         return url.absoluteString
     }
+    var canCaptureLive: Bool { reader == nil && renderedWeb === web && attributionURL != nil }
+    func bindCapturedViewport(_ viewport: EaselCaptureViewport) {
+        guard isCurrent, canCaptureLive, capturedViewport == nil else { return }
+        capturedViewport = viewport
+    }
 }
 
 enum EaselCaptureDestination {
@@ -54,8 +72,12 @@ enum EaselCaptureDestination {
 
 extension BrowserStore {
     @discardableResult func publishEaselCapture(_ raster: EaselRaster, from source: EaselCaptureSource,
-                                                destination: EaselCaptureDestination) throws -> UUID {
+                                                destination: EaselCaptureDestination,
+                                                liveGeometry: EaselCaptureGeometry? = nil) throws -> UUID {
         guard source.store === self, source.isCurrent else { throw SearchInputError.contextChanged }
+        if let liveGeometry {
+            guard source.canCaptureLive, source.capturedViewport == liveGeometry.viewport else { throw SearchInputError.contextChanged }
+        }
         let profile = source.profileID
         if case .existing(let id, _) = destination { try existingEaselDrafts?.flush(easelID: id, profileID: profile) }
         guard source.isCurrent else { throw SearchInputError.contextChanged }
@@ -72,9 +94,12 @@ extension BrowserStore {
         defer { if !committed { try? assets.remove(asset) } }
         let width = min(640, max(120, Double(raster.pixelWidth)))
         let height = min(640, max(80, width * Double(raster.pixelHeight) / Double(raster.pixelWidth)))
+        let content = try liveGeometry?.content(assetID: asset, raster: raster,
+            sourceURL: source.attributionURL, sourceTitle: source.title)
+            ?? .image(assetID: asset, pixelWidth: raster.pixelWidth, pixelHeight: raster.pixelHeight,
+                      sourceURL: source.attributionURL, sourceTitle: source.title)
         let item = try EaselItem(frame: EaselFrame(x: 80, y: 80, width: width, height: height),
-                                 content: .image(assetID: asset, pixelWidth: raster.pixelWidth, pixelHeight: raster.pixelHeight,
-                                                 sourceURL: source.attributionURL, sourceTitle: source.title))
+                                 content: content)
         try board.apply(.insert(item), expectedRevision: board.revision)
         if let index = records.easels?.firstIndex(where: { $0.id == board.id }) { records.easels?[index] = board }
         else { records.easels = [board] + (records.easels ?? []) }
