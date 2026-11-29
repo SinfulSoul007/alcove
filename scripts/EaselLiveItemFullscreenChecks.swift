@@ -91,8 +91,8 @@ private enum ItemFullscreenError: Error { case timeout(String), fixture }
             check(accepted && store.easelContext(for: tab)?.easel == original && store.views[id] === web,
                   "\(scope) accepts deletion while keeping its saved card and host until fullscreen returns")
             let completed = await eventually(seconds: 6) {
-                if failedSave { return !writer.savingEnabled }
-                return store.views[id] == nil && store.easelContext(for: tab)?.easel.items.contains(where: { $0.id == items[0].id }) == false
+                if failedSave { return !canvas.hasPendingSelectionEdit && !writer.savingEnabled }
+                return !canvas.hasPendingSelectionEdit && store.views[id] == nil && store.easelContext(for: tab)?.easel.items.contains(where: { $0.id == items[0].id }) == false
             }
             check(completed, "\(scope) completes its deferred edit or reports its actual save failure")
             print("ITEM_EDIT_RETURN_OBSERVATION", scope, "saving", writer.savingEnabled, "state", web.fullscreenState.rawValue,

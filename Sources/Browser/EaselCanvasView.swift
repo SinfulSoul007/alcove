@@ -268,6 +268,7 @@ import Combine
                 let plan = try store.plannedEaselEdits(in: tabID, expectedRevision: board.revision, edits: requested)
                 if store.easelEditNeedsFullscreenReturn(plan) {
                     guard let expectedWindow = window else { return false }
+                    let preparation = try store.prepareEaselLivePageReturn(plan)
                     let requestID = UUID(), selected = selection, generation = store.tabSelectionGeneration
                     pendingSelectionEditID = requestID
                     Task { @MainActor [weak self, weak store, weak expectedWindow] in
@@ -282,7 +283,7 @@ import Combine
                         }
                         do {
                             guard requestIsCurrent() else { return }
-                            try await store.returnEaselLivePagesBeforeEdit(plan)
+                            try await store.returnEaselLivePagesBeforeEdit(preparation)
                             guard requestIsCurrent() else { return }
                             let committed = try self.commit(requested, expected: board.revision, name: name)
                             if committed && expectedWindow.isKeyWindow && NSApp.isActive { expectedWindow.makeFirstResponder(self.canvas) }
