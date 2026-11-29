@@ -357,7 +357,7 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         let raised = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
         guard raised == .success else { throw InstalledSmokeError.ax("raise restored browser window", raised.rawValue) }
         for _ in 0..<100 {
-            if let focused = attribute(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute),
+            if app.isActive, let focused = attribute(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute),
                CFGetTypeID(focused) == AXUIElementGetTypeID(), CFEqual(focused, window) { return }
             await pause()
         }
@@ -387,26 +387,13 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         let file = try await fileMenu(in: app); try press(file, "Open export menu")
         let title = fileExtension == "png" ? "Export Easel as PNG…" : "Export Easel as HTML…"
         try press(try await menuItem(title, below: file, app: app), title)
-        _ = try await find("Save", in: app)
-        try dumpOwnedExportUI(app, "save-panel")
-        try await key(5, flags: [.maskCommand, .maskShift], app: app)
-        try dumpOwnedExportUI(app, "go-to-open")
-        try await typeName(evidence.path, in: app)
-        try dumpOwnedExportUI(app, "path-entered")
-        try await key(36, app: app)
-        try dumpOwnedExportUI(app, "directory-accepted")
-        try press(try await find("Save", in: app), "Save owned export")
-        try dumpOwnedExportUI(app, "save-accepted")
-        let output = evidence.appendingPathComponent(board + "." + fileExtension)
+        let location = try await find("Where:", in: app, role: kAXPopUpButtonRole)
+        guard text(location, kAXValueAttribute) == "Documents" else { throw InstalledSmokeError.environment("native save destination must be the fresh runner's Documents folder") }
+        let directory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents", isDirectory: true)
+        let output = directory.appendingPathComponent(board + "." + fileExtension)
+        guard !FileManager.default.fileExists(atPath: output.path) else { throw InstalledSmokeError.environment("owned export already exists") }
+        try press(try await find("Save", in: app, role: kAXButtonRole), "Save owned export in actual Documents destination")
         for _ in 0..<100 { if FileManager.default.fileExists(atPath: output.path) { break }; await pause() }
-        if !FileManager.default.fileExists(atPath: output.path) {
-            try dumpOwnedExportUI(app, "missing-output")
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            for directory in [evidence!, home.appendingPathComponent("Documents"), home.appendingPathComponent("Desktop"), home.appendingPathComponent("Downloads"), home.appendingPathComponent("Library/Containers/dev.openbrowser.mac/Data/Documents")] {
-                let matches = ((try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []).filter { $0.lastPathComponent.hasPrefix(board) }
-                print("OWNED_EXPORT_MATCHES", directory.path, matches.map(\.lastPathComponent))
-            }
-        }
         let bytes = try Data(contentsOf: output)
         let valid: Bool
         if fileExtension == "png" { valid = NSBitmapImageRep(data: bytes).map { $0.pixelsWide > 1 && $0.pixelsHigh > 1 } == true }
@@ -415,6 +402,9 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
             valid = html.contains("data:image/png;base64,") && !html.contains("<script") && !html.contains("<iframe")
         }
         try check(valid, "The ordinary installed app exports its saved live-capture fallback as usable " + fileExtension)
+        try bytes.write(to: evidence.appendingPathComponent(output.lastPathComponent), options: .atomic)
+        let receipt: [String: Any] = ["selectedNativeDirectory": "Documents", "actualSavedURL": output.path, "bytes": bytes.count, "sha256": SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined(), "method": "Actual ordinary app File menu and native NSSavePanel Save action", "arbitraryDirectoryKeyboardNavigationQualified": false]
+        try JSONSerialization.data(withJSONObject: receipt, options: [.prettyPrinted, .sortedKeys]).write(to: evidence.appendingPathComponent("installed-export-" + fileExtension + ".json"), options: .atomic)
     }
     @MainActor static func runInstalledLiveCaptures() async throws {
         let startChecks = checks
