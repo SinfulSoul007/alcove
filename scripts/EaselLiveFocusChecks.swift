@@ -75,7 +75,10 @@ private enum LiveFocusError: Error { case unavailable, timeout(String) }
             check(ids[0] != ids[1] && first.live(context) === store && second.live(context) === store, "Two actual native extension children retain independent owners beside an ordinary tab")
             guard window.makeFirstResponder(pages[1]) else { throw LiveFocusError.unavailable }
             try await require("actual second-card first responder") { store.isCurrentLiveCapture(pages[1], focused: true) }
-            check(second.isSelected(for: context) && !first.isSelected(for: context) && !unrelated.isSelected(for: context), "Native first-responder changes publish the second card as the sole selected extension page")
+            // Native browser-state publication is deliberately queued to avoid
+            // re-entering WebKit while AppKit changes its first responder.
+            let published = await eventually(seconds: 3) { second.isSelected(for: context) && !first.isSelected(for: context) && !unrelated.isSelected(for: context) }
+            check(published, "Native first-responder changes publish the second card as the sole selected extension page")
             check((extensionWindow.activeTab(for: context) as? NativeExtensionTab) === second, "The actual extension activeTab query returns the focused second card")
             check(delegate.activeWebView === pages[1] && delegate.outputTarget(in: window)?.web === pages[1], "Native page commands and output resolve the verified focused live child")
             check(window.extensionCommandSource?() === pages[1], "The primary window's extension command source follows the actual focused child")
@@ -102,7 +105,8 @@ private enum LiveFocusError: Error { case unavailable, timeout(String) }
             try await require("actual extension activation callback") { activationDone }
             check(activationError == nil && store.isCurrentLiveCapture(pages[0], focused: true) && first.isSelected(for: context) && !second.isSelected(for: context), "Extension activation focuses its exact live card and publishes the correct active page")
             guard window.makeFirstResponder(canvas.canvas) else { throw LiveFocusError.unavailable }
-            check(extensionWindow.activeTab(for: context) == nil && delegate.activeWebView == nil && window.extensionCommandSource?() == nil, "Focusing the native canvas grants no active website authority to an unrelated tab or card")
+            let canvasPublished = await eventually(seconds: 3) { extensionWindow.activeTab(for: context) == nil && delegate.activeWebView == nil && window.extensionCommandSource?() == nil }
+            check(canvasPublished, "Focusing the native canvas grants no active website authority to an unrelated tab or card")
             store.select(ordinary)
             let ordinaryWeb = store.view(for: ordinary)
             try await require("ordinary native pane after live focus") { ordinaryWeb.window === window && !ordinaryWeb.isLoading }
