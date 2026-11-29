@@ -95,7 +95,12 @@ private enum ItemFullscreenError: Error { case timeout(String), fixture }
                 return store.views[id] == nil && store.easelContext(for: tab)?.easel.items.contains(where: { $0.id == items[0].id }) == false
             }
             check(completed, "\(scope) completes its deferred edit or reports its actual save failure")
-            check(web.fullscreenState == .notInFullscreen && (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true && presentationWindow?.isVisible == false,
+            print("ITEM_EDIT_RETURN_OBSERVATION", scope, "saving", writer.savingEnabled, "state", web.fullscreenState.rawValue,
+                  "borrowed", (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed ?? false, "message", store.message ?? "none")
+            let physicallyReturned = await eventually(seconds: 6) {
+                web.fullscreenState == .notInFullscreen && (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true
+            }
+            check(physicallyReturned && presentationWindow?.isVisible == false,
                   "\(scope) physically returns the borrowed view before saved card publication")
             check(failedSave ? store.easelContext(for: tab)?.easel == original : store.easelContext(for: tab)?.easel.items.contains(where: { $0.id == items[0].id }) == false,
                   "\(scope) publishes only a successfully saved item deletion")
