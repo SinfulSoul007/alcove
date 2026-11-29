@@ -30,7 +30,14 @@ import WebKit
             let dom=try await web.evaluateJavaScript("JSON.stringify({paused:document.getElementById('player').paused,time:document.getElementById('player').currentTime,visibility:document.visibilityState})")
             print("STOCK_STATE",regular ? "regular":"prohibited",stage,state.rawValue,dom ?? "nil","mounted",web.window != nil)
         }
-        func play() async throws {_ = try await web.callAsyncJavaScript("const a=document.getElementById('player');a.volume=0;await a.play();return true;",contentWorld:.page)}
+        func play() async throws {
+            _ = try await web.callAsyncJavaScript("const a=document.getElementById('player');a.volume=0;await a.play();return true;",contentWorld:.page)
+            for _ in 0..<500 {
+                if (try? await web.evaluateJavaScript("(()=>{const a=document.getElementById('player');return !a.paused && a.readyState>=3 && a.currentTime>0.05})()")) as? Bool == true {return}
+                try await Task.sleep(for:.milliseconds(20))
+            }
+            throw NSError(domain:"StockMedia.actual-playback-progress",code:1)
+        }
         func pause() async {await withCheckedContinuation { r in web.pauseAllMediaPlayback {r.resume()} }}
         try await observe("initial")
         try await play();try await observe("played")
