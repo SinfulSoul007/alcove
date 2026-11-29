@@ -51,6 +51,9 @@ extension BrowserStore {
         }
         let wasExtension = previous?.scheme?.lowercased() == "webkit-extension",isExtension = url.scheme?.lowercased() == "webkit-extension"
         let replace = wasExtension != isExtension || (isExtension && (previous?.host != url.host || existing?.url?.scheme?.lowercased() != "webkit-extension"))
+        if replace, liveCapturePage(id) != nil {
+            throw ExtensionHostError.native("Open this extension page in a separate tab.")
+        }
         let configuration:WKWebViewConfiguration?
         if isExtension {
             guard let value = extensionHosting?.configuration(for:url,profileID:profileID) else {throw isPrivate ? ExtensionHostError.unsupportedPrivatePage : ExtensionHostError.stale};configuration = value
