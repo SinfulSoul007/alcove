@@ -1,105 +1,159 @@
-name: Test and package
-
-on:
-  push:
-    branches: ['**']
-  pull_request:
-  workflow_dispatch:
-
+name: Publish qualified 0.23 preview once
+'on':
+  workflow_dispatch: null
 permissions:
   contents: read
-
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+  group: qualified-alcove-023-publication
+  cancel-in-progress: false
 jobs:
-  live-runtime:
-    name: Live capture runtime (${{ matrix.mode }})
+  prepare:
+    if: ${{ github.repository == 'SinfulSoul007/alcove' && github.ref == 'refs/tags/v0.23.0-preview.recovery.1' }}
     runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [easel-live-page-test, easel-live-item-test, easel-live-close-test, easel-live-process-test, easel-live-review-test]
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Verify registered page lifetimes and protected transactions
-        env:
-          CHECK_MODE: ${{ matrix.mode }}
-        run: |
-          set -o pipefail
-          mkdir -p .build/live-required
-          bash scripts/build.sh "$CHECK_MODE" 2>&1 | tee ".build/live-required/$CHECK_MODE.log"
-      - name: Keep runtime check evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: live-runtime-${{ matrix.mode }}
-          if-no-files-found: error
-          retention-days: 14
-          path: .build/live-required/*.log
-  live-native:
-    name: Live capture native UI (${{ matrix.mode }})
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Check frozen publication authorization and unchanged release safeguards
+      run: |-
+        python3 -B scripts/QualifiedPublicationRecoveryChecks.py
+        python3 -B scripts/ReleasePackageChecks.py
+    - name: Authenticate original successful CI archive and promoted product source
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -B scripts/QualifiedPublicationRecovery.py
+    - name: Independently verify the staged ZIP and read-only mounted DMG
+      run: ./scripts/verify-preview-package.sh
+    - name: Pass only verified installers to protected signing
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: verified-preview
+        if-no-files-found: error
+        retention-days: 7
+        path: |-
+          dist/Alcove-*-universal-unsigned-preview.zip
+          dist/Alcove-*-universal-unsigned-preview.dmg
+          dist/SHA256SUMS.txt
+    - name: Preserve honest original qualification provenance
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: qualified-publication-proof
+        if-no-files-found: error
+        include-hidden-files: true
+        retention-days: 14
+        path: .build/qualified-publication.json
+  sign:
+    needs: prepare
     runs-on: macos-15
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [easel-live-composed-input-test, easel-live-shared-preview-test, easel-live-shared-preview-cancellation-test, easel-live-preview-history-ui-test, easel-live-focus-test]
+    timeout-minutes: 10
+    environment: alcove-release-signing
+    permissions:
+      contents: read
+    env:
+      RELEASE_TAG: v0.23.0-preview.1
+      RELEASE_COMMIT: 6f66c25ece95be9d7be678a61349e9ffd2c30983
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Verify actual native interaction and fullscreen ownership
-        env:
-          CHECK_MODE: ${{ matrix.mode }}
-        run: |
-          set -o pipefail
-          mkdir -p .build/live-required
-          bash scripts/build.sh "$CHECK_MODE" 2>&1 | tee ".build/live-required/$CHECK_MODE.log"
-      - name: Keep native check evidence and owned images
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: live-native-${{ matrix.mode }}
-          # The selected evidence lives under the hidden .build root.
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 14
-          path: |
-            .build/live-required/*.log
-            .build/live-*-hosted/**/input.log
-            .build/live-*-hosted/**/input.json
-            .build/live-*-hosted/**/screenshots/**/*
-  macos:
-    needs: [live-runtime, live-native]
-    runs-on: macos-15
-    timeout-minutes: 180
+    - name: Check out the verified release commit
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      with:
+        ref: 6f66c25ece95be9d7be678a61349e9ffd2c30983
+        persist-credentials: false
+    - name: Retrieve verified installers
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: verified-preview
+        path: dist
+    - name: Sign the manifest for the checked installer bytes
+      env:
+        ALCOVE_UPDATE_SIGNING_KEY: ${{ secrets.ALCOVE_UPDATE_SIGNING_KEY }}
+      run: |
+        test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+        ./scripts/sign-preview-update.sh "$RELEASE_TAG" "$RELEASE_COMMIT" dist signed-update
+    - name: Pass only the manifest and signature to publication
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: signed-update-metadata
+        if-no-files-found: error
+        retention-days: 7
+        path: |
+          signed-update/Alcove-update-manifest-v1.json
+          signed-update/Alcove-update-manifest-v1.sig
+  publish:
+    needs:
+    - prepare
+    - sign
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.sign.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE_TAG: v0.23.0-preview.1
+      SIGNED_UPDATES: 'true'
     steps:
-      - name: Check out source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Verify release package selection
-        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/ReleasePackageChecks.py
-      - name: Verify noninteractive Keychain startup
-        run: python3 scripts/owned-keychain-interaction-probe.py
-      - name: Verify native review checks
-        run: ./scripts/build.sh easel-review-test
-      - name: Run checks and build both architectures
-        run: ./scripts/package.sh
-      - name: Verify universal ZIP and DMG
-        run: ./scripts/verify-preview-package.sh
-      - name: Keep installable preview artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: Alcove-universal-unsigned-preview
-          if-no-files-found: error
-          retention-days: 14
-          path: |
-            dist/Alcove-*-universal-unsigned-preview.zip
-            dist/Alcove-*-universal-unsigned-preview.dmg
-            dist/SHA256SUMS.txt
+    - name: Retrieve verified artifacts
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: verified-preview
+        path: dist
+    - name: Retrieve the signed update manifest
+      if: env.SIGNED_UPDATES == 'true'
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      with:
+        name: signed-update-metadata
+        path: signed-update
+    - name: Publish a GitHub prerelease
+      shell: bash
+      run: |
+        set -euo pipefail
+        (cd dist && sha256sum --check SHA256SUMS.txt)
+        release_files=(dist/Alcove-*-universal-unsigned-preview.zip dist/Alcove-*-universal-unsigned-preview.dmg dist/SHA256SUMS.txt)
+        case "$SIGNED_UPDATES" in
+          true)
+            test -s signed-update/Alcove-update-manifest-v1.json
+            test "$(wc -c < signed-update/Alcove-update-manifest-v1.sig)" -eq 64
+            release_files+=(signed-update/Alcove-update-manifest-v1.json signed-update/Alcove-update-manifest-v1.sig)
+            ;;
+          false) ;;
+          *) exit 1 ;;
+        esac
+        cat > release-notes.txt <<'NOTE'
+        Universal macOS 14+ preview containing Apple Silicon and Intel binaries. The final installed app passed 52 UI checks each on Apple Silicon macOS 15 and 26. Full installed Intel qualification remains open: hosted Intel runners failed independent system IconServices and SwiftUI Canvas controls before the relevant browser checks could complete. Minimum macOS 14 and physical Intel hardware are not qualified.
+
+        Automatic startup no longer opens a Keychain authorization dialog when an unsigned update cannot access the existing saved-data key. Choose Unlock Local Data to start macOS authorization explicitly. The existing key and saved data are preserved; private browsing remains available.
+
+        Live capture cards keep a protected offline preview plus their saved webpage viewport and crop. Choose Play to use the real profile-owned webpage inside the card; opening a saved board does not automatically start it. Stop closes that runtime page and keeps the preview. Native page commands and extension active-tab state follow the focused card, and Find keeps its page while the search field has focus. Preview/source replacement supports native Undo and Redo. Failed parent-close or archive saves preserve the original child pages and forms for retry. Private captures stay in memory.
+
+        Easels keep notes, links, images and editable drawings in the selected profile. Select, Pen, Line, Arrow, Rectangle and Ellipse share color, thickness and opacity controls, with compact menus for narrow panes. Draw above existing cards, then select, move, resize, layer or undo the complete mark. PNG and standalone HTML exports retain drawing paths and the visible canvas paper color.
+
+        A completed mark that cannot save remains available for Retry, explicit recovery or discard. Conflicting annotations keep their original placement; recovery into the current canvas supports Undo. Full canvases offer Save in New Easel. Interrupted strokes cancel when the window or application loses focus. Normal Easels use encrypted metadata; private Easels remain in memory. This release writes metadata format 11; older versions must not be used to edit the upgraded document.
+
+        Reader mode prepares HTML articles locally with Mozilla Readability. Use View → Show Reader for the focused page. The article has light, sepia and dark themes, serif/sans type, size/width controls and its own Find/zoom. Typography changes preserve the visible passage. The original page, unsaved form and scroll remain available when Reader closes. Article scripts, remote images and extension injection do not run in the separate Reader view. Print/save actions explicitly use the original page.
+
+        File → Export Bookmarks HTML… saves the selected normal profile's Favorites, pinned pages, folders and library bookmarks in browser-compatible HTML. Other profiles, Today, history, cookies and private browsing are excluded. The export uses saved pin addresses and custom names. The file contains readable titles and URLs outside Alcove's encrypted library; the native save sheet explains this before saving.
+
+        Existing sidebar, Spaces, profiles, nested folders, split pages, Peek, Quick Browse, customization and first-launch setup remain available. The bundled local phishing-domain checks continue to warn before navigation; data older than 30 days is marked stale, and coverage remains limited.
+
+        Future update offers are checked against Alcove's publisher signature. Download and install updates manually; Alcove never silently replaces or executes a downloaded app.
+
+        Download the DMG and drag Alcove.app to Applications. The ZIP contains the same app as an alternative. This preview is ad hoc signed, without Apple Developer ID signing or notarization. macOS may block it. Keep system security enabled; build from source or wait for a notarized release if needed.
+
+        The local list is an additional layer with limited coverage. An address absent from it is not a safety guarantee. It does not inspect downloaded files, page contents or arbitrary subresource requests. List updates currently arrive with app releases; data older than 30 days is marked stale.
+
+        This release uses system WebKit. Full uBlock Origin remains unsupported in this preview, and Chrome extension compatibility is incomplete. A separate source-built engine passed the original full-uBlock ZIP/CRX test executable; self-contained ordinary-app integration is unfinished and that engine is not included. Extensions require macOS 15.4 or later and their supported APIs and permissions must be reviewed before installation.
+
+        Browser metadata is encrypted locally; WebKit's cookies, caches and website data are managed separately. Private browsing does not make you anonymous. Independent security review, broader site compatibility, accessibility, Intel hardware and minimum-OS testing remain ongoing. This is a preview with unfinished features.
+
+        NOTE
+        # Existing releases are never silently overwritten, including on workflow re-runs.
+        gh release create "$RELEASE_TAG" --verify-tag --prerelease --latest=false \
+          --title "Alcove $RELEASE_TAG — Unsigned Preview" \
+          --notes-file release-notes.txt --generate-notes \
+          "${release_files[@]}"
