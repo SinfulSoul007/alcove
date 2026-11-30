@@ -21,6 +21,7 @@ private struct OwnedWindowCaptureError: Error, CustomStringConvertible {
         // without TCC consent. Never enumerate broader desktop content.
         let pid = ProcessInfo.processInfo.processIdentifier, ownedWindowID = CGWindowID(window.windowNumber)
         var captured: CGImage?
+        var captureGeometry: [[String: Any]] = []
         for attempt in 0..<3 {
             guard window.isVisible else { throw OwnedWindowCaptureError(description: "The owned capture window was closed") }
             let content = try await SCShareableContent.currentProcess
@@ -33,9 +34,22 @@ private struct OwnedWindowCaptureError: Error, CustomStringConvertible {
             configuration.width = Int(owned.frame.width.rounded(.up))
             configuration.height = Int(owned.frame.height.rounded(.up))
             configuration.showsCursor = false
+            let filter = SCContentFilter(desktopIndependentWindow: owned)
+            let windowServer = (CGWindowListCopyWindowInfo(.optionIncludingWindow, ownedWindowID) as? [[String: Any]] ?? []).filter {
+                ($0[kCGWindowOwnerPID as String] as? Int) == Int(pid) && ($0[kCGWindowNumber as String] as? Int) == Int(ownedWindowID)
+            }.map { ["bounds": $0[kCGWindowBounds as String] ?? [:], "id": $0[kCGWindowNumber as String] ?? -1] }
+            let geometry: [String: Any] = ["attempt": attempt, "nativeWindowID": window.windowNumber,
+                "nativeFrame": NSStringFromRect(window.frame), "nativeContentBounds": NSStringFromRect(window.contentView?.bounds ?? .zero),
+                "nativeSheetParentID": window.sheetParent?.windowNumber ?? -1,
+                "nativeSheetParentFrame": window.sheetParent.map { NSStringFromRect($0.frame) } ?? "",
+                "shareableWindowFrame": NSStringFromRect(owned.frame), "filterContentRect": NSStringFromRect(filter.contentRect),
+                "filterPointPixelScale": filter.pointPixelScale, "requestedWidth": configuration.width,
+                "requestedHeight": configuration.height, "ownedWindowServer": windowServer]
+            captureGeometry.append(geometry)
+            print("OWNED_CAPTURE_GEOMETRY", kind, String(data: try JSONSerialization.data(withJSONObject: geometry, options: [.sortedKeys]), encoding: .utf8)!)
             do {
                 captured = try await SCScreenshotManager.captureImage(
-                    contentFilter: SCContentFilter(desktopIndependentWindow: owned), configuration: configuration)
+                    contentFilter: filter, configuration: configuration)
                 break
             } catch {
                 let native = error as NSError
@@ -58,6 +72,7 @@ private struct OwnedWindowCaptureError: Error, CustomStringConvertible {
         let record: [String: Any] = ["method": "SCScreenshotManager.desktopIndependentWindow",
             "case": kind, "ownedProcessID": pid, "ownedWindowID": ownedWindowID,
             "width": image.width, "height": image.height,
+            "captureGeometry": captureGeometry,
             "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined(),
             "contentScope": "currentProcess", "permissionsRequested": false,
             "screenRecordingAlreadyGranted": broadAccessBefore,
