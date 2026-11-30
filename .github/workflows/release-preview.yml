@@ -173,7 +173,9 @@ jobs:
             *) exit 1 ;;
           esac
           cat > release-notes.txt <<'NOTE'
-          Universal macOS 14+ preview for Apple Silicon and Intel.
+          Universal preview targeting macOS 14+, with Apple Silicon and Intel binaries. Full installed Intel and minimum-OS hardware qualification remain open.
+
+          A compact Mini Player appears above the Space dock for a background playing page in the current window and profile. Pause and Play control its native WebKit media. Show Tab returns to the original live page; Close stops playback without closing the tab. A paused page stays paused when shown, while its own playback controls become available. Navigation, window transfer, profile changes and shutdown release browser playback holds. Normal and private media state stays transient and separate.
 
           Automatic startup no longer opens a Keychain authorization dialog when an unsigned update cannot access the existing saved-data key. Choose Unlock Local Data to start macOS authorization explicitly. The existing key and saved data are preserved; private browsing remains available.
 

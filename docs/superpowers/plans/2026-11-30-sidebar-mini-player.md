@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - macOS 14+; existing system WebKit/SwiftUI/AppKit; no dependencies/private APIs/new entitlements/security-setting changes.
-- All commands validate window/profile/document/presentation/URL ownership.
+- New UI commands validate window/profile/document/presentation/URL ownership. Cleanup of an existing native hold validates its exact registered view, profile binding, document and presentation, including blocked profiles and same-document address changes.
 - No media metadata or player state is persisted or sent to services; private sessions stay isolated.
 - Keep original pages/forms and the 196–360 point sidebar usable; observe Reduce Motion.
 - The published 0.23 app stays unchanged; this branch is developing work until its full qualification passes.
@@ -44,8 +44,8 @@
 
 **Interfaces:** Consume Task1 controller; produce observed themed background card, reserved sidebar budget and cancellable refresh task; real WebKit qualification uses the existing owned loopback WAV fixture.
 
-- [ ] Add failing native layout/action and real WebKit checks: minimum/maximum sidebar, large text/light/dark, actual time advancement→suspension→resume, paused Show/Close, frame/player isolation, stale navigation and private disposal.
-- [ ] Implement card with explicit accessible labels for Pause/Play, Show Tab and Close; no root-store publication on unchanged poll. Cancel refresh on sidebar lifetime/profile changes.
+- [x] Add failing native layout/action and real WebKit checks: minimum/maximum sidebar, large text/light/dark, actual time advancement→suspension→resume, paused Show/Close, frame/player isolation, stale navigation and private disposal.
+- [x] Implement card with explicit accessible labels for Pause/Play, Show Tab and Close; no root-store publication on unchanged poll. Cancel refresh on sidebar lifetime/profile changes.
 - [ ] Run real media checks and owned-window captures on supported hosted macOS 15 and 26; inspect authenticated screenshots. Require actual playback behavior, page/form identity and complete original assertions.
 - [ ] Run current combined/full suite, both architecture package and installed qualification before any next public release. Record Intel/environment gaps honestly.
 - [ ] One fresh whole-feature review, targeted RED→GREEN fix pass, commit/push; keep full-browser goal active and record remaining requirements.

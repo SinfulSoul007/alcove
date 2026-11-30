@@ -10,6 +10,8 @@ Download **0.23.0 preview**: [DMG](https://github.com/SinfulSoul007/alcove/relea
 
 This preview adds interactive live webpages inside Easels, protected offline previews, native card navigation and transaction-safe close/recovery. The final installed app passed 52 checks each on Apple Silicon macOS 15 and 26. Full installed Intel qualification remains open; see the [verification and remaining work](docs/releases/0.23.0-preview-verification.md).
 
+The developing **0.24 candidate** adds a native background audio Mini Player above the Space dock. Its final qualification is in progress; [candidate status](docs/releases/0.24.0-preview-verification.md).
+
 Open the DMG and drag **Alcove.app** to Applications, or unzip it and move the app there. Quit an existing Alcove before replacing it. Both downloads contain the same universal app. [GitHub Releases](https://github.com/SinfulSoul007/alcove/releases) retains earlier previews.
 
 **The preview is ad hoc signed, not Developer ID signed or notarized by Apple.** Gatekeeper may warn or block it. Do not disable Gatekeeper or other system protections to run it. If macOS blocks this preview, build from source or wait for a notarized release. Published SHA-256 checksums identify the release files; they are not an independent security certification.

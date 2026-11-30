@@ -276,6 +276,11 @@ run_easel_live_media_binary() {
     rm -f "$media_port"; trap - EXIT
     return "$media_result"
 }
+if [[ "${1:-}" == "mini-player-media-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/SidebarMiniPlayerMediaChecks.swift -o "$MANUAL/mini-player-media-checks"
+    run_easel_live_media_binary "$MANUAL/mini-player-media-checks"
+    exit
+fi
 run_easel_live_media_checks() {
     local generated fixture result=0
     local fixtures=(EaselLiveMediaChecks QuickBrowseLifecycleChecks EaselLivePageChecks EaselLiveHandoffChecks

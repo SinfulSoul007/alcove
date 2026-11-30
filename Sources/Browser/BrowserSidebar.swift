@@ -10,12 +10,25 @@ struct BrowserSidebar: View {
     @ObservedObject var store: BrowserStore
     @ObservedObject var chrome: NativeWindowChrome
     @ObservedObject var reveal: SidebarRevealController
+    @ObservedObject private var miniPlayer: SidebarMiniPlayerController
     @EnvironmentObject private var updates: UpdateController
     let width: Double
     let windowHeight: Double
     let motion: Animation?
     let interactionBlocked: Bool
     let resizing: Bool
+    init(store: BrowserStore, chrome: NativeWindowChrome, reveal: SidebarRevealController,
+         width: Double, windowHeight: Double, motion: Animation?, interactionBlocked: Bool, resizing: Bool) {
+        self.store = store; self.chrome = chrome; self.reveal = reveal
+        self.width = width; self.windowHeight = windowHeight; self.motion = motion
+        self.interactionBlocked = interactionBlocked; self.resizing = resizing
+        self.miniPlayer = store.sidebarMiniPlayer
+    }
+    private var showsMiniPlayer: Bool {
+        guard let entry = miniPlayer.entry else { return false }
+        return entry.profileID == store.activeProfileID && entry.owningTabID != store.focusedID &&
+            store.sidebarPlaybackView(entry) != nil
+    }
     private var theme: AppearanceTheme { store.activeTheme }
     private var appearance: AppearanceSettings { store.appearance }
     private var nearbySpaces: SidebarSpaceSwipeRegion.Spaces {
@@ -38,9 +51,10 @@ struct BrowserSidebar: View {
         let today = lists.today
         let favorites = store.favorites
         let columns = appearance.columns(for: width)
+        let hasMiniPlayer = showsMiniPlayer
         let favoriteRows = Double((favorites.count + columns - 1) / columns)
         // Reserve chrome, both section headers and the footer before dividing the scrollable space.
-        let pool = max(0, windowHeight - chrome.height - 197 - (favorites.isEmpty ? 0 : 8))
+        let pool = max(0, windowHeight - chrome.height - 197 - (favorites.isEmpty ? 0 : 8) - (hasMiniPlayer ? 72 : 0))
         let rowHeight = appearance.rowHeight + 3
         let pinnedCollapsed = space.pinnedShelfCollapsed == true
         let pinnedDemand = pinnedCollapsed ? 0 : max(32, lists.saved.height(rowHeight: appearance.rowHeight))
@@ -163,6 +177,15 @@ struct BrowserSidebar: View {
                     store.selectSpace(destination)
                 }
             ))
+            if hasMiniPlayer, let entry = miniPlayer.entry {
+                SidebarMiniPlayerControls(player: miniPlayer, title: entry.title, paused: miniPlayer.paused,
+                    busy: miniPlayer.busy, enabled: !interactionBlocked && (store.sidebarVisible || reveal.revealed), textScale: appearance.textScale,
+                    color: NSColor(theme.ink), focusChanged: { reveal.setKeyboardFocus($0) })
+                    .frame(height: 56)
+                    .background(theme.tile, in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal, 8).padding(.vertical, 8)
+                    .transition(.opacity)
+            }
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
                     mini("archivebox", "Library") { store.libraryVisible = true }
@@ -195,6 +218,19 @@ struct BrowserSidebar: View {
                 Menu { Button("New Easel") { store.requestNewEasel() }.disabled(!store.canManageSpace(store.space.id)); Button("Capture Page to Easel…") { store.requestPageCapture() }.disabled(!store.canRequestPageCapture); Divider(); Button("Manage Spaces…") { store.showSpacesManager() }; Button("Recently Deleted Spaces") { store.showSpacesManager(deleted:true) }; spaceProfileMenu; Button("New Space…") { store.requestNewSpace() }.disabled(!store.canModifyLocalMetadata || store.profileDataOperationInProgress || (!store.isPrivate && store.profileUnavailable(store.activeProfileID))); Button("Settings…") { store.settingsVisible = true }; Button("Customize…") { store.appearanceVisible = true }.disabled(!store.canModifyLocalMetadata); ForEach(store.session.spaces) { s in Button(s.name) { store.selectSpace(s.id) } } } label: { Image(systemName: "plus").font(.system(size: 15)) }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).accessibilityLabel("Create an Easel, manage Spaces and settings")
             }.padding(.horizontal, 14).frame(height: 42)
         }.padding(.bottom, 4)
+            .animation(motion, value: hasMiniPlayer)
+            .task(id: store.activeProfileID) {
+                miniPlayer.invalidate()
+                while !Task.isCancelled {
+                    await miniPlayer.refresh()
+                    try? await Task.sleep(for: .seconds(2))
+                }
+            }
+            .onChange(of: store.focusedID) { _, focused in
+                if miniPlayer.entry?.owningTabID == focused { miniPlayer.invalidate() }
+                Task { await miniPlayer.refresh() }
+            }
+            .onDisappear { miniPlayer.invalidate() }
     }
     @ViewBuilder private var spaceProfileMenu: some View {
         if store.isPrivate { Text("Private · Temporary website storage") }

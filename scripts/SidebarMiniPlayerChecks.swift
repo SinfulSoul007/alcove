@@ -11,7 +11,8 @@ import CryptoKit
     var pauses = 0
     var delaySuspension = false
     var reply: (@MainActor @Sendable () -> Void)?
-    override var url: URL? { URL(string: "about:blank") }
+    var fixtureURL = URL(string: "about:blank")!
+    override var url: URL? { fixtureURL }
     override func requestMediaPlaybackState(completionHandler: @escaping @MainActor (WKMediaPlaybackState) -> Void) { completionHandler(state) }
     override func setAllMediaPlaybackSuspended(_ suspended: Bool, completionHandler: (@MainActor @Sendable () -> Void)? = nil) {
         suspensions.append(suspended)
@@ -128,6 +129,40 @@ import CryptoKit
             check(privateStore.sidebarMiniPlayer.entry == nil && privateStore.sidebarMiniPlayer !== player,
                   "Normal and independent private windows never share player state")
             privateStore.shutdown(); store.shutdown()
+        }
+        do {
+            let (store, _, web, _, _) = fixture(); defer { store.shutdown() }
+            let player = store.sidebarMiniPlayer
+            await player.refresh(); player.toggle()
+            store.clearingProfileID = store.activeProfileID
+            player.invalidate()
+            check(player.entry == nil && web.pauses == 1 && web.state == .paused && web.suspensions == [true, false],
+                  "A paused page stays paused when profile clearing makes ordinary playback controls unavailable")
+            store.clearingProfileID = nil
+        }
+        do {
+            let key = SymmetricKey(size: .bits256)
+            let store = BrowserStore(dataRoot: root.appendingPathComponent("stale-close"), keyProvider: { _ in key })
+            let profile = store.activeProfileID, first = store.newTab(); _ = store.newTab()
+            let web = MiniPlayerWebView(); store.registerView(web, for: first, profile: profile)
+            let player = store.sidebarMiniPlayer
+            await player.refresh()
+            let other = try store.createProfile(name: "Stale Close destination"); try owned.register(other)
+            player.close()
+            check(player.entry == nil && web.pauses == 0 && web.suspensions.isEmpty && web.state == .playing,
+                  "A stale Close action without its own playback hold cannot pause the former profile's page")
+            store.shutdown()
+        }
+        do {
+            let (store, _, web, _, _) = fixture(); defer { store.shutdown() }
+            let player = store.sidebarMiniPlayer
+            await player.refresh(); player.toggle()
+            let original = store.documentIdentity(for: web)
+            web.fixtureURL = URL(string: "about:blank#progress")!
+            player.invalidate(for: web)
+            check(player.entry == nil && web.pauses == 1 && web.state == .paused && web.suspensions == [true, false]
+                  && store.documentIdentity(for: web) === original,
+                  "A same-document address change releases the browser hold without restarting user-paused audio")
         }
         guard await owned.cleanup() else { exit(1) }
         print("Sidebar Mini Player checks: \(checks) checked, \(failures) failed")

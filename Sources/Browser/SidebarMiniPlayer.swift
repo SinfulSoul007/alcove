@@ -85,11 +85,13 @@ import WebKit
         if entry != nil { entry = nil }
         if paused { paused = false }
         if busy { busy = false }
-        // Allow cleanup of this window's unchanged former-profile page, while
-        // still rejecting a new document, URL, profile binding or window lease.
-        if keepPaused, let previous,
-           let web = store?.sidebarPlaybackView(previous, includingInactiveProfile: true) {
-            web.pauseAllMediaPlayback(completionHandler: nil)
+        if keepPaused, let previous {
+            // An existing native hold must preserve pause even when profile
+            // clearing disables ordinary commands. A stale Close without such
+            // a hold still needs full current-profile/window authorization.
+            let web = held.flatMap { store?.sidebarPlaybackHoldView(previous, held: $0) }
+                ?? (held == nil ? store?.sidebarPlaybackView(previous) : nil)
+            web?.pauseAllMediaPlayback(completionHandler: nil)
         }
         // Release the native hold we created even if its page was retired. Never
         // issue a stale Pause to a replacement document or a different owner.

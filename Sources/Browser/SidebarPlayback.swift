@@ -73,23 +73,36 @@ extension BrowserStore {
         return true
     }
 
-    private func canShowSidebarPlayback(for profile: UUID, includingInactiveProfile: Bool = false) -> Bool {
+    private func canShowSidebarPlayback(for profile: UUID) -> Bool {
         !isShuttingDown && !awaitingInitialMetadata
-            && (includingInactiveProfile || activeProfileID == profile) && !profileUnavailable(profile)
+            && activeProfileID == profile && !profileUnavailable(profile)
     }
 
-    func sidebarPlaybackView(_ entry: SidebarPlaybackTab, includingInactiveProfile: Bool = false) -> WKWebView? {
+    func sidebarPlaybackView(_ entry: SidebarPlaybackTab) -> WKWebView? {
         let id = entry.id
         if let capture = liveCapturePage(id) {
             guard !capture.isRetiring, ownsLiveCapture(capture), capture.key.tabID == entry.owningTabID else { return nil }
         } else if entry.owningTabID != id { return nil }
-        guard canShowSidebarPlayback(for: entry.profileID, includingInactiveProfile: includingInactiveProfile), quickProfileID(id) == nil,
-              profileID(for: id) == entry.profileID, viewProfileIDs[id] == entry.profileID,
-              (windowGroup?.presentation(tabID: entry.owningTabID, in: self) ?? .owned) == .owned,
-              let web = views[id], ObjectIdentifier(web) == entry.view,
+        guard canShowSidebarPlayback(for: entry.profileID), quickProfileID(id) == nil,
+              profileID(for: id) == entry.profileID,
+              (windowGroup?.presentation(tabID: entry.owningTabID, in: self) ?? .owned) == .owned else { return nil }
+        return registeredSidebarPlaybackView(entry)
+    }
+
+    /// Cleanup may run after a profile is blocked or its tab is removed. It can
+    /// preserve an existing pause only on the exact registered hold we created;
+    /// this is never an authorization path for a new UI playback command.
+    func sidebarPlaybackHoldView(_ entry: SidebarPlaybackTab, held: WKWebView) -> WKWebView? {
+        guard let web = registeredSidebarPlaybackView(entry, requireMatchingURL: false), web === held else { return nil }
+        return web
+    }
+
+    private func registeredSidebarPlaybackView(_ entry: SidebarPlaybackTab, requireMatchingURL: Bool = true) -> WKWebView? {
+        guard let web = views[entry.id], viewProfileIDs[entry.id] == entry.profileID,
+              ObjectIdentifier(web) == entry.view,
               documentIdentity(for: web) as UUID == entry.document,
               presentationIdentity(for: web) as UUID == entry.presentation,
-              web.url == entry.url else { return nil }
+              !requireMatchingURL || web.url == entry.url else { return nil }
         return web
     }
 }
