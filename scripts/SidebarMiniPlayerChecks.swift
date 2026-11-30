@@ -203,6 +203,8 @@ import CryptoKit
             await store.sidebarMiniPlayer.refresh()
             check(store.sidebarMiniPlayer.entry == nil,
                   "An unavailable audio capability cannot be replaced with the ambiguous native-playing enum")
+            check(unsupported.mediaStateQueries == 0,
+                  "Unavailable cached audio discovery completes without native media-state requests")
         }
         do {
             let (store, first, web, _, _) = fixture(); defer { store.shutdown() }
