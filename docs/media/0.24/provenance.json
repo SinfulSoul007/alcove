@@ -1,0 +1,43 @@
+{
+  "release": "v0.24.0-preview.1",
+  "appSource": "4f840c2c5cb479a6257f430f333e0db86df14576",
+  "installedRun": 46380503904,
+  "installedHelperSource": "6483bfb878f41601b3ffffa55f2b4a4b3d4b9a7e",
+  "artifact": 15358277333,
+  "artifactSHA256": "337b3c85e3738c4f22ba3c4997fb992a8d4769b886115b72f8bb7370d07ca30e",
+  "runtime": "Hosted Apple M1 virtual macOS15.8.2, Xcode26.3",
+  "method": "SCScreenshotManager.desktopIndependentWindow, exact owned application/window",
+  "unedited": true,
+  "browserSourceInjected": false,
+  "appArgumentsInjected": false,
+  "keyProviderInjected": false,
+  "captures": [
+    {
+      "file": "theme.png",
+      "original": "installed-welcome-theme.png",
+      "sha256": "7bb59e3733802bd35993eca770d30e04102d20b6f20dd0d251853c3c5c623ab8",
+      "width": 1024,
+      "height": 681,
+      "ownedProcessID": 1949,
+      "ownedWindowID": 29
+    },
+    {
+      "file": "welcome.png",
+      "original": "installed-opening-progress.png",
+      "sha256": "f71f73e3e5280a3a8937fcf83094932ac5c9ee8ccdd20328da494a83d02a16a7",
+      "width": 1024,
+      "height": 681,
+      "ownedProcessID": 1949,
+      "ownedWindowID": 29
+    },
+    {
+      "file": "mini-player.png",
+      "original": "installed-audio-private-paused.png",
+      "sha256": "70019d6d968203fb48a4aad57e2885e292bcf6bc8849414f484269519b0ccf0f",
+      "width": 1024,
+      "height": 684,
+      "ownedProcessID": 2779,
+      "ownedWindowID": 136
+    }
+  ]
+}

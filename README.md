@@ -6,25 +6,23 @@ A native, open-source WebKit browser for Mac, inspired by Arc’s sidebar, Space
 
 ## Download
 
-Download **0.23.0 preview**: [DMG](https://github.com/SinfulSoul007/alcove/releases/download/v0.23.0-preview.1/Alcove-0.23.0-universal-unsigned-preview.dmg) · [ZIP](https://github.com/SinfulSoul007/alcove/releases/download/v0.23.0-preview.1/Alcove-0.23.0-universal-unsigned-preview.zip) · [Release notes and verification](docs/releases/0.23.0-preview-verification.md).
+Download **0.24.0 preview**: [DMG](https://github.com/SinfulSoul007/alcove/releases/download/v0.24.0-preview.1/Alcove-0.24.0-universal-unsigned-preview.dmg) · [ZIP](https://github.com/SinfulSoul007/alcove/releases/download/v0.24.0-preview.1/Alcove-0.24.0-universal-unsigned-preview.zip) · [Release notes and verification](docs/releases/0.24.0-preview-verification.md).
 
-This preview adds interactive live webpages inside Easels, protected offline previews, native card navigation and transaction-safe close/recovery. The final installed app passed 52 checks each on Apple Silicon macOS 15 and 26. Full installed Intel qualification remains open; see the [verification and remaining work](docs/releases/0.23.0-preview-verification.md).
-
-The developing **0.24 candidate** adds a native background audio Mini Player above the Space dock. Its final qualification is in progress; [candidate status](docs/releases/0.24.0-preview-verification.md).
+This preview adds a sidebar Mini Player for background audio and an Audio Tabs menu that excludes loaded pages which have never played. Pause/Play control the original page; Show Tab preserves its document and draft; Close stops audio while keeping the tab. The actual installed app passed **89 checks on each of hosted Apple Silicon macOS 15 and 26**, including default protected startup/restore, folders, ⌘W, normal/private live captures and audio. Full installed Intel and minimum-OS qualification remain open.
 
 Open the DMG and drag **Alcove.app** to Applications, or unzip it and move the app there. Quit an existing Alcove before replacing it. Both downloads contain the same universal app. [GitHub Releases](https://github.com/SinfulSoul007/alcove/releases) retains earlier previews.
 
-**The preview is ad hoc signed, not Developer ID signed or notarized by Apple.** Gatekeeper may warn or block it. Do not disable Gatekeeper or other system protections to run it. If macOS blocks this preview, build from source or wait for a notarized release. Published SHA-256 checksums identify the release files; they are not an independent security certification.
+**The preview is ad hoc signed, not Developer ID signed or notarized by Apple.** Gatekeeper may warn or block it. Do not disable Gatekeeper or other system protections to run it. If macOS blocks this preview, build from source or wait for a notarized release. Publisher-signed update manifests authenticate the installer bytes; they are not an independent security certification.
 
-The **0.23.0 preview** also includes Reader, bookmark HTML export, native Easels with drawings, and noninteractive automatic Keychain startup. Both optimized architectures and the universal installers are verified. It uses system WebKit; full uBlock Origin remains unsupported and the separate experimental engine is not included. This version writes metadata format **11**; keep a backup and avoid downgrading an upgraded profile.
+The preview also includes Reader, bookmark HTML export, native Easels with drawings/live webpages, and noninteractive automatic Keychain startup. Both optimized architectures and the universal installers are verified. It uses system WebKit; full uBlock Origin remains unsupported and the separate experimental engine is not included. Metadata format remains **11**. Full Arc parity, broader extension/site compatibility, accessibility, visual polish and hardware performance remain ongoing work.
 
 ## First launch
 
 Alcove opens with its own skippable greeting, followed by theme and browsing preferences. Existing sessions and private windows skip setup. Reduce Motion and disabled interface animations bypass the opening animation; the welcome tour can be replayed.
 
-![Theme selection in the actual installed Alcove 0.23 app](docs/media/0.23/theme.png)
+![Theme selection in the actual installed Alcove 0.24 app](docs/media/0.24/theme.png)
 
-This is an unedited capture of the final downloaded app on macOS 15. The [opening greeting](docs/media/0.23/welcome.png) and [capture provenance](docs/media/0.23/provenance.json) come from the same installed-app qualification.
+This is an unedited capture of the final downloaded app on macOS 15. The [opening greeting](docs/media/0.24/welcome.png) and [capture provenance](docs/media/0.24/provenance.json) come from the same installed-app qualification.
 
 ## Features
 
@@ -60,7 +58,8 @@ This is an unedited capture of the final downloaded app on macOS 15. The [openin
 - Find in page, zoom, back/forward gestures, reload/stop.
 - Native printing, PDF export and WebArchive saving, with Quit choices for unfinished output.
 - Open Downloads from the sidebar or with Option-Command-L. See progress, cancel active transfers, open finished files or show them in Finder. The list is scoped to the window and profile.
-- Open Playing Tabs from the sidebar to pause audio or video or return to a playing tab in this window and profile.
+- A compact sidebar Mini Player controls background audio in the owning window/profile. Pause or resume, Show Tab, or stop audio while retaining the tab and draft.
+- Open **Audio Tabs** from the sidebar to pause or return to an audible page in this window and profile. Never-played loaded audio elements are excluded.
 - File uploads and camera/microphone permission prompts.
 - Encrypted local sessions, bookmarks, history and preferences using CryptoKit AES-GCM and a macOS Keychain key.
 - App Sandbox and Hardened Runtime, with release Web Inspector access disabled.
