@@ -1,0 +1,35 @@
+# Suggested standalone diagnostic only. Root decides tracked destination/dispatch.
+# Copy this control directory to scripts/stock-audio-control before using this file.
+name: Stock WKWebView audio visibility control
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  stock-audio:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            xcode: /Applications/Xcode_26.3.app/Contents/Developer
+          - runner: macos-26
+            xcode: /Applications/Xcode_26.5.app/Contents/Developer
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 7
+    env:
+      DEVELOPER_DIR: ${{ matrix.xcode }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, existing repo pin
+        with:
+          persist-credentials: false
+      - name: Require the matching ARM environment
+        run: test "$(uname -m)" = arm64 && test -d "$DEVELOPER_DIR"
+      - name: Observe stock WKWebView with the unchanged owned fixture
+        run: bash scripts/stock-audio-control/run-stock-audio-control.sh --run-on-disposable-mac --fixture scripts/EaselLiveMediaFixture.py --output scripts/stock-audio-control/artifacts/hosted
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, existing repo pin
+        if: always()
+        with:
+          name: stock-audio-${{ matrix.runner }}
+          path: scripts/stock-audio-control/artifacts/hosted
+          if-no-files-found: error
