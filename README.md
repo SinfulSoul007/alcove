@@ -6,15 +6,23 @@ A native, open-source WebKit browser for Mac, inspired by Arc’s sidebar, Space
 
 ## Download
 
-Download **0.22.1 preview**: [DMG](https://github.com/SinfulSoul007/alcove/releases/download/v0.22.1-preview.1/Alcove-0.22.1-universal-unsigned-preview.dmg) · [ZIP](https://github.com/SinfulSoul007/alcove/releases/download/v0.22.1-preview.1/Alcove-0.22.1-universal-unsigned-preview.zip) · [Release notes and verification](docs/releases/0.22.1-preview-verification.md).
+Download **0.23.0 preview**: [DMG](https://github.com/SinfulSoul007/alcove/releases/download/v0.23.0-preview.1/Alcove-0.23.0-universal-unsigned-preview.dmg) · [ZIP](https://github.com/SinfulSoul007/alcove/releases/download/v0.23.0-preview.1/Alcove-0.23.0-universal-unsigned-preview.zip) · [Release notes and verification](docs/releases/0.23.0-preview-verification.md).
 
-The development branch is preparing **0.23** with interactive live webpages inside Easels, protected offline previews, and native card navigation. See the [candidate verification and remaining release gates](docs/releases/0.23.0-preview-verification.md). This candidate has not replaced the public download.
+This preview adds interactive live webpages inside Easels, protected offline previews, native card navigation and transaction-safe close/recovery. The final installed app passed 52 checks each on Apple Silicon macOS 15 and 26. Full installed Intel qualification remains open; see the [verification and remaining work](docs/releases/0.23.0-preview-verification.md).
 
 Open the DMG and drag **Alcove.app** to Applications, or unzip it and move the app there. Quit an existing Alcove before replacing it. Both downloads contain the same universal app. [GitHub Releases](https://github.com/SinfulSoul007/alcove/releases) retains earlier previews.
 
 **The preview is ad hoc signed, not Developer ID signed or notarized by Apple.** Gatekeeper may warn or block it. Do not disable Gatekeeper or other system protections to run it. If macOS blocks this preview, build from source or wait for a notarized release. Published SHA-256 checksums identify the release files; they are not an independent security certification.
 
-The **0.22.1 preview** includes Reader, bookmark HTML export, native Easels with drawings, and noninteractive automatic Keychain startup. Its source suite, both optimized architectures, universal installers, installed normal/private flows and publisher-signed update transition passed verification. It uses system WebKit; the separate experimental original-uBlock engine is not included.
+The **0.23.0 preview** also includes Reader, bookmark HTML export, native Easels with drawings, and noninteractive automatic Keychain startup. Both optimized architectures and the universal installers are verified. It uses system WebKit; full uBlock Origin remains unsupported and the separate experimental engine is not included. This version writes metadata format **11**; keep a backup and avoid downgrading an upgraded profile.
+
+## First launch
+
+Alcove opens with its own skippable greeting, followed by theme and browsing preferences. Existing sessions and private windows skip setup. Reduce Motion and disabled interface animations bypass the opening animation; the welcome tour can be replayed.
+
+![Theme selection in the actual installed Alcove 0.23 app](docs/media/0.23/theme.png)
+
+This is an unedited capture of the final downloaded app on macOS 15. The [opening greeting](docs/media/0.23/welcome.png) and [capture provenance](docs/media/0.23/provenance.json) come from the same installed-app qualification.
 
 ## Features
 
@@ -23,9 +31,10 @@ The **0.22.1 preview** includes Reader, bookmark HTML export, native Easels with
 - Tab density, text size, corner rounding, responsive Favorite columns, icon/close-button visibility and reduced-motion support.
 - A bottom Space dock and delayed collapsed-sidebar edge reveal. Alcove reuses tab and folder lists during a resize and saves sidebar width on release.
 - Themed Spaces overview, rename/icons/reordering, and encrypted Recently Deleted/Undo recovery.
-- Responsive startup while Keychain approval waits, with private browsing available immediately.
+- Automatic startup avoids interactive Keychain authorization; explicit **Unlock Local Data** handles denied access while private browsing remains available.
 - Original skippable opening animation before first-launch setup, plus a replayable welcome tour. Existing sessions and private windows skip setup.
 - Experimental native extension manager for reviewed Chrome Web Store packages, CRX3, ZIPs and folders. Native APIs require macOS 15.4+; compatibility varies. Full uBlock Origin is unsupported.
+- Native Easels with notes, images, drawings and PNG/standalone HTML export. Live capture cards explicitly Play a profile-owned webpage, then Stop to retain the offline preview; private captures remain in memory.
 - GitHub update checks with stable and preview channels, optional daily checks, publisher-signed update offers and a local verifier for downloaded installers. Installation is manual.
 - Local phishing-domain checks before navigation, with page-specific Go Back/Continue controls and visible catalog status in Settings. The bundled list updates with app releases; coverage is limited.
 - Favorites, Pinned and Today scroll separately, keeping saved pages visible while you browse daily tabs. Bookmarking also pins the original page without reloading it.
@@ -105,7 +114,7 @@ Choose **Spaces → Manage Spaces…**, use the sidebar’s Space menu, or type 
 
 Deleting a Space moves its saved tabs, pins, folder state and theme to **Recently Deleted**. An Undo action is available immediately, and recovery remains available after relaunch. Profile logins and shared Favorites stay intact. Deletion closes Space-owned pages; unsaved forms and page state cannot be recovered. Restoring preserves the owning profile and repairs identity collisions without replacing existing Spaces. If recovery encounters conflicting Space identities, affected saved link routes stay unavailable until you choose the intended destination in Link Routing Settings. Permanent removal requires confirmation. Clearing a profile’s website data/history also removes its deleted Space recovery copies. Private Space recovery stays in memory and ends with that private session.
 
-Space recovery upgrades metadata to format 4 in the existing encrypted file. Earlier formats migrate without changing the Keychain key. Older readers refuse format 4 instead of dropping recovery records; quit Alcove before replacing its app bundle, and keep using the newer version after migration.
+Space recovery introduced metadata format 4; the current release writes format **11** for live Easels. Supported older documents migrate forward using the existing Keychain key. Older readers refuse newer metadata rather than drop records; quit Alcove before replacing its app bundle, keep a backup, and keep using the newer version after migration.
 
 Only one cooperating Alcove process owns a normal metadata directory at a time. A second copy offers **Try Again** and **Open Private Window** without requesting a key or writing the active copy’s session. Ownership releases on shutdown or process exit. Saves also stop if a held lock or data-folder identity changes; a loaded session cannot follow a retargeted folder alias. This coordinates Alcove instances, without claiming protection against unrelated programs continuously rewriting files with your account’s access.
 
@@ -117,7 +126,7 @@ Profiles separate website storage and organization within one Mac account; they 
 
 Alcove metadata is encrypted on disk. WebKit manages cookies, caches, website storage and rendering processes separately; they are **not** covered by Alcove’s metadata encryption. Keep macOS current for WebKit security updates. Encryption does not protect against malicious software already running as you or an unlocked, compromised Mac. It is not a substitute for FileVault and OS account security.
 
-Normal metadata is saved to the app’s sandbox Application Support directory, under `OpenBrowser/session-v2.sealed`. On a standard macOS install this is `~/Library/Containers/dev.openbrowser.mac/Data/Library/Application Support/OpenBrowser/session-v2.sealed`. The key stays in Keychain and is not included in downloads, source, or metadata files. Copying this encrypted file to another Mac alone is insufficient to restore it. If the key cannot be read or the file is corrupt, Alcove disables saving rather than overwrite existing data. Startup shows a responsive loading window while Keychain work runs in the background. macOS may still ask for Keychain approval for changed unsigned code; an explicit Unlock action retries failed access, and private browsing stays available. Local saving remains visibly paused until recovery succeeds.
+Normal metadata is saved to the app’s sandbox Application Support directory, under `OpenBrowser/session-v2.sealed`. On a standard macOS install this is `~/Library/Containers/dev.openbrowser.mac/Data/Library/Application Support/OpenBrowser/session-v2.sealed`. The key stays in Keychain and is not included in downloads, source, or metadata files. Copying this encrypted file to another Mac alone is insufficient to restore it. If the key cannot be read or the file is corrupt, Alcove disables saving rather than overwrite existing data. Automatic startup performs a noninteractive Keychain lookup in the background. If macOS denies changed unsigned code access, Alcove preserves the existing key and data and offers **Unlock Local Data** to request authorization explicitly. Private browsing stays available. Local saving remains visibly paused until recovery succeeds. Stable access across unsigned app updates and successful changed-app explicit authorization remain qualification gaps.
 
 Private windows do not read/save normal sessions or history. Private windows inherit cosmetic appearance only, and changes inside them are temporary. Per-Space colors and appearance preferences are encrypted with normal metadata. Sidebar width and the last automatic update attempt are ordinary local UI defaults, outside metadata encryption. Downloads you explicitly save remain on disk. Private browsing does not make you anonymous to websites, your network or your provider. OS-level artifacts and website fingerprinting are outside this feature’s guarantees.
 
@@ -204,9 +213,9 @@ This runs core/store/profile/window-lifecycle/real-website/appearance/update che
 
 ## Still needed before a stable release
 
-Broader website/login/media/download compatibility testing, accessibility and keyboard polish, full site-permission management, password-manager integration, independent security review, performance and energy benchmarks, expanded phishing/malware coverage, bookmark portability, Reader compatibility and broader Chrome extension and profile lifecycle testing remain. The public 0.21 preview includes Reader and bookmark export, with combined native/build/package and signed-update verification complete; their broader compatibility and desktop visual/accessibility QA remain open. Publisher-signed updates, bookmark HTML import, Downloads and Playing Tabs are implemented; their broader compatibility and native QA remain part of the release work.
+Broader website/login/media/download compatibility testing, accessibility and keyboard polish, full site-permission management, password-manager integration, independent security review, performance and energy benchmarks, expanded phishing/malware coverage, bookmark portability, Reader compatibility and broader Chrome extension and profile lifecycle testing remain. The public 0.23 preview includes Reader and bookmark export, with combined native/build/package and signed-update verification complete; their broader compatibility and desktop visual/accessibility QA remain open. Publisher-signed updates, bookmark HTML import, Downloads and Playing Tabs are implemented; their broader compatibility and native QA remain part of the release work.
 
-Arc-inspired next steps include more gesture/animation fidelity, automatic site-search discovery, live routing/gesture fidelity, Boosts and Easels/capture. Quick Browse supplies the Little Arc-style external-link workflow. Favorites, drag organization and Shift-click Peek are implemented; full Arc parity is not claimed. Encrypted sync and assisted workflows remain unimplemented parts of the broader browser goal. No Safari-equivalent speed or complete-security claim is made.
+Arc-inspired next steps include more gesture/animation fidelity, automatic site-search discovery, broader Boosts/Easels compatibility and sharing, and media/Mini Player/PiP behavior. Quick Browse supplies the Little Arc-style external-link workflow. Favorites, drag organization and Shift-click Peek are implemented; full Arc parity is not claimed. Encrypted sync and assisted workflows remain unimplemented parts of the broader browser goal. No Safari-equivalent speed or complete-security claim is made.
 
 Optional tab suspension unloads idle background pages when a window has more than six live pages. It keeps their tabs and last addresses. Unsaved form entries and other in-memory state can be lost when an idle page unloads. The window can keep more than six live pages when playback, capture, or other activity prevents suspension. Optional archive preserves pinned tabs and each Space’s selected tab, and offers restore from the Library. Quick Browse has its own default six-hour policy and can be turned Off.
 

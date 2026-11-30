@@ -1,0 +1,22 @@
+[
+  {
+    "file": "welcome.png",
+    "sha256": "2d7ef980ebe454ad35eb4b12b7727d1dca820f4900db1fc7b285c21ad7d9b928",
+    "capture": "installed-opening-progress",
+    "source": "6f66c25ece95be9d7be678a61349e9ffd2c30983",
+    "appVersion": "0.23.0",
+    "workflowRun": 46324453714,
+    "OS": "macOS15.8.2 arm64",
+    "scope": "Original unedited owned screenshot of the exact final downloaded app; no private user data or generated mockup"
+  },
+  {
+    "file": "theme.png",
+    "sha256": "0ddf53cb75a4a76d70a643164bf4181bfcebe28bff73fc51a2bab8137972e86b",
+    "capture": "installed-welcome-theme",
+    "source": "6f66c25ece95be9d7be678a61349e9ffd2c30983",
+    "appVersion": "0.23.0",
+    "workflowRun": 46324453714,
+    "OS": "macOS15.8.2 arm64",
+    "scope": "Original unedited owned screenshot of the exact final downloaded app; no private user data or generated mockup"
+  }
+]
