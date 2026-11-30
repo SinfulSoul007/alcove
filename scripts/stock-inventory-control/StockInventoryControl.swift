@@ -195,7 +195,8 @@ private struct InventoryError: Error, CustomStringConvertible { let description:
         }
         try await eventually("owned running Web Audio clock") {
             guard let time = try await self.js(web, "window.ownedGraph.context.currentTime") as? Double else { return false }
-            return time-first > 0.05 && (try await self.js(web, "window.ownedGraph.context.state==='running'") as? Bool == true)
+            let running = try await self.js(web, "window.ownedGraph.context.state==='running'") as? Bool == true
+            return time-first > 0.05 && running
         }
     }
 
