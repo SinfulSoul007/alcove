@@ -41,7 +41,19 @@ private enum MiniMediaError: Error { case timeout(String) }
             let first = try await time(web)
             try await Task.sleep(for: .milliseconds(220))
             let last = try await time(web)
-            return first >= 0 && last >= 0 && abs(last - first) > 0.025
+            let observed = first >= 0 && last >= 0 && abs(last - first) > 0.025
+            if !observed {
+                let dom = try await web.evaluateJavaScript("JSON.stringify({paused:document.getElementById('player').paused,time:document.getElementById('player').currentTime,readyState:document.getElementById('player').readyState,audioSession:navigator.audioSession?.state??'unsupported'})")
+                print("MINI_CLOCK_TRACE_AT_220", web.url?.path ?? "none", first, last, dom)
+                if try await web.evaluateJavaScript("document.getElementById('player').paused") as? Bool == false {
+                    for sample in 0..<8 {
+                        try await Task.sleep(for: .milliseconds(250)); let later = try await time(web)
+                        print("MINI_CLOCK_TRACE_LATER", sample, first, later)
+                        if abs(later - first) > 0.025 { break }
+                    }
+                }
+            }
+            return observed
         }
         func buttons(_ root: NSView) -> [NSButton] {
             (root as? NSButton).map { [$0] } ?? root.subviews.flatMap(buttons)
@@ -194,7 +206,19 @@ private enum MiniMediaError: Error { case timeout(String) }
                 let first = try await frame()["time"] as? Double ?? -1
                 try await Task.sleep(for: .milliseconds(220))
                 let last = try await frame()["time"] as? Double ?? -1
-                return first >= 0 && last - first > 0.025
+                let observed = first >= 0 && last - first > 0.025
+                if !observed {
+                    let snapshot = try await frame()
+                    print("MINI_FRAME_TRACE_AT_220", first, last, snapshot, "native", await state(frameWeb).rawValue)
+                    if snapshot["paused"] as? Bool == false {
+                        for sample in 0..<8 {
+                            try await Task.sleep(for: .milliseconds(250)); let later = try await frame()["time"] as? Double ?? -1
+                            print("MINI_FRAME_TRACE_LATER", sample, first, later)
+                            if later - first > 0.025 { break }
+                        }
+                    }
+                }
+                return observed
             }
             let bothAdvance = try await frameAdvances(), secondAdvances = try await advances(secondWeb)
             check(bothAdvance && secondAdvances, "\(scope) both the cross-origin frame and unrelated background page advance simultaneously")
