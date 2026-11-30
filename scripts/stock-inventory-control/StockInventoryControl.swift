@@ -109,6 +109,7 @@ private struct InventoryError: Error, CustomStringConvertible { let description:
         visibility:document.visibilityState,hidden:document.hidden,
         pageTimeMS:performance.now(),audioSessionState,
         eventCounts:window.__inventoryCounts ?? {},events:window.__inventoryEvents ?? [],
+        webAudio:window.ownedGraph ? {state:window.ownedGraph.context.state,time:window.ownedGraph.context.currentTime} : null,
         media:[...document.querySelectorAll('audio,video')].map(a => ({id:a.id,
           paused:a.paused,currentTime:a.currentTime,readyState:a.readyState,ended:a.ended,
           volume:a.volume,muted:a.muted,loop:a.loop,duration:Number.isFinite(a.duration)?a.duration:null,
@@ -167,7 +168,15 @@ private struct InventoryError: Error, CustomStringConvertible { let description:
                     throw InventoryError(description: "Original document identity lost for \(item.id)")
                 }
                 let after = try await native(item.web)
-                emit("sample", ["phase": phase, "iteration": iteration, "viewID": item.id,
+                // Experimental own-view read only. This is undocumented SPI,
+                // not approved product code. Its upstream getter returns a
+                // cached page audio flag; capability is explicitly recorded.
+                let selector = NSSelectorFromString("_isPlayingAudio")
+                var audioFlag: [String: Any] = ["available": item.web.responds(to: selector)]
+                if item.web.responds(to: selector) {
+                    audioFlag["value"] = (item.web.value(forKey: "_isPlayingAudio") as? NSNumber)?.boolValue ?? NSNull()
+                }
+                emit("sample", ["phase": phase, "iteration": iteration, "viewID": item.id, "experimentalCachedAudioFlag": audioFlag,
                                 "objectID": String(describing: ObjectIdentifier(item.web)),
                                 "nativeBeforeDOM": before, "dom": dom, "nativeAfterDOM": after,
                                 "mounted": item.web.window === window, "hasSuperview": item.web.superview != nil,
@@ -177,6 +186,17 @@ private struct InventoryError: Error, CustomStringConvertible { let description:
         }
         phasesCompleted += 1
         emit("phaseComplete", ["phase": phase])
+    }
+
+    private func startGraph(_ web: WKWebView) async throws {
+        _ = try await web.callAsyncJavaScript("const context=new AudioContext();const oscillator=context.createOscillator();const gain=context.createGain();gain.gain.value=0.001;oscillator.connect(gain);gain.connect(context.destination);oscillator.start();window.ownedGraph={context,oscillator,gain};await context.resume();return true;", arguments: [:], in: nil, contentWorld: .page)
+        guard let first = try await js(web, "window.ownedGraph.context.currentTime") as? Double else {
+            throw InventoryError(description: "Missing owned Web Audio clock")
+        }
+        try await eventually("owned running Web Audio clock") {
+            guard let time = try await self.js(web, "window.ownedGraph.context.currentTime") as? Double else { return false }
+            return time-first > 0.05 && (try await self.js(web, "window.ownedGraph.context.state==='running'") as? Bool == true)
+        }
     }
 
     func run() async -> Int32 {
@@ -243,11 +263,19 @@ private struct InventoryError: Error, CustomStringConvertible { let description:
             emit("setupComplete", ["clockFirst": first, "clockLast": last, "clockDelta": last - first,
                                    "documentIDs": documentIDs, "idlePlayRequested": false])
             try await observe("after-real-clock-source-foreground")
+            _ = try await js(source, "document.getElementById('player').volume=0.1; true;")
+            try await observe("after-volume-0.1-source-foreground")
             foreground(blank, id: "blank-no-media")
             try await observe("after-source-and-idle-detach-blank-foreground")
             _ = try await js(source, "document.getElementById('player').pause(); true;")
             emit("sourceDOMPauseRequested")
             try await observe("after-explicit-source-dom-pause")
+            try await startGraph(blank)
+            try await observe("web-audio-only-blank-foreground")
+            _ = try await blank.callAsyncJavaScript("await window.ownedGraph.context.suspend();return true;", arguments: [:], in: nil, contentWorld: .page)
+            foreground(source, id: "source")
+            try await startGraph(source)
+            try await observe("mixed-paused-html-playing-web-audio")
             emit("summary", ["phasesCompleted": phasesCompleted, "observationsComplete": true,
                              "exitCode": 0, "stateVerdict": "notAssigned"])
             return 0

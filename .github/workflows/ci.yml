@@ -1,4 +1,4 @@
-name: Mini Player resume clock and stock inventory diagnostic
+name: Experimental own-view audio-state evidence
 on:
   workflow_dispatch:
 permissions:
@@ -23,22 +23,16 @@ jobs:
           persist-credentials: false
       - name: Require matching ARM environment
         run: test "$(uname -m)" = arm64 && test -d "$DEVELOPER_DIR"
-      - name: Trace original 220ms observations without changing the oracles
-        run: bash scripts/run-sidebar-mini-player-hosted.sh
       - name: Observe plain WebKit three-view inventory
         if: always()
         run: bash scripts/stock-inventory-control/run-hosted.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: mini-clock-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: audio-flag-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           if-no-files-found: error
           path: |
-            .build/mini-player-hosted/**/input.log
-            .build/mini-player-hosted/**/input.json
-            .build/mini-player-hosted/**/build-inputs.json
-            .build/mini-player-hosted/**/screenshots/**/*
             .build/stock-inventory-hosted/receipt.json
             .build/stock-inventory-hosted/native.jsonl
             .build/stock-inventory-hosted/compile.log

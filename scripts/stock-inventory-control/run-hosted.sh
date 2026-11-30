@@ -17,11 +17,11 @@ subprocess.run(['codesign','--verify','--strict',str(app)],check=True)
 server_log=(output/'fixture.log').open('wb');server=subprocess.Popen(['python3',files[2],str(output/'port')],stdout=server_log,stderr=subprocess.STDOUT)
 child=None;code=None;records=[]
 try:
- deadline=time.monotonic()+10
+ fixture_started=time.monotonic();deadline=fixture_started+30
  while not (output/'port').exists():
   assert server.poll() is None and time.monotonic()<deadline,'Owned fixture failed to start'
   time.sleep(0.02)
- port=int((output/'port').read_text());assert 0<port<65536
+ fixture_ready_ms=(time.monotonic()-fixture_started)*1000;port=int((output/'port').read_text());assert 0<port<65536
  with (output/'native.jsonl').open('wb') as log:
   child=subprocess.Popen([str(binary)],env={**os.environ,'STOCK_INVENTORY_BASE_URL':f'http://127.0.0.1:{port}/'},stdout=log,stderr=subprocess.STDOUT)
   try:code=child.wait(timeout=100)
@@ -33,14 +33,14 @@ try:
   try:records.append(json.loads(line))
   except ValueError:pass
  summaries=[x for x in records if x.get('kind')=='summary']
- good=code==0 and len(summaries)==1 and summaries[0]['observationsComplete'] and summaries[0]['phasesCompleted']==4 and len([x for x in records if x.get('kind')=='sample'])==48
+ good=code==0 and len(summaries)==1 and summaries[0]['observationsComplete'] and summaries[0]['phasesCompleted']==7 and len([x for x in records if x.get('kind')=='sample'])==84
  unchanged=all(hashlib.sha256(Path(p).read_bytes()).hexdigest()==h for p,h in inputs.items())
- receipt={'source':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'inputs':inputs,'inputsUnchanged':unchanged,'nativeExit':code,'nativePID':child.pid,'actualChildReaped':child.poll() is not None,'observationsComplete':bool(good),'binarySHA256':hashlib.sha256(binary.read_bytes()).hexdigest(),'rawLogSHA256':hashlib.sha256((output/'native.jsonl').read_bytes()).hexdigest(),'stateVerdict':'notAssigned'}
+ receipt={'fixtureReadyMilliseconds':fixture_ready_ms,'source':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'inputs':inputs,'inputsUnchanged':unchanged,'nativeExit':code,'nativePID':child.pid,'actualChildReaped':child.poll() is not None,'observationsComplete':bool(good),'binarySHA256':hashlib.sha256(binary.read_bytes()).hexdigest(),'rawLogSHA256':hashlib.sha256((output/'native.jsonl').read_bytes()).hexdigest(),'stateVerdict':'notAssigned'}
  (output/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
  for x in records:
   if x.get('kind') in ('summary','setupFailure','observationFailure'):print(json.dumps(x))
   if x.get('kind')=='sample' and x['iteration']==3:
-   print(json.dumps({'phase':x['phase'],'view':x['viewID'],'nativeBefore':x['nativeBeforeDOM'],'nativeAfter':x['nativeAfterDOM'],'audioSession':x['dom']['audioSessionState'],'media':x['dom']['media']}))
+   print(json.dumps({'phase':x['phase'],'view':x['viewID'],'nativeBefore':x['nativeBeforeDOM'],'nativeAfter':x['nativeAfterDOM'],'audioSession':x['dom']['audioSessionState'],'media':x['dom']['media'],'experimentalCachedAudioFlag':x['experimentalCachedAudioFlag'],'webAudio':x['dom']['webAudio']}))
  print(json.dumps(receipt))
  assert good and unchanged,'Incomplete observations; inspect native.jsonl'
 finally:
