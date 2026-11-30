@@ -5,22 +5,30 @@ permissions:
   contents: read
 jobs:
   browser:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            xcode: /Applications/Xcode_26.3.app/Contents/Developer
+          - os: macos-26
+            xcode: /Applications/Xcode_26.5.app/Contents/Developer
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      EXPECTED_PAGE_FAILURES: '8'
+      DEVELOPER_DIR: ${{ matrix.xcode }}
+      EXPECTED_PAGE_FAILURES: '0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Observe full production geometry RED and retained input contracts
+      - name: Verify full production page geometry and retained input contracts
         run: python3 -u scripts/run-page-top-browser-checks.py
       - name: Keep exact inputs, actual child exits and owned pixels
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: page-top-browser-red-${{ github.run_id }}
+          name: page-top-browser-${{ matrix.os }}-${{ github.run_id }}
           retention-days: 14
           if-no-files-found: error
           path: |

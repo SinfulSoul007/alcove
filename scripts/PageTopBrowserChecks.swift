@@ -151,15 +151,17 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
                 for kind in [NSEvent.EventType.keyDown, .keyUp] {
                     let event = NSEvent.keyEvent(with: kind, location: .zero, modifierFlags: [],
                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                        context: nil, characters: "page", charactersIgnoringModifiers: "page", isARepeat: false, keyCode: 0)!
+                        context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0)!
                     NSApp.postEvent(event, atStart: false)
                 }
                 for _ in 0..<60 {
-                    if store.findText == "page" { break }
+                    if store.findText == "a" { break }
                     try await Task.sleep(for: .milliseconds(20))
                 }
             }
-            check(store.findText == "page", "\(scope) Find accepts actual native click and keyboard input")
+            print("PAGE_TOP_FIND_INPUT", scope, "fieldPresent", find != nil, "top", findTop,
+                  "text", store.findText, "firstResponder", window.firstResponder.map { String(describing: type(of: $0)) } ?? "none")
+            check(store.findText == "a", "\(scope) Find accepts actual native click and keyboard input")
             if let directory = ProcessInfo.processInfo.environment["ALCOVE_CLEARANCE_OUTPUT"] {
                 try await MiniPlayerOwnedWindowCapture.capture(window, kind: "\(scope)-find", directory: directory)
             }
