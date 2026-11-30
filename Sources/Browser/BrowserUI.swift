@@ -296,7 +296,7 @@ struct BrowserUI: View {
         VStack(spacing: 0) {
             if store.extensionPopupProfileID != nil { popupControls }
             else {
-                let clearance = store.sidebarVisible ? chrome.pageTopInset : max(chrome.height, chrome.pageTopInset)
+                let clearance = store.sidebarVisible ? 0 : max(chrome.height, chrome.pageTopInset)
                 Color.clear.frame(height: max(0, clearance - 8)).accessibilityHidden(true)
             }
             if !store.savingEnabled && !store.isPrivate {
