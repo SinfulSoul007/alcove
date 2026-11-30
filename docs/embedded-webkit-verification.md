@@ -1,6 +1,70 @@
 # Embedded WebKit work in progress
 
-The original full uBlock Origin 1.76.4 passed the unchanged ZIP and CRX witness in [run 45539376893](https://github.com/SinfulSoul007/alcove/actions/runs/45539376893), with 24 native assertions and successful owned cleanup. The independently read-back result qualifies that test executable and pinned engine. **The ordinary downloadable app does not embed this engine yet.** Public 0.20 remains a system-WebKit preview.
+The original full uBlock Origin 1.76.4 passed the unchanged ZIP and CRX witness in [run 45539376893](https://github.com/SinfulSoul007/alcove/actions/runs/45539376893), with 24 native assertions and successful owned cleanup. The independently read-back result qualifies that test executable and pinned engine. **The ordinary downloadable app does not embed this engine yet.** The current public 0.23.0 preview remains on system WebKit; the developing 0.24.0 preview is being qualified separately.
+
+## Engine alternatives checked on 2026-11-30
+
+The user asked whether a separate service or Chromium could provide full uBlock,
+and supplied three browser references. This is a source-level feasibility
+assessment; no third-party browser was installed or executed, and no engine
+switch is implemented by this document.
+
+| Reference | What the inspected source establishes | Useful direction for Alcove |
+| --- | --- | --- |
+| [kanavdhanda/browser](https://github.com/kanavdhanda/browser) | Swift modules separate `EngineCore` from `EngineWebKit`, with a tab factory and engine-owned lifecycle. Its extension spike explicitly leaves full MV2 uBlock and blocking webRequest unresolved. | Keep browser state/lifecycle separate from the rendering backend; do not treat its MV3 examples as full-uBlock evidence. |
+| [Ardia](https://github.com/ardia-browser/ardia) | Its native core embeds a modified Chromium framework based on pinned Helium sources. The uBlock build script verifies an upstream ZIP then modifies the extension, including its private-mode declaration and dashboard behavior, before loading its own per-profile copy. | Study a complete Chrome extension runtime and native-view bridge. Preserve an explicit distinction between a modified bundled blocker and Alcove's original-extension acceptance gate. |
+| [Meridian](https://github.com/Undermove/meridian-browser) | Its current `chromium/` implementation patches Chromium directly, using a WebUI browser window and Chromium tab services. Electron is historical. The inspected ad-block patch implements EasyList/EasyPrivacy filtering. | Study Arc-style workflow, imports and engine release maintenance. A built-in filter-list blocker alone does not establish support for the original uBlock extension. |
+
+The inspected Git trees were `3b0385d3909d4b826c0f5d005cf2e3e7b1eb320c`
+(kanav), `01e54382d1d670ca96b42c8adacf17a99b13de37` (Ardia) and
+`c6f4d12e0a5de411b64f0f8dec70ee342e8b5a51` (Meridian). Selected source
+blobs were authenticated against each tree. Repository descriptions and test
+claims are not independent runtime qualification. Ardia's NOTICE describes the
+combined distribution as GPL-3.0 and its own source as Apache-2.0; no reference
+code, asset or build output has been incorporated into Alcove.
+
+Original uBlock needs an extension runtime with its background page, storage,
+tab/frame identity and messaging, page scripts/CSS, and blocking request events.
+Its [Chromium manifest](https://github.com/gorhill/uBlock/blob/master/platform/chromium/manifest.json)
+still declares Manifest V2 and `webRequestBlocking`. A standalone DNS/proxy
+service cannot supply that whole browser-facing interface. The filtering
+extension must be integrated with the browser's request lifecycle and page
+execution contexts. WebKit already has network/content service processes;
+adding another generic service does not fill missing extension APIs.
+
+[Current Chrome removed MV2 support](https://developer.chrome.com/docs/extensions/develop/migrate/mv2-deprecation-timeline),
+and the full extension is no longer in the Chrome Web Store. Moving to stock
+Chromium therefore does not automatically restore original uBlock. A Chromium
+candidate must deliberately retain the necessary extension support and provide
+an authenticated route to the official upstream package, independently of store
+support for other extensions.
+
+Engineering recommendation: evaluate a complete Chromium backend in an isolated
+development candidate because broad Chrome extension compatibility is a stated
+priority. Keep Alcove's browser UI and owned window/profile model where practical.
+Require actual original-uBlock installation/dashboard/network/cosmetic/lifecycle
+checks, normal/private isolation, ordinary-app packaging, and balanced
+performance/energy measurements before selecting a shipping engine. WebKit does
+not automatically establish Safari performance, and Chromium does not establish
+compatibility with every extension.
+
+Shipping two equally supported engines immediately would add separate live-page
+contexts, cookie/profile stores, extension runtimes, permissions and update/test
+matrices. A Chromium extension would not automatically run in a WebKit tab.
+Prefer one primary engine after the comparison; any later fallback needs a
+specific user benefit and explicit behavior for logins, extensions and page
+reloads. The existing system-WebKit preview continues qualification unchanged.
+
+The patched-WebKit route remains technically viable: the unchanged original
+1.76.4 ZIP/CRX witness already passed 24 assertions in the linked experiment.
+That executable used development framework search paths and is not the ordinary
+self-contained app. Its current prepared engine is arm64/macOS 26.5 only.
+Legitimate matching-identity signing, public per-role service policy, actual
+sandboxed packaged execution, updated vendor-version qualification and wider
+platform support remain open. Both bundled-engine routes also need maintained
+engine security updates; a new backend does not remove distribution/signing
+work. The user has chosen to finish the unsigned preview before account/signing
+work, so this assessment makes no new account or credential request.
 
 ## Verified packaging components
 
