@@ -39,6 +39,25 @@ candidate must deliberately retain the necessary extension support and provide
 an authenticated route to the official upstream package, independently of store
 support for other extensions.
 
+The retained-MV2 mechanism is concrete in Ardia's pinned Helium base. Its
+`helium-pins.ini` selects Helium `41a32da3ed31e0c4a550b7f317f5ab095deee1c9`
+and Chromium `158.0.8127.88`. The authenticated
+[`extensions-manifestv2.patch`](https://github.com/imputnet/helium-chromium/blob/41a32da3ed31e0c4a550b7f317f5ab095deee1c9/patches/ungoogled-chromium/extensions-manifestv2.patch)
+makes `ManifestV2Handler`'s legacy-disable decision return false and changes
+deprecation UI. This supports evaluating a maintained current Chromium fork,
+rather than freezing the browser on Chrome 138. It is source evidence, not proof
+that the original extension installs or works in Alcove. The UI edits are not
+required acceptance behavior and have not been copied into this project.
+
+Helium's separately authenticated uBlock patches package a built-in component
+extension, including manifest/public-key resource changes. That built-in path
+does not establish the requested user-installed, unchanged upstream ZIP/CRX
+flow. A candidate must qualify that flow separately, retain explicit site and
+private-mode permissions, and update its engine and extension through maintained
+authenticated inputs. No Helium source or binary has been executed or added to
+the app. The four inspected upstream blobs, including `chromium_version.txt`,
+were verified by Git blob hash and SHA-256 against the pinned tree.
+
 Engineering recommendation: evaluate a complete Chromium backend in an isolated
 development candidate because broad Chrome extension compatibility is a stated
 priority. Keep Alcove's browser UI and owned window/profile model where practical.
