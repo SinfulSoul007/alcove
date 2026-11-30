@@ -9,6 +9,7 @@ import CryptoKit
     var state: WKMediaPlaybackState = .playing
     var suspensions: [Bool] = []
     var pauses = 0
+    var mediaStateQueries = 0
     var delaySuspension = false
     var audibleOverride: Bool?
     // Independent cached evidence; the public enum can describe an idle
@@ -17,7 +18,7 @@ import CryptoKit
     var reply: (@MainActor @Sendable () -> Void)?
     var fixtureURL = URL(string: "about:blank")!
     override var url: URL? { fixtureURL }
-    override func requestMediaPlaybackState(completionHandler: @escaping @MainActor (WKMediaPlaybackState) -> Void) { completionHandler(state) }
+    override func requestMediaPlaybackState(completionHandler: @escaping @MainActor (WKMediaPlaybackState) -> Void) { mediaStateQueries += 1; completionHandler(state) }
     override func setAllMediaPlaybackSuspended(_ suspended: Bool, completionHandler: (@MainActor @Sendable () -> Void)? = nil) {
         suspensions.append(suspended)
         state = suspended ? .suspended : (pauses == 0 ? .playing : .paused)
@@ -32,6 +33,13 @@ import CryptoKit
     nonisolated override func responds(to selector: Selector!) -> Bool {
         if selector == NSSelectorFromString("_isPlayingAudio") { return false }
         return super.responds(to: selector)
+    }
+}
+
+@MainActor private final class AudioStopsBeforeReplyWebView: MiniPlayerWebView {
+    override func requestMediaPlaybackState(completionHandler: @escaping @MainActor (WKMediaPlaybackState) -> Void) {
+        audibleOverride = false
+        super.requestMediaPlaybackState(completionHandler: completionHandler)
     }
 }
 
@@ -208,6 +216,34 @@ import CryptoKit
             await player.refresh()
             check(player.entry == nil && !player.busy,
                   "A missing audio flag after the bounded resume interval cannot retain a silent card indefinitely")
+        }
+        do {
+            let (store, _, web, _, other) = fixture(); defer { store.shutdown() }
+            web.audibleOverride = false; other.audibleOverride = false
+            let entries = await store.playingSidebarTabs(audibleOnly: true)
+            check(entries.isEmpty && web.mediaStateQueries == 0 && other.mediaStateQueries == 0,
+                  "Silent audio-only discovery completes without native media-state requests")
+        }
+        do {
+            let (store, first, web, _, other) = fixture(); defer { store.shutdown() }
+            web.state = .paused; web.audibleOverride = true; other.audibleOverride = false
+            let entries = await store.playingSidebarTabs(audibleOnly: true)
+            check(entries.map(\.id) == [first] && web.mediaStateQueries == 1 && other.mediaStateQueries == 0,
+                  "Mixed Web Audio queries only its actual candidate and preserves its original identity")
+        }
+        do {
+            let (store, first, web, _, other) = fixture(); defer { store.shutdown() }
+            web.audibleOverride = false; other.audibleOverride = false
+            let entries = await store.playingSidebarTabs()
+            check(entries.map(\.id) == [first] && web.mediaStateQueries == 1 && other.mediaStateQueries == 1,
+                  "Generic media discovery still queries silent native-playing media")
+        }
+        do {
+            let source = AudioStopsBeforeReplyWebView(); source.audibleOverride = true
+            let (store, _, web, _, _) = fixture(sourceWeb: source); defer { store.shutdown() }
+            let entries = await store.playingSidebarTabs(audibleOnly: true)
+            check(entries.isEmpty && web.mediaStateQueries == 1,
+                  "Audio evidence lost before the native reply cannot publish a stale player")
         }
         guard await owned.cleanup() else { exit(1) }
         print("Sidebar Mini Player checks: \(checks) checked, \(failures) failed")
