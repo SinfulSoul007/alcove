@@ -58,6 +58,24 @@ authenticated inputs. No Helium source or binary has been executed or added to
 the app. The four inspected upstream blobs, including `chromium_version.txt`,
 were verified by Git blob hash and SHA-256 against the pinned tree.
 
+Ardia's authenticated public `ArdiaCore.h` exports Objective-C engine lifecycle,
+native `NSView` tab surfaces, ordinary/off-the-record profiles, extension-install
+prompt delegates and extension actions/side panels. Inference: these are useful
+seams for preserving Alcove's native interface without adopting the reference's
+React Native shell. This is not a drop-in `WKWebView` replacement: its engine
+owns startup/shutdown and profile contexts, and Alcove's existing page ownership,
+navigation, permissions, capture, media and private-window behavior must all be
+ported and qualified. No bridge implementation has been copied or executed.
+
+The inspected source entitlement declarations differ from Alcove's current
+policy: Ardia's main-app file does not declare App Sandbox, while its renderer
+and GPU files declare JIT permission. Those files alone do not establish the
+effective signed-process policy or Chromium's renderer sandbox. A prototype
+needs a deliberate per-process policy and actual signed-package verification;
+these declarations must not silently replace Alcove's entitlements. Existing
+WebKit site-data stores also cannot be treated as Chromium profile directories.
+Keep candidate data separate and qualify any user-selected migration explicitly.
+
 Engineering recommendation: evaluate a complete Chromium backend in an isolated
 development candidate because broad Chrome extension compatibility is a stated
 priority. Keep Alcove's browser UI and owned window/profile model where practical.
