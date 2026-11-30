@@ -99,6 +99,9 @@ jobs:
           xcodebuild -version
       - name: Verify real media, native buttons and owned compositor frames
         run: bash scripts/run-sidebar-mini-player-hosted.sh
+      - name: Verify profile ownership in early compositor frames
+        if: always()
+        run: bash scripts/run-sidebar-mini-player-transition-hosted.sh
       - name: Keep exact input hashes, native exit and owned frames
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -112,6 +115,10 @@ jobs:
             .build/mini-player-hosted/**/input.json
             .build/mini-player-hosted/**/build-inputs.json
             .build/mini-player-hosted/**/screenshots/**/*
+            .build/mini-player-transition-hosted/**/input.log
+            .build/mini-player-transition-hosted/**/input.json
+            .build/mini-player-transition-hosted/**/build-inputs.json
+            .build/mini-player-transition-hosted/**/screenshots/**/*
   macos:
     needs: [live-runtime, live-native, mini-player]
     runs-on: macos-15

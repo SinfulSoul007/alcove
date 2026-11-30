@@ -2,10 +2,18 @@ import Foundation
 import Combine
 import WebKit
 
+/// A rendered card can command only the playback session it was created for.
+struct SidebarMiniPlayerTarget: Identifiable {
+    let id: UUID
+    let entry: SidebarPlaybackTab
+    fileprivate init(entry: SidebarPlaybackTab) { id = UUID(); self.entry = entry }
+}
+
 /// Owns only a window's transient media controls; page lifetime stays with the
 /// store. A browser pause is released before navigation, transfer or disposal.
 @MainActor final class SidebarMiniPlayerController: ObservableObject {
-    @Published private(set) var entry: SidebarPlaybackTab?
+    @Published private(set) var target: SidebarMiniPlayerTarget?
+    var entry: SidebarPlaybackTab? { target?.entry }
     @Published private(set) var paused = false
     @Published private(set) var busy = false
     private weak var store: BrowserStore?
@@ -19,32 +27,36 @@ import WebKit
 
     func refresh() async {
         guard let store else { invalidate(); return }
-        if let entry, store.sidebarPlaybackView(entry) == nil || store.focusedID == entry.owningTabID {
+        guard !Task.isCancelled else { return }
+        if let entry, store.sidebarPlaybackView(entry) == nil || store.visiblePaneIDs.contains(entry.owningTabID) {
             invalidate()
         }
         guard !busy, !paused else { return }
         let profile = store.activeProfileID, token = generation
         let players = await store.playingSidebarTabs()
         guard !Task.isCancelled, token == generation, profile == store.activeProfileID else { return }
-        let background = players.filter { $0.owningTabID != store.focusedID }
+        let background = players.filter { !store.visiblePaneIDs.contains($0.owningTabID) }
         // Keep the selected player stable when another page starts audio.
         let next = entry.flatMap { current in background.first { $0.id == current.id } } ?? background.first
         guard next != entry else { return }
         invalidate()
         if let next, let web = store.sidebarPlaybackView(next) {
             trackedWeb = web
-            entry = next
+            target = SidebarMiniPlayerTarget(entry: next)
         }
     }
 
-    func toggle() {
-        guard !busy, let entry, let store else { return }
-        guard let web = store.sidebarPlaybackView(entry), store.focusedID != entry.owningTabID else {
+    func toggle(_ rendered: SidebarMiniPlayerTarget) {
+        guard target?.id == rendered.id, !busy, let store else { return }
+        let entry = rendered.entry
+        guard let web = store.sidebarPlaybackView(entry), !store.visiblePaneIDs.contains(entry.owningTabID) else {
             invalidate(); return
         }
         let target = !paused, token = UUID()
         generation = token; busy = true; pauseIntent = target
-        if target { suspendedWeb = web }
+        // Resume consumes our hold when it is issued, even if WebKit replies
+        // later. Teardown must never resume the same suspension twice.
+        suspendedWeb = target ? web : nil
         completionDeadline?.cancel()
         completionDeadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -54,22 +66,29 @@ import WebKit
         web.setAllMediaPlaybackSuspended(target) { [weak self, weak web] in
             guard let self, self.generation == token else { return }
             guard let web, let store = self.store, self.entry == entry,
-                  store.sidebarPlaybackView(entry) === web, store.focusedID != entry.owningTabID else {
+                  store.sidebarPlaybackView(entry) === web, !store.visiblePaneIDs.contains(entry.owningTabID) else {
                 self.invalidate(); return
             }
             self.completionDeadline?.cancel(); self.completionDeadline = nil
             self.paused = target; self.busy = false
-            if !target { self.suspendedWeb = nil }
         }
     }
 
-    func show() {
-        guard let entry, let store, store.sidebarPlaybackView(entry) != nil else { invalidate(); return }
+    func show(_ rendered: SidebarMiniPlayerTarget) {
+        guard target?.id == rendered.id else { return }
+        let entry = rendered.entry
+        guard let store, store.sidebarPlaybackView(entry) != nil,
+              !store.visiblePaneIDs.contains(entry.owningTabID) else { invalidate(); return }
         invalidate()
         _ = store.showPlaybackTab(entry)
     }
 
-    func close() { release(stop: true) }
+    func close(_ rendered: SidebarMiniPlayerTarget) {
+        guard target?.id == rendered.id else { return }
+        guard let store, store.sidebarPlaybackView(rendered.entry) != nil,
+              !store.visiblePaneIDs.contains(rendered.entry.owningTabID) else { invalidate(); return }
+        release(stop: true)
+    }
 
     func invalidate(for web: WKWebView? = nil) {
         if let web, trackedWeb !== web && suspendedWeb !== web { return }
@@ -77,12 +96,12 @@ import WebKit
     }
 
     private func release(stop: Bool) {
-        guard entry != nil || suspendedWeb != nil || busy else { return }
-        let previous = entry, held = suspendedWeb, keepPaused = stop || pauseIntent
+        // Retire pending inventory even before a card has been adopted.
         generation = UUID()
+        let previous = entry, held = suspendedWeb, keepPaused = stop || pauseIntent
         completionDeadline?.cancel(); completionDeadline = nil
         trackedWeb = nil; suspendedWeb = nil; pauseIntent = false
-        if entry != nil { entry = nil }
+        if target != nil { target = nil }
         if paused { paused = false }
         if busy { busy = false }
         if keepPaused, let previous {

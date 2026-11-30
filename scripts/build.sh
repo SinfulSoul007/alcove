@@ -72,15 +72,20 @@ for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.
 run_mini_player_checks() {
     local generated fixture result=0
     generated="$(mktemp -d "$MANUAL/mini-player-sources.XXXXXX")"
-    python3 scripts/prepare-easel-live-checks.py "$generated" SidebarMiniPlayerChecks QuickBrowseLifecycleChecks
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift "$generated/"*.swift -o "$MANUAL/mini-player-checks"
-    for fixture in SidebarMiniPlayerChecks QuickBrowseLifecycleChecks; do
+    python3 scripts/prepare-easel-live-checks.py "$generated" SidebarMiniPlayerChecks SidebarMiniPlayerReviewChecks QuickBrowseLifecycleChecks
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/SidebarMiniPlayerTestActions.swift "$generated/"*.swift -o "$MANUAL/mini-player-checks"
+    for fixture in SidebarMiniPlayerChecks SidebarMiniPlayerReviewChecks QuickBrowseLifecycleChecks; do
         "$MANUAL/mini-player-checks" "$fixture" || result=1
     done
     rm -rf "$generated"
     return "$result"
 }
 if [[ "${1:-}" == "mini-player-test" ]]; then run_mini_player_checks; exit; fi
+if [[ "${1:-}" == "mini-player-review-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/SidebarMiniPlayerTestActions.swift scripts/SidebarMiniPlayerReviewChecks.swift -o "$MANUAL/mini-player-review-checks"
+    "$MANUAL/mini-player-review-checks"
+    exit
+fi
 run_easel_live_store_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/EaselLiveCaptureStoreChecks.swift -o "$MANUAL/easel-live-store-checks"
     "$MANUAL/easel-live-store-checks"
@@ -277,7 +282,7 @@ run_easel_live_media_binary() {
     return "$media_result"
 }
 if [[ "${1:-}" == "mini-player-media-test" ]]; then
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/SidebarMiniPlayerMediaChecks.swift -o "$MANUAL/mini-player-media-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/SidebarMiniPlayerTestActions.swift scripts/SidebarMiniPlayerMediaChecks.swift -o "$MANUAL/mini-player-media-checks"
     run_easel_live_media_binary "$MANUAL/mini-player-media-checks"
     exit
 fi

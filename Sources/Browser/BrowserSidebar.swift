@@ -26,8 +26,12 @@ struct BrowserSidebar: View {
     }
     private var showsMiniPlayer: Bool {
         guard let entry = miniPlayer.entry else { return false }
-        return entry.profileID == store.activeProfileID && entry.owningTabID != store.focusedID &&
+        return entry.profileID == store.activeProfileID && !store.visiblePaneIDs.contains(entry.owningTabID) &&
             store.sidebarPlaybackView(entry) != nil
+    }
+    private struct MiniPlayerContext: Hashable {
+        let profile: UUID
+        let visiblePanes: Set<UUID>
     }
     private var theme: AppearanceTheme { store.activeTheme }
     private var appearance: AppearanceSettings { store.appearance }
@@ -177,14 +181,18 @@ struct BrowserSidebar: View {
                     store.selectSpace(destination)
                 }
             ))
-            if hasMiniPlayer, let entry = miniPlayer.entry {
-                SidebarMiniPlayerControls(player: miniPlayer, title: entry.title, paused: miniPlayer.paused,
+            if hasMiniPlayer, let target = miniPlayer.target {
+                SidebarMiniPlayerControls(player: miniPlayer, target: target, title: target.entry.title, paused: miniPlayer.paused,
                     busy: miniPlayer.busy, enabled: !interactionBlocked && (store.sidebarVisible || reveal.revealed), textScale: appearance.textScale,
-                    color: NSColor(theme.ink), focusChanged: { reveal.setKeyboardFocus($0) })
+                    color: NSColor(theme.ink), focusChanged: { reveal.setKeyboardFocus($0, source: $1) })
+                    .id(target.id)
                     .frame(height: 56)
                     .background(theme.tile, in: RoundedRectangle(cornerRadius: 10))
                     .padding(.horizontal, 8).padding(.vertical, 8)
-                    .transition(.opacity)
+                    // Ownership changes retire native controls immediately;
+                    // outgoing cards must not overlap the next session's taps.
+                    .transition(.identity)
+                    .transaction { $0.animation = nil; $0.disablesAnimations = true }
             }
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
@@ -218,17 +226,11 @@ struct BrowserSidebar: View {
                 Menu { Button("New Easel") { store.requestNewEasel() }.disabled(!store.canManageSpace(store.space.id)); Button("Capture Page to Easel…") { store.requestPageCapture() }.disabled(!store.canRequestPageCapture); Divider(); Button("Manage Spaces…") { store.showSpacesManager() }; Button("Recently Deleted Spaces") { store.showSpacesManager(deleted:true) }; spaceProfileMenu; Button("New Space…") { store.requestNewSpace() }.disabled(!store.canModifyLocalMetadata || store.profileDataOperationInProgress || (!store.isPrivate && store.profileUnavailable(store.activeProfileID))); Button("Settings…") { store.settingsVisible = true }; Button("Customize…") { store.appearanceVisible = true }.disabled(!store.canModifyLocalMetadata); ForEach(store.session.spaces) { s in Button(s.name) { store.selectSpace(s.id) } } } label: { Image(systemName: "plus").font(.system(size: 15)) }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).accessibilityLabel("Create an Easel, manage Spaces and settings")
             }.padding(.horizontal, 14).frame(height: 42)
         }.padding(.bottom, 4)
-            .animation(motion, value: hasMiniPlayer)
-            .task(id: store.activeProfileID) {
-                miniPlayer.invalidate()
+            .task(id: MiniPlayerContext(profile: store.activeProfileID, visiblePanes: Set(store.visiblePaneIDs))) {
                 while !Task.isCancelled {
                     await miniPlayer.refresh()
                     try? await Task.sleep(for: .seconds(2))
                 }
-            }
-            .onChange(of: store.focusedID) { _, focused in
-                if miniPlayer.entry?.owningTabID == focused { miniPlayer.invalidate() }
-                Task { await miniPlayer.refresh() }
             }
             .onDisappear { miniPlayer.invalidate() }
     }

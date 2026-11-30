@@ -5,25 +5,27 @@ import SwiftUI
 /// observed shelf changes independently of the website and the root store.
 struct SidebarMiniPlayerControls: NSViewRepresentable {
     let player: SidebarMiniPlayerController
+    let target: SidebarMiniPlayerTarget
     let title: String
     let paused: Bool
     let busy: Bool
     let enabled: Bool
     let textScale: Double
     let color: NSColor
-    let focusChanged: (Bool) -> Void
+    let focusChanged: (Bool, Controls) -> Void
 
     func makeNSView(context: Context) -> Controls { Controls() }
     func updateNSView(_ view: Controls, context: Context) {
         view.configure(title: title, paused: paused, busy: busy, enabled: enabled,
                        scale: textScale, color: color)
-        view.toggle = { [weak controller = player] in controller?.toggle() }
-        view.show = { [weak controller = player] in controller?.show() }
-        view.close = { [weak controller = player] in controller?.close() }
+        view.toggle = { [weak controller = player, target] in controller?.toggle(target) }
+        view.show = { [weak controller = player, target] in controller?.show(target) }
+        view.close = { [weak controller = player, target] in controller?.close(target) }
         view.focusChanged = focusChanged
     }
     static func dismantleNSView(_ view: Controls, coordinator: ()) {
-        view.focusChanged?(false)
+        view.focusChanged?(false, view)
+        view.retire()
         view.toggle = nil; view.show = nil; view.close = nil; view.focusChanged = nil
     }
 
@@ -33,7 +35,7 @@ struct SidebarMiniPlayerControls: NSViewRepresentable {
         var toggle: (() -> Void)?
         var show: (() -> Void)?
         var close: (() -> Void)?
-        var focusChanged: ((Bool) -> Void)?
+        var focusChanged: ((Bool, Controls) -> Void)?
         override var isFlipped: Bool { true }
         override init(frame: NSRect) {
             super.init(frame: frame)
@@ -43,7 +45,9 @@ struct SidebarMiniPlayerControls: NSViewRepresentable {
             for button in [play, showTab, stop] {
                 button.isBordered = false; button.bezelStyle = .inline
                 button.focusRingType = .exterior; button.target = self
-                button.focusChanged = { [weak self] in self?.focusChanged?($0) }
+                button.focusChanged = { [weak self] value in
+                    guard let self else { return }; self.focusChanged?(value, self)
+                }
                 addSubview(button)
             }
             play.imagePosition = .imageOnly; play.action = #selector(toggleAudio)
@@ -54,6 +58,13 @@ struct SidebarMiniPlayerControls: NSViewRepresentable {
             stop.setAccessibilityLabel("Close Audio Player"); stop.toolTip = "Stop audio and close the Mini Player"
         }
         required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
+
+        func retire() {
+            title.stringValue = ""; title.toolTip = nil
+            for button in [play, showTab, stop] {
+                button.isEnabled = false; button.setAccessibilityLabel(nil); button.toolTip = nil
+            }
+        }
 
         func configure(title text: String, paused: Bool, busy: Bool, enabled: Bool, scale: Double, color: NSColor) {
             if title.stringValue != text { title.stringValue = text; title.toolTip = text }

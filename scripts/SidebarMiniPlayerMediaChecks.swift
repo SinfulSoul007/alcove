@@ -20,7 +20,8 @@ private enum MiniMediaError: Error { case timeout(String) }
     }
 
     @MainActor static func run() async throws {
-        guard let raw = ProcessInfo.processInfo.environment["ALCOVE_LIVE_MEDIA_URL"], let address = URL(string: raw) else { throw CocoaError(.fileNoSuchFile) }
+        guard let raw = ProcessInfo.processInfo.environment["ALCOVE_LIVE_MEDIA_URL"], let baseAddress = URL(string: raw) else { throw CocoaError(.fileNoSuchFile) }
+        let address = baseAddress.appendingPathComponent("mini-player")
         let owned = try OwnedWebsiteStores()
         guard await owned.cleanup() else { exit(1) }
         var checks = 0, failures = 0
@@ -72,7 +73,10 @@ private enum MiniMediaError: Error { case timeout(String) }
             let source = store.newTab(url: address)
             let web = store.view(for: source)
             try await eventually("real Mini Player audio webpage") { !web.isLoading && web.url == address && web.window === window }
-            _ = try await web.callAsyncJavaScript("document.getElementById('draft').value='retained audio form'; const a=document.getElementById('player');a.volume=0;await a.play();return true;", contentWorld: .page)
+            // WebKit itself pauses zero-volume audio when detached on both
+            // hosted OS versions. Exercise audible audio at a quiet volume;
+            // plain-WebKit zero-volume observations are retained separately.
+            _ = try await web.callAsyncJavaScript("document.getElementById('draft').value='retained audio form'; const a=document.getElementById('player');a.volume=0.001;await a.play();return true;", contentWorld: .page)
             try await eventually("real decoded player starts") { await state(web) == .playing }
             check(try await advances(web), "\(scope) the actual media clock advances before switching tabs")
             let document = store.documentIdentity(for: web)
@@ -147,7 +151,10 @@ private enum MiniMediaError: Error { case timeout(String) }
             try await Task.sleep(for: .milliseconds(100)); content.layoutSubtreeIfNeeded()
             let close = buttons(content).first { $0.accessibilityLabel() == "Close Audio Player" }
             check(close != nil, "\(scope) the sidebar exposes an accessible Close Audio Player control")
+            let closeCandidates = buttons(content).filter { $0.accessibilityLabel() == "Close Audio Player" }
+            print("OWNED_MINI_CLOSE_BEFORE", scope, "player", player.entry?.id.uuidString ?? "none", "focused", store.focusedID?.uuidString ?? "none", "target", player.target?.id.uuidString ?? "none", "candidates", closeCandidates.map { "enabled=\($0.isEnabled),live=\(($0.superview as? SidebarMiniPlayerControls.Controls)?.close != nil),window=\($0.window === window)" })
             if let close { close.performClick(nil) } else { player.close() }
+            print("OWNED_MINI_CLOSE_AFTER", scope, "player", player.entry?.id.uuidString ?? "none", "paused", (try? await web.evaluateJavaScript("document.getElementById('player').paused")) ?? "unknown")
             try await eventually("Close stops actual background media") {
                 let paused = try? await web.evaluateJavaScript("document.getElementById('player').paused") as? Bool
                 return paused == true
@@ -155,6 +162,65 @@ private enum MiniMediaError: Error { case timeout(String) }
             let stoppedState = await state(web)
             check(player.entry == nil && stoppedState != .suspended && store.views[source] === web && store.tab(source) != nil,
                   "\(scope) Close stops the real player without blocking its page controls or closing its tab")
+            // Two decoded players, one genuinely cross-origin iframe. Native
+            // WebKit controls must affect only the selected containing view.
+            let frameAddress = baseAddress.appendingPathComponent("mini-frame")
+            let frameTab = store.newTab(url: frameAddress), frameWeb = store.view(for: frameTab)
+            // This next case owns two deliberate players. Retire the previous
+            // never-played foreground runtime; its native false-positive state
+            // is investigated by a separate plain-WebKit inventory control.
+            store.discardView(foreground)
+            try await eventually("owned cross-origin iframe loads") { !frameWeb.isLoading && frameWeb.window === window }
+            func frame(_ action: String = "snapshot") async throws -> [String: Any] {
+                try await frameWeb.callAsyncJavaScript("return await window.frameCommand(action);", arguments: ["action": action], contentWorld: .page) as? [String: Any] ?? [:]
+            }
+            let firstFrame = try await frame("play")
+            let crossOrigin = try await frameWeb.evaluateJavaScript("(() => {try {void document.getElementById('audio-frame').contentWindow.document;return false;}catch(e){return e.name==='SecurityError';}})()") as? Bool
+            check(crossOrigin == true && firstFrame["origin"] as? String == "http://localhost:\(baseAddress.port!)" && firstFrame["document"] as? String != nil,
+                  "\(scope) the decoded frame is genuinely cross-origin and cannot be read through the parent DOM")
+            let frameDocument = store.documentIdentity(for: frameWeb)
+            let secondTab = store.newTab(url: address), secondWeb = store.view(for: secondTab)
+            try await eventually("independent second decoded audio page") { !secondWeb.isLoading && secondWeb.window === window }
+            print("OWNED_MINI_FRAME_DISCOVERY", scope, "expected", frameTab, "current", player.entry?.id.uuidString ?? "none", "oldSourceNative", await state(web).rawValue, "frameNative", await state(frameWeb).rawValue)
+            // Establish the selected-player precondition before the second
+            // audio element starts; native state arrives asynchronously.
+            try await eventually("the first background frame is selected before starting another player") {
+                await player.refresh(); return player.entry?.id == frameTab
+            }
+            _ = try await secondWeb.callAsyncJavaScript("const a=document.getElementById('player');a.volume=0.001;await a.play();return true;", contentWorld: .page)
+            let third = store.newTab(url: address.appendingPathComponent("third")), thirdWeb = store.view(for: third)
+            try await eventually("third foreground leaves two audio pages in background") { !thirdWeb.isLoading && thirdWeb.window === window }
+            func frameAdvances() async throws -> Bool {
+                let first = try await frame()["time"] as? Double ?? -1
+                try await Task.sleep(for: .milliseconds(220))
+                let last = try await frame()["time"] as? Double ?? -1
+                return first >= 0 && last - first > 0.025
+            }
+            let bothAdvance = try await frameAdvances(), secondAdvances = try await advances(secondWeb)
+            check(bothAdvance && secondAdvances, "\(scope) both the cross-origin frame and unrelated background page advance simultaneously")
+            await player.refresh()
+            check(player.entry?.id == frameTab, "\(scope) the Mini Player keeps the original frame's containing tab selected when another player starts")
+            player.toggle()
+            try await eventually("native frame Pause completes") { !player.busy }
+            let heldFrameAdvances = try await frameAdvances(), unrelatedAdvances = try await advances(secondWeb)
+            check(player.paused && !heldFrameAdvances && unrelatedAdvances,
+                  "\(scope) pausing the selected cross-origin frame leaves the other decoded player running")
+            player.toggle()
+            try await eventually("native frame Play completes") { !player.busy }
+            let resumedFrameAdvances = try await frameAdvances(), otherStillAdvances = try await advances(secondWeb)
+            check(!player.paused && resumedFrameAdvances && otherStillAdvances,
+                  "\(scope) resuming the selected frame preserves both original decoded playback clocks")
+            player.toggle()
+            try await eventually("frame Pause before Show completes") { !player.busy }
+            player.show()
+            try await eventually("Show returns the exact frame-containing document") { store.focusedID == frameTab && frameWeb.window === window }
+            let returnedFrame = try await frame(), frameState = await state(frameWeb)
+            check(returnedFrame["paused"] as? Bool == true && frameState != .suspended && returnedFrame["document"] as? String == firstFrame["document"] as? String && store.documentIdentity(for: frameWeb) === frameDocument,
+                  "\(scope) Show preserves the paused cross-origin document and releases its native hold")
+            _ = try await frame("play")
+            let ownFrameAdvances = try await frameAdvances(), independentStillAdvances = try await advances(secondWeb)
+            check(ownFrameAdvances && independentStillAdvances,
+                  "\(scope) the original cross-origin page can resume itself without disturbing the second player")
             if isPrivate { check(!FileManager.default.fileExists(atPath: root.path), "Private real-media controls create no normal metadata directory") }
         }
         try await exercise(isPrivate: true)

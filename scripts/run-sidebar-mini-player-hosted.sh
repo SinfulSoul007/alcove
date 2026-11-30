@@ -23,7 +23,7 @@ PYINPUT
 xcrun swiftc "${flags[@]}" -emit-module -emit-library -module-name BrowserCore Sources/BrowserCore/*.swift -o "$manual/libBrowserCore.dylib" -emit-module-path "$manual/BrowserCore.swiftmodule"
 sources=()
 for source in Sources/Browser/*.swift; do [[ "$source" == Sources/Browser/main.swift ]] || sources+=("$source"); done
-xcrun swiftc "${flags[@]}" -parse-as-library -warnings-as-errors -I "$manual" -L "$manual" -lBrowserCore -Xlinker -rpath -Xlinker "$manual" "${sources[@]}" scripts/OwnedWebsiteStores.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/SidebarMiniPlayerMediaChecks.swift -o "$app/Contents/MacOS/MiniPlayer"
+xcrun swiftc "${flags[@]}" -parse-as-library -warnings-as-errors -I "$manual" -L "$manual" -lBrowserCore -Xlinker -rpath -Xlinker "$manual" "${sources[@]}" scripts/OwnedWebsiteStores.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/SidebarMiniPlayerTestActions.swift scripts/SidebarMiniPlayerMediaChecks.swift -o "$app/Contents/MacOS/MiniPlayer"
 codesign --force --sign - "$app"
 port="$(mktemp "$manual/port.XXXXXX")"
 python3 scripts/EaselLiveMediaFixture.py "$port" > "$manual/server.log" 2>&1 &
@@ -55,9 +55,9 @@ for p in sorted(captures.glob('*-window.json')):
  assert record['contentScope']=='currentProcess' and record['permissionsRequested'] is False and record['screenRecordingStateUnchanged'] is True
  assert record['ownedProcessID']==child.pid and record['sha256']==hashlib.sha256(png.read_bytes()).hexdigest()
  images.append({'receipt':str(p.relative_to(root)),'image':str(png.relative_to(root)),'sha256':record['sha256']})
-good=not timed_out and result==0 and passes==33 and failures==0 and unchanged and len(images)==4 and re.search(r'^Sidebar Mini Player media checks: 33 checked, 0 failed$',text,re.M)
+good=not timed_out and result==0 and passes==47 and failures==0 and unchanged and len(images)==4 and re.search(r'^Sidebar Mini Player media checks: 47 checked, 0 failed$',text,re.M)
 receipt={'source':build_inputs['source'],'inputs':inputs,'inputsUnchangedDuringBuildAndRun':unchanged,'good':bool(good),'nativeExit':result,'timedOut':timed_out,'passCount':passes,'failCount':failures,'binarySHA256':hashlib.sha256((app/'Contents/MacOS/MiniPlayer').read_bytes()).hexdigest(),'coreSHA256':hashlib.sha256((root/'libBrowserCore.dylib').read_bytes()).hexdigest(),'architecture':os.uname().machine,'images':images,'driver':'Direct child owns NSApplication.run in a source-built QA bundle; actual exit code reaped. Real WebKit loopback audio and native NSButton target/actions in BrowserUI. Owned-window currentProcess compositor only, no TCC request. Not an installed universal-app or physical-input qualification.'}
 (root/'input.json').write_text(json.dumps(receipt,indent=2)+'\n')
-if not good:print('FAIL: Complete33/0 native exit0 and four authenticated owned compositor captures required',flush=True)
+if not good:print('FAIL: Complete47/0 native exit0 and four authenticated owned compositor captures required',flush=True)
 sys.exit(0 if good else 1)
 PYRUN

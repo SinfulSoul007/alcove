@@ -30,7 +30,7 @@
 
 **Files:** Create `Sources/Browser/SidebarMiniPlayer.swift`, `scripts/SidebarMiniPlayerChecks.swift`; modify `Sources/Browser/SidebarPlayback.swift`, `Sources/Browser/BrowserStore.swift`, `scripts/build.sh`.
 
-**Interfaces:** Consumes `playingSidebarTabs()`, `sidebarPlaybackView(_:)`, `SidebarPlaybackTab`; produces `SidebarMiniPlayerController(store:)` with `refresh() async`, `toggle()`, `show()`, `close()`, `invalidate(for:)`, and published `entry`, `paused`, `busy`. Store owns a lazily created controller; lifetime hooks revoke before identity/ownership removal.
+**Interfaces:** Consumes `playingSidebarTabs()`, `sidebarPlaybackView(_:)`, `SidebarPlaybackTab`; produces `SidebarMiniPlayerController(store:)` with `refresh() async`, `toggle(_:)`, `show(_:)`, `close(_:)`, `invalidate(for:)`, published opaque `target`, `paused`, `busy`, and computed `entry`. Commands require the immutable rendered target; no-argument current-session conveniences exist only in test fixtures. Store owns a lazily created controller; lifetime hooks revoke before identity/ownership removal.
 
 - [x] Add stub interface and native regression checks first: background discovery/current-page exclusion, exact selected Pause/Play, Show/Close release, profile/private isolation, navigation/disposal/transfer/shutdown revocation, late callbacks and two-player independence. Stub produces real failed assertions, not a compiler failure.
 - [x] Run `./scripts/build.sh mini-player-test` in the dedicated VM; retain RED output/count/exit.

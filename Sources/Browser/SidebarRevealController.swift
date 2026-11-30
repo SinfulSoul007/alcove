@@ -11,6 +11,8 @@ import BrowserCore
     private var panelInside = false
     private var resizing = false
     private var keyboardFocused = false
+    private var keyboardFocusSources = Set<ObjectIdentifier>()
+    private var hasKeyboardFocus: Bool { keyboardFocused || !keyboardFocusSources.isEmpty }
     private var menus = Set<ObjectIdentifier>()
     private var pending: Task<Void, Never>?
     private var scheduledToken: Int?
@@ -28,6 +30,7 @@ import BrowserCore
         enabled = value
         if !value {
             cancelPending(); state.reset(); edgeInside = false; panelInside = false; resizing = false; keyboardFocused = false
+            keyboardFocusSources.removeAll()
             publish()
         } else { reconcile() }
     }
@@ -43,8 +46,15 @@ import BrowserCore
         guard keyboardFocused != value else { return }
         keyboardFocused = value; reconcile()
     }
+    func setKeyboardFocus(_ value: Bool, source: AnyObject) {
+        guard !value || (enabled && revealed && receivesPointer) else { return }
+        let id = ObjectIdentifier(source)
+        let changed = value ? keyboardFocusSources.insert(id).inserted : keyboardFocusSources.remove(id) != nil
+        if changed { reconcile() }
+    }
     func reset() {
         cancelPending(); state.reset(); edgeInside = false; panelInside = false; resizing = false; keyboardFocused = false; menus.removeAll()
+        keyboardFocusSources.removeAll()
         publish()
     }
     private func publish() { if revealed != state.revealed { revealed = state.revealed } }
@@ -55,7 +65,7 @@ import BrowserCore
         cancelPending()
         guard enabled, !windowClosed, !hasWindow || window != nil else { state.reset(); publish(); return }
         guard !hasWindow || window?.isKeyWindow == true || !menus.isEmpty else { state.reset(); publish(); return }
-        guard !resizing, !keyboardFocused, menus.isEmpty else { return }
+        guard !resizing, !hasKeyboardFocus, menus.isEmpty else { return }
         if edgeInside && !revealed { schedule(reveal: true) }
         else if revealed && !edgeInside && !panelInside { schedule(reveal: false) }
     }
@@ -70,7 +80,7 @@ import BrowserCore
     private func complete(_ token: Int, reveal: Bool) {
         guard scheduledToken == token else { return }
         scheduledToken = nil; pending = nil
-        guard enabled, receivesPointer, !resizing, !keyboardFocused, menus.isEmpty else { return }
+        guard enabled, receivesPointer, !resizing, !hasKeyboardFocus, menus.isEmpty else { return }
         if reveal {
             guard edgeInside else { return }; state.completeReveal(token)
         } else {
