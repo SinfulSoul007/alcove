@@ -14,7 +14,7 @@ concurrency:
 jobs:
   package:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 180
     permissions:
       actions: read
       contents: read
