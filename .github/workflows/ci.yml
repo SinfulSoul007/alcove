@@ -9,13 +9,15 @@ jobs:
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-      EXPECTED_MODEL_FAILURES: '2'
+      EXPECTED_MODEL_FAILURES: '0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - name: Reap each original native fixture and retain actual results
         run: python3 -u scripts/run-audio-prefilter-checks.py
+      - name: Verify unchanged real media, native controls and owned layout
+        run: bash scripts/run-sidebar-mini-player-hosted.sh
       - name: Keep immutable inputs, actual exits and all original assertions
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -28,3 +30,7 @@ jobs:
             .build/audio-prefilter/*.log
             .build/audio-prefilter/receipt.json
             .build/audio-prefilter/generated/original-fixture-sha256.json
+            .build/mini-player-hosted/**/input.log
+            .build/mini-player-hosted/**/input.json
+            .build/mini-player-hosted/**/build-inputs.json
+            .build/mini-player-hosted/**/screenshots/**/*
