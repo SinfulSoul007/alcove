@@ -128,7 +128,7 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
                       "\(scope) \(name) retains the native toolbar and traffic-light row")
                 let before = (try await web.evaluateJavaScript("trustedClicks") as? Int) ?? -1
                 let point = web.convert(NSPoint(x: web.bounds.midX,
-                    y: web.isFlipped ? web.bounds.minY + 13 : web.bounds.maxY - 13), to: nil)
+                    y: web.isFlipped ? web.bounds.minY + 3 : web.bounds.maxY - 3), to: nil)
                 click(point)
                 for _ in 0..<60 {
                     if ((try? await web.evaluateJavaScript("trustedClicks") as? Int) ?? -1) == before + 1 { break }
