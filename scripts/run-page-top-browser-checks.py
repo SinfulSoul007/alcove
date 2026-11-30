@@ -46,7 +46,7 @@ for path in sorted((root/'captures').glob('*-window.json')):
     assert hashlib.sha256(png.read_bytes()).hexdigest()==record['sha256']
     images.append({'receipt':str(path.relative_to(root)),'sha256':record['sha256']})
 expected_names=all('removes redundant pinned page clearance' in name or 'Find is visible immediately below' in name for name in browser['failures'])
-good=browser['exit']==(1 if expected else 0) and not browser['timedOut'] and len(browser['failures'])==expected and expected_names and re.search(r'^Page top browser checks: 54 checked, '+str(expected)+r' failed$',browser['log'],re.M) is not None and fullscreen['exit']==0 and not fullscreen['timedOut'] and not fullscreen['failures'] and fullscreen['passes']>0 and unchanged and len(images)==10
+good=browser['exit']==(1 if expected else 0) and not browser['timedOut'] and len(browser['failures'])==expected and expected_names and re.search(r'^Page top browser checks: 56 checked, '+str(expected)+r' failed$',browser['log'],re.M) is not None and fullscreen['exit']==0 and not fullscreen['timedOut'] and not fullscreen['failures'] and fullscreen['passes']>0 and unchanged and len(images)==10
 browser.pop('log');fullscreen.pop('log')
 record={'source':source,'inputs':inputs,'inputsUnchanged':unchanged,'expectedFailures':expected,'browser':browser,'fullscreen':fullscreen,'images':images,'good':good,'binarySHA256':hashlib.sha256((mac/'PageTopBrowser').read_bytes()).hexdigest(),'scope':'Source-built complete production primary windows; no ordinary installed-app, physical-input or whole-browser certification.'}
 (root/'receipt.json').write_text(json.dumps(record,indent=2)+'\n')

@@ -39,6 +39,11 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
         }
         func exercise(isPrivate: Bool) async throws {
             let scope = isPrivate ? "private" : "normal"
+            let savedWidth = UserDefaults.standard.object(forKey: "sidebarWidth")
+            defer {
+                if let savedWidth { UserDefaults.standard.set(savedWidth, forKey: "sidebarWidth") }
+                else { UserDefaults.standard.removeObject(forKey: "sidebarWidth") }
+            }
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.PageTop." + UUID().uuidString)
             let key = SymmetricKey(size: .bits256)
             var keyReads = 0
@@ -62,6 +67,14 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
                 owner.shutdown(); store.shutdown(); try? FileManager.default.removeItem(at: root)
             }
             window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+            func click(_ point: NSPoint) {
+                for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    let event = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1)!
+                    NSApp.postEvent(event, atStart: false)
+                }
+            }
             web.loadHTMLString("""
             <!doctype html><title>Owned page top</title>
             <style>html,body{margin:0;font:18px system-ui;background:#fafafa}button{display:block;height:26px;width:100%;margin:0;border:0;background:#f500ac;color:white}input{margin:24px}p{padding:24px}</style>
@@ -83,6 +96,9 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
                 ("repinned-wide", true, 360.0, NSSize(width: 1180, height: 750))
             ] {
                 store.windowSidebarWidth = width; store.sidebarVisible = pinned
+                // Private single windows retain the public saved-width path;
+                // normal grouped windows use their per-window width above.
+                UserDefaults.standard.set(width, forKey: "sidebarWidth")
                 window.setContentSize(size); try await settle(window)
                 let rect = content.convert(web.bounds, from: web)
                 let top = content.isFlipped ? rect.minY - content.bounds.minY : content.bounds.maxY - rect.maxY
@@ -102,12 +118,7 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
                 let before = (try await web.evaluateJavaScript("trustedClicks") as? Int) ?? -1
                 let point = web.convert(NSPoint(x: web.bounds.midX,
                     y: web.isFlipped ? web.bounds.minY + 13 : web.bounds.maxY - 13), to: nil)
-                for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                    let event = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                        context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1)!
-                    NSApp.postEvent(event, atStart: false)
-                }
+                click(point)
                 for _ in 0..<60 {
                     if ((try? await web.evaluateJavaScript("trustedClicks") as? Int) ?? -1) == before + 1 { break }
                     try await Task.sleep(for: .milliseconds(20))
@@ -134,6 +145,21 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
             let pageTopWithFind = content.isFlipped ? findRect.minY - content.bounds.minY : content.bounds.maxY - findRect.maxY
             check(abs(pageTopWithFind - lastPinnedTop - 44) <= 1,
                   "\(scope) Find reserves exactly its own row above the existing page")
+            if let find {
+                click(find.convert(NSPoint(x: find.bounds.midX, y: find.bounds.midY), to: nil))
+                try await Task.sleep(for: .milliseconds(100))
+                for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                    let event = NSEvent.keyEvent(with: kind, location: .zero, modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, characters: "page", charactersIgnoringModifiers: "page", isARepeat: false, keyCode: 0)!
+                    NSApp.postEvent(event, atStart: false)
+                }
+                for _ in 0..<60 {
+                    if store.findText == "page" { break }
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            }
+            check(store.findText == "page", "\(scope) Find accepts actual native click and keyboard input")
             if let directory = ProcessInfo.processInfo.environment["ALCOVE_CLEARANCE_OUTPUT"] {
                 try await MiniPlayerOwnedWindowCapture.capture(window, kind: "\(scope)-find", directory: directory)
             }
