@@ -22,6 +22,7 @@ struct SidebarMiniPlayerTarget: Identifiable {
     private var pauseIntent = false
     private var generation = UUID()
     private var completionDeadline: Task<Void, Never>?
+    private var resumePendingUntil: ContinuousClock.Instant?
 
     init(store: BrowserStore) { self.store = store }
 
@@ -32,8 +33,11 @@ struct SidebarMiniPlayerTarget: Identifiable {
             invalidate()
         }
         guard !busy, !paused else { return }
+        // Keep an owned Play stable while cached audio evidence updates.
+        if let deadline = resumePendingUntil, ContinuousClock.now < deadline { return }
+        resumePendingUntil = nil
         let profile = store.activeProfileID, token = generation
-        let players = await store.playingSidebarTabs()
+        let players = await store.playingSidebarTabs(audibleOnly: true)
         guard !Task.isCancelled, token == generation, profile == store.activeProfileID else { return }
         let background = players.filter { !store.visiblePaneIDs.contains($0.owningTabID) }
         // Keep the selected player stable when another page starts audio.
@@ -57,6 +61,7 @@ struct SidebarMiniPlayerTarget: Identifiable {
         // Resume consumes our hold when it is issued, even if WebKit replies
         // later. Teardown must never resume the same suspension twice.
         suspendedWeb = target ? web : nil
+        resumePendingUntil = target ? nil : ContinuousClock.now.advanced(by: .seconds(2))
         completionDeadline?.cancel()
         completionDeadline = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -101,6 +106,7 @@ struct SidebarMiniPlayerTarget: Identifiable {
         let previous = entry, held = suspendedWeb, keepPaused = stop || pauseIntent
         completionDeadline?.cancel(); completionDeadline = nil
         trackedWeb = nil; suspendedWeb = nil; pauseIntent = false
+        resumePendingUntil = nil
         if target != nil { target = nil }
         if paused { paused = false }
         if busy { busy = false }

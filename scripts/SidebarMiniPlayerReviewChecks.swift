@@ -5,6 +5,7 @@ import BrowserCore
 
 @MainActor private final class ReviewPlayerWebView: WKWebView {
     var state: WKMediaPlaybackState = .playing
+    @objc(_isPlayingAudio) func testCachedAudioState() -> Bool { state == .playing }
     var suspensions: [Bool] = []
     var pauses = 0
     var delayResume = false

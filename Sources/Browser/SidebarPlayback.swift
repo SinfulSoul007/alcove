@@ -13,7 +13,7 @@ struct SidebarPlaybackTab: Identifiable, Equatable {
 }
 
 extension BrowserStore {
-    func playingSidebarTabs() async -> [SidebarPlaybackTab] {
+    func playingSidebarTabs(audibleOnly: Bool = false) async -> [SidebarPlaybackTab] {
         let profile = activeProfileID
         guard canShowSidebarPlayback(for: profile) else { return [] }
         let captureTabs = easelLivePages.values.sorted { $0.id.uuidString < $1.id.uuidString }.map(\.tab)
@@ -46,9 +46,10 @@ extension BrowserStore {
                 })
             }
             for (entry, web) in requests {
-                web.requestMediaPlaybackState { state in
+                web.requestMediaPlaybackState { [weak web] state in
                     guard !finished, pending.remove(entry.id) != nil else { return }
-                    if state == .playing { playing.insert(entry.id) }
+                    let active = audibleOnly ? web.flatMap { SidebarAudioState.playing(in: $0) } == true : state == .playing
+                    if active { playing.insert(entry.id) }
                     if pending.isEmpty { finish() }
                 }
             }

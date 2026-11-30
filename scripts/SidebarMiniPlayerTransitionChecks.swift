@@ -8,6 +8,7 @@ import BrowserCore
 
 private enum MiniTransitionError: Error { case timeout(String), image, baselineText }
 @MainActor private final class TransitionPlayerWebView: WKWebView {
+    @objc(_isPlayingAudio) func testCachedAudioState() -> Bool { true }
     override var url: URL? { URL(string: "about:blank") }
     override func requestMediaPlaybackState(completionHandler: @escaping @MainActor (WKMediaPlaybackState) -> Void) { completionHandler(.playing) }
 }

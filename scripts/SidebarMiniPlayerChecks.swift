@@ -5,11 +5,15 @@ import CryptoKit
 
 /// Native API boundary spy; actual decoded playback is a separate required
 /// WebKit-media test. These cases exercise real store/controller lifetimes.
-@MainActor private final class MiniPlayerWebView: WKWebView {
+@MainActor private class MiniPlayerWebView: WKWebView {
     var state: WKMediaPlaybackState = .playing
     var suspensions: [Bool] = []
     var pauses = 0
     var delaySuspension = false
+    var audibleOverride: Bool?
+    // Independent cached evidence; the public enum can describe an idle
+    // element as playing or mixed HTML/Web Audio as paused.
+    @objc(_isPlayingAudio) func testCachedAudioState() -> Bool { audibleOverride ?? (state == .playing) }
     var reply: (@MainActor @Sendable () -> Void)?
     var fixtureURL = URL(string: "about:blank")!
     override var url: URL? { fixtureURL }
@@ -24,6 +28,13 @@ import CryptoKit
     }
 }
 
+@MainActor private final class UnavailableMiniPlayerWebView: MiniPlayerWebView {
+    nonisolated override func responds(to selector: Selector!) -> Bool {
+        if selector == NSSelectorFromString("_isPlayingAudio") { return false }
+        return super.responds(to: selector)
+    }
+}
+
 @main struct SidebarMiniPlayerChecks {
     @MainActor static func main() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited); setbuf(stdout, nil)
@@ -33,10 +44,10 @@ import CryptoKit
         guard await owned.cleanup() else { exit(1) }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.MiniPlayer." + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        func fixture() -> (BrowserStore, UUID, MiniPlayerWebView, UUID, MiniPlayerWebView) {
+        func fixture(sourceWeb: MiniPlayerWebView? = nil) -> (BrowserStore, UUID, MiniPlayerWebView, UUID, MiniPlayerWebView) {
             let store = BrowserStore(isPrivate: true, dataRoot: root, keyProvider: { _ in fatalError("Private player requested a key") })
             let first = store.newTab(), second = store.newTab()
-            let firstWeb = MiniPlayerWebView(), secondWeb = MiniPlayerWebView()
+            let firstWeb = sourceWeb ?? MiniPlayerWebView(), secondWeb = MiniPlayerWebView()
             store.registerView(firstWeb, for: first, profile: BrowserProfile.defaultID)
             store.registerView(secondWeb, for: second, profile: BrowserProfile.defaultID)
             secondWeb.state = .none
@@ -163,6 +174,40 @@ import CryptoKit
             check(player.entry == nil && web.pauses == 1 && web.state == .paused && web.suspensions == [true, false]
                   && store.documentIdentity(for: web) === original,
                   "A same-document address change releases the browser hold without restarting user-paused audio")
+        }
+        do {
+            let (store, _, web, _, _) = fixture(); defer { store.shutdown() }
+            web.state = .playing; web.audibleOverride = false
+            await store.sidebarMiniPlayer.refresh()
+            check(store.sidebarMiniPlayer.entry == nil,
+                  "A native-playing enum without actual cached audio cannot publish an idle media card")
+        }
+        do {
+            let (store, first, web, _, _) = fixture(); defer { store.shutdown() }
+            web.state = .paused; web.audibleOverride = true
+            await store.sidebarMiniPlayer.refresh()
+            check(store.sidebarMiniPlayer.entry?.id == first,
+                  "Actual cached audio discovers mixed running Web Audio even when the public enum says paused")
+        }
+        do {
+            let unsupported = UnavailableMiniPlayerWebView()
+            let (store, _, _, _, _) = fixture(sourceWeb: unsupported); defer { store.shutdown() }
+            await store.sidebarMiniPlayer.refresh()
+            check(store.sidebarMiniPlayer.entry == nil,
+                  "An unavailable audio capability cannot be replaced with the ambiguous native-playing enum")
+        }
+        do {
+            let (store, first, web, _, _) = fixture(); defer { store.shutdown() }
+            let player = store.sidebarMiniPlayer
+            await player.refresh(); player.toggle()
+            web.audibleOverride = false; player.toggle()
+            await player.refresh()
+            check(player.entry?.id == first && !player.paused && !player.busy && web.suspensions == [true, false],
+                  "An owned Play retains its card while the asynchronous cached audio flag catches up")
+            try await Task.sleep(for: .milliseconds(2100))
+            await player.refresh()
+            check(player.entry == nil && !player.busy,
+                  "A missing audio flag after the bounded resume interval cannot retain a silent card indefinitely")
         }
         guard await owned.cleanup() else { exit(1) }
         print("Sidebar Mini Player checks: \(checks) checked, \(failures) failed")

@@ -5,6 +5,7 @@ struct SidebarPlaybackButton: View {
     @State private var visible = false
 
     var body: some View {
+        if SidebarAudioState.isAvailable {
         Button { visible.toggle() } label: {
             Image(systemName: "waveform")
                 .font(.system(size: 12, weight: .medium))
@@ -13,11 +14,12 @@ struct SidebarPlaybackButton: View {
         }
         .buttonStyle(.plain)
         .opacity(0.65)
-        .help("Playing Tabs")
-        .accessibilityLabel("Playing Tabs")
+        .help("Audio Tabs")
+        .accessibilityLabel("Audio Tabs")
         .popover(isPresented: $visible, arrowEdge: .bottom) {
             SidebarPlaybackPopover(store: store) { visible = false }
                 .id(store.activeProfileID)
+        }
         }
     }
 }
@@ -30,11 +32,11 @@ private struct SidebarPlaybackPopover: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Playing Tabs").font(.headline).accessibilityAddTraits(.isHeader)
+            Text("Audio Tabs").font(.headline).accessibilityAddTraits(.isHeader)
             if !hasSample {
                 ProgressView().controlSize(.small).accessibilityLabel("Checking playback")
             } else if entries.isEmpty {
-                Text("No audio or video playing").foregroundStyle(.secondary)
+                Text("No audio playing").foregroundStyle(.secondary)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
@@ -61,7 +63,7 @@ private struct SidebarPlaybackPopover: View {
         .frame(width: 310, alignment: .leading)
         .task {
             while !Task.isCancelled {
-                let current = await store.playingSidebarTabs()
+                let current = await store.playingSidebarTabs(audibleOnly: true)
                 guard !Task.isCancelled else { return }
                 if entries != current { entries = current }
                 hasSample = true

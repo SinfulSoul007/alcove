@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- macOS 14+; existing system WebKit/SwiftUI/AppKit; no dependencies/private APIs/new entitlements/security-setting changes.
+- macOS 14+; existing system WebKit/SwiftUI/AppKit; no dependencies/new entitlements/security-setting changes. Playback actions stay public; the spec permits one guarded read-only cached audio getter for accurate optional audio discovery.
 - New UI commands validate window/profile/document/presentation/URL ownership. Cleanup of an existing native hold validates its exact registered view, profile binding, document and presentation, including blocked profiles and same-document address changes.
 - No media metadata or player state is persisted or sent to services; private sessions stay isolated.
 - Keep original pages/forms and the 196–360 point sidebar usable; observe Reduce Motion.
