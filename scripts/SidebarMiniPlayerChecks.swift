@@ -1,0 +1,136 @@
+import AppKit
+import WebKit
+import BrowserCore
+import CryptoKit
+
+/// Native API boundary spy; actual decoded playback is a separate required
+/// WebKit-media test. These cases exercise real store/controller lifetimes.
+@MainActor private final class MiniPlayerWebView: WKWebView {
+    var state: WKMediaPlaybackState = .playing
+    var suspensions: [Bool] = []
+    var pauses = 0
+    var delaySuspension = false
+    var reply: (@MainActor @Sendable () -> Void)?
+    override var url: URL? { URL(string: "about:blank") }
+    override func requestMediaPlaybackState(completionHandler: @escaping @MainActor (WKMediaPlaybackState) -> Void) { completionHandler(state) }
+    override func setAllMediaPlaybackSuspended(_ suspended: Bool, completionHandler: (@MainActor @Sendable () -> Void)? = nil) {
+        suspensions.append(suspended)
+        state = suspended ? .suspended : (pauses == 0 ? .playing : .paused)
+        if delaySuspension && suspended { reply = completionHandler } else { completionHandler?() }
+    }
+    override func pauseAllMediaPlayback(completionHandler: (@MainActor @Sendable () -> Void)? = nil) {
+        pauses += 1; state = .paused; completionHandler?()
+    }
+}
+
+@main struct SidebarMiniPlayerChecks {
+    @MainActor static func main() async throws {
+        NSApplication.shared.setActivationPolicy(.prohibited); setbuf(stdout, nil)
+        var checks = 0, failures = 0
+        func check(_ value: Bool, _ name: String) { checks += 1; print("\(value ? "PASS" : "FAIL"): \(name)"); if !value { failures += 1 } }
+        let owned = try OwnedWebsiteStores()
+        guard await owned.cleanup() else { exit(1) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.MiniPlayer." + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func fixture() -> (BrowserStore, UUID, MiniPlayerWebView, UUID, MiniPlayerWebView) {
+            let store = BrowserStore(isPrivate: true, dataRoot: root, keyProvider: { _ in fatalError("Private player requested a key") })
+            let first = store.newTab(), second = store.newTab()
+            let firstWeb = MiniPlayerWebView(), secondWeb = MiniPlayerWebView()
+            store.registerView(firstWeb, for: first, profile: BrowserProfile.defaultID)
+            store.registerView(secondWeb, for: second, profile: BrowserProfile.defaultID)
+            secondWeb.state = .none
+            return (store, first, firstWeb, second, secondWeb)
+        }
+        do {
+            let (store, first, web, second, other) = fixture(); defer { store.shutdown() }
+            let player = store.sidebarMiniPlayer
+            await player.refresh()
+            check(player.entry?.id == first, "A background playing page appears in the window-local Mini Player")
+            check(player.entry?.profileID == store.activeProfileID && !player.paused && !player.busy, "Discovery records the active profile and starts in playing state")
+            player.toggle()
+            check(web.suspensions == [true] && other.suspensions.isEmpty && player.paused && !player.busy, "Pause suspends only the captured native page and retains a Play action")
+            await player.refresh()
+            check(player.entry?.id == first && player.paused, "Refreshing the inventory retains the user-paused page")
+            player.toggle()
+            check(web.suspensions == [true, false] && web.pauses == 0 && !player.paused && web.state == .playing, "Play releases that page's suspension without pausing or replacing its document")
+            store.select(first); await player.refresh()
+            check(player.entry == nil && store.views[first] === web, "Selecting the media page removes its background card without replacing the live page")
+            store.select(second); other.state = .playing
+            await player.refresh(); player.toggle(); player.close()
+            check(player.entry == nil && !player.busy && web.pauses == 1 && web.suspensions.suffix(2) == [true, false], "Closing a paused player preserves pause intent and releases the native suspension")
+            await player.refresh()
+            check(player.entry == nil && other.suspensions.isEmpty && other.pauses == 0, "The current page and unrelated player are never adopted or paused by Close")
+            check(!FileManager.default.fileExists(atPath: root.path), "Private media discovery and actions create no normal metadata directory")
+        }
+        do {
+            let (store, first, web, _, _) = fixture(); defer { store.shutdown() }
+            let player = store.sidebarMiniPlayer
+            let document = store.documentIdentity(for: web)
+            await player.refresh(); player.toggle(); player.show()
+            check(store.focusedID == first && store.views[first] === web && store.documentIdentity(for: web) === document,
+                  "Show Tab selects the original media document and preserves its form/runtime identity")
+            check(player.entry == nil && web.pauses == 1 && web.suspensions == [true, false], "Show Tab returns a user-paused page with ordinary page controls unblocked")
+        }
+        do {
+            let (store, _, web, _, _) = fixture(); defer { store.shutdown() }
+            let player = store.sidebarMiniPlayer
+            await player.refresh(); player.toggle()
+            store.invalidateDocumentIdentity(for: web)
+            let calls = web.suspensions, pauses = web.pauses
+            player.toggle(); player.show()
+            check(player.entry == nil && calls == [true, false] && pauses == 1, "Navigation releases a paused session before replacing its document identity")
+            check(web.suspensions == calls && web.pauses == pauses, "Retained player actions cannot control the replacement document")
+        }
+        do {
+            let (store, first, web, _, _) = fixture(); defer { store.shutdown() }
+            let player = store.sidebarMiniPlayer
+            await player.refresh(); player.toggle(); store.discardView(first)
+            check(player.entry == nil && web.suspensions == [true, false], "Disposing a tab revokes its Mini Player and releases its suspension")
+        }
+        do {
+            let (store, first, web, _, _) = fixture(); defer { store.shutdown() }
+            let destination = BrowserStore(isPrivate: true); defer { destination.shutdown() }
+            let player = store.sidebarMiniPlayer
+            await player.refresh(); player.toggle()
+            let moved = store.takeRegisteredView(first, transferringTo: destination)
+            check(moved?.web === web && player.entry == nil && web.suspensions == [true, false], "Registered-view transfer releases the old window's media hold before ownership moves")
+            let calls = web.suspensions; player.toggle()
+            check(web.suspensions == calls && web.pauses == 1, "The former window cannot resume or pause a transferred page")
+        }
+        do {
+            let (store, _, web, _, _) = fixture(); defer { store.shutdown() }
+            let player = store.sidebarMiniPlayer
+            await player.refresh(); web.delaySuspension = true; player.toggle()
+            check(player.busy && !player.paused, "An unfinished native suspension cannot be displayed as a completed Pause")
+            store.invalidateDocumentIdentity(for: web)
+            web.reply?(); web.reply = nil
+            check(player.entry == nil && !player.busy && !player.paused && web.suspensions == [true, false], "A late native completion cannot resurrect a retired document or issue another suspension")
+        }
+        do {
+            let (store, _, web, _, _) = fixture()
+            let player = store.sidebarMiniPlayer
+            await player.refresh(); player.toggle(); store.shutdown()
+            check(player.entry == nil && !player.busy && web.suspensions == [true, false], "Shutdown releases window-local playback holds and clears transient UI")
+        }
+        do {
+            let key = SymmetricKey(size: .bits256)
+            let store = BrowserStore(dataRoot: root.appendingPathComponent("normal"), keyProvider: { _ in key })
+            let profile = store.activeProfileID, first = store.newTab(); _ = store.newTab()
+            let web = MiniPlayerWebView(); store.registerView(web, for: first, profile: profile)
+            let player = store.sidebarMiniPlayer
+            await player.refresh(); player.toggle()
+            let other = try store.createProfile(name: "Other player profile"); try owned.register(other)
+            await player.refresh()
+            check(store.activeProfileID == other && player.entry == nil && web.suspensions == [true, false] && web.pauses == 1,
+                  "Changing the active profile hides its former title and preserves pause while releasing the old hold")
+            let privateStore = BrowserStore(isPrivate: true)
+            await privateStore.sidebarMiniPlayer.refresh()
+            check(privateStore.sidebarMiniPlayer.entry == nil && privateStore.sidebarMiniPlayer !== player,
+                  "Normal and independent private windows never share player state")
+            privateStore.shutdown(); store.shutdown()
+        }
+        guard await owned.cleanup() else { exit(1) }
+        print("Sidebar Mini Player checks: \(checks) checked, \(failures) failed")
+        exit(failures == 0 ? 0 : 1)
+    }
+}

@@ -5,7 +5,7 @@ struct SidebarPlaybackTab: Identifiable, Equatable {
     let id: UUID
     let profileID: UUID
     let title: String
-    fileprivate let owningTabID: UUID
+    let owningTabID: UUID
     fileprivate let view: ObjectIdentifier
     fileprivate let document: UUID
     fileprivate let presentation: UUID
@@ -73,17 +73,17 @@ extension BrowserStore {
         return true
     }
 
-    private func canShowSidebarPlayback(for profile: UUID) -> Bool {
+    private func canShowSidebarPlayback(for profile: UUID, includingInactiveProfile: Bool = false) -> Bool {
         !isShuttingDown && !awaitingInitialMetadata
-            && activeProfileID == profile && !profileUnavailable(profile)
+            && (includingInactiveProfile || activeProfileID == profile) && !profileUnavailable(profile)
     }
 
-    private func sidebarPlaybackView(_ entry: SidebarPlaybackTab) -> WKWebView? {
+    func sidebarPlaybackView(_ entry: SidebarPlaybackTab, includingInactiveProfile: Bool = false) -> WKWebView? {
         let id = entry.id
         if let capture = liveCapturePage(id) {
             guard !capture.isRetiring, ownsLiveCapture(capture), capture.key.tabID == entry.owningTabID else { return nil }
         } else if entry.owningTabID != id { return nil }
-        guard canShowSidebarPlayback(for: entry.profileID), quickProfileID(id) == nil,
+        guard canShowSidebarPlayback(for: entry.profileID, includingInactiveProfile: includingInactiveProfile), quickProfileID(id) == nil,
               profileID(for: id) == entry.profileID, viewProfileIDs[id] == entry.profileID,
               (windowGroup?.presentation(tabID: entry.owningTabID, in: self) ?? .owned) == .owned,
               let web = views[id], ObjectIdentifier(web) == entry.view,

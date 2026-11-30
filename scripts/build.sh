@@ -69,6 +69,18 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+run_mini_player_checks() {
+    local generated fixture result=0
+    generated="$(mktemp -d "$MANUAL/mini-player-sources.XXXXXX")"
+    python3 scripts/prepare-easel-live-checks.py "$generated" SidebarMiniPlayerChecks QuickBrowseLifecycleChecks
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift "$generated/"*.swift -o "$MANUAL/mini-player-checks"
+    for fixture in SidebarMiniPlayerChecks QuickBrowseLifecycleChecks; do
+        "$MANUAL/mini-player-checks" "$fixture" || result=1
+    done
+    rm -rf "$generated"
+    return "$result"
+}
+if [[ "${1:-}" == "mini-player-test" ]]; then run_mini_player_checks; exit; fi
 run_easel_live_store_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/EaselLiveCaptureStoreChecks.swift -o "$MANUAL/easel-live-store-checks"
     "$MANUAL/easel-live-store-checks"
@@ -853,8 +865,7 @@ if [[ "${1:-}" == "test" ]]; then
     "$MANUAL/store-checks"
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/ProfileStoreChecks.swift -o "$MANUAL/profile-store-checks"
     "$MANUAL/profile-store-checks"
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/QuickBrowseLifecycleChecks.swift scripts/OwnedWebsiteStores.swift -o "$MANUAL/quick-lifecycle-checks"
-    "$MANUAL/quick-lifecycle-checks"
+    run_mini_player_checks
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/QuickBrowseStoreChecks.swift scripts/OwnedWebsiteStores.swift -o "$MANUAL/quick-store-checks"
     "$MANUAL/quick-store-checks"
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/QuickBrowseWindowChecks.swift -o "$MANUAL/quick-window-checks"

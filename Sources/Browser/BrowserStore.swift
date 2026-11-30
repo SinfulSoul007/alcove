@@ -10,6 +10,14 @@ enum BrowserPanel: String, Identifiable { case library, settings, appearance, up
 @MainActor
 final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     let sidebarDragID = UUID()
+    private var miniPlayerController: SidebarMiniPlayerController?
+    var sidebarMiniPlayer: SidebarMiniPlayerController {
+        if let miniPlayerController { return miniPlayerController }
+        let controller = SidebarMiniPlayerController(store: self)
+        miniPlayerController = controller
+        return controller
+    }
+    func invalidateSidebarMiniPlayer(for web: WKWebView) { miniPlayerController?.invalidate(for: web) }
     let websiteProtection:WebsiteProtectionService
     var websiteProtectionTickets:[UUID:WebsiteProtectionTicket]=[:]
     weak var windowGroup: BrowserWindowGroup?
@@ -217,6 +225,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         return identity
     }
     func invalidateDocumentIdentity(for web: WKWebView, refreshBoosts: Bool = true) {
+        invalidateSidebarMiniPlayer(for: web)
         BoostRuntime.dismissFailure(for: web, store: self)
         dismissNavigationFailure(for: web)
         clearWebsiteProcessRecovery(for: web)
@@ -255,6 +264,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         // A canceled warning restores the original address through this registration.
         cancelWebsiteProtectionTickets(for:web)
         guard views[id] === web else { return nil }
+        invalidateSidebarMiniPlayer(for: web)
         views.removeValue(forKey:id)
         let icon = siteIcons.removeValue(forKey: id)
         observations.removeValue(forKey: id)
@@ -264,6 +274,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         return (web, icon)
     }
     func transferDocumentBindings(for web: WKWebView, to destination: BrowserStore) {
+        invalidateSidebarMiniPlayer(for: web)
         BoostRuntime.dismissFailure(for: web, store: self)
         dismissNavigationFailure(for: web)
         fullscreenSelectionRequests.removeValue(forKey: ObjectIdentifier(web))
@@ -416,6 +427,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
     func shutdown() {
         guard !isShuttingDown else { return }
+        miniPlayerController?.invalidate()
         retainedEaselDrafts?.invalidate(); retainedEaselDrafts = nil
         closeEaselAssets()
         tabSelectionGeneration = UUID(); fullscreenSelectionRequests.removeAll()

@@ -186,6 +186,7 @@ extension BrowserStore {
         Task { do { try await clearProfileData(profileID) } catch { message = error.localizedDescription } }
     }
     func discardView(_ id: UUID) {
+        if let web = views[id] { invalidateSidebarMiniPlayer(for: web) }
         forgetEaselLivePage(id)
         guard let web = views.removeValue(forKey: id) else { return }
         let closing = viewProfileIDs[id].map{ClosingProfilePage(web,profileID:$0,extensionIdentifier:extensionPopupOwners.object(forKey:web).map{String($0)})}

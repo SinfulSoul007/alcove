@@ -1,0 +1,11 @@
+# Sidebar audio Mini Player
+
+The active browser goal includes Arc's background media workflow. Add a themed compact audio controller above the sidebar Space dock. It follows one actually playing, background, profile-owned page; it provides Pause/Play, Show Tab and Close. Playing Tabs remains the inventory of other players. The current page keeps its own controls. This component does not claim video picture-in-picture, track metadata/seek, full Arc parity or full extension compatibility; those requirements stay open.
+
+Implementation choice under the user's instruction to continue autonomously: use the existing native WebKit playback inventory and document/presentation/profile guards, with public `setAllMediaPlaybackSuspended` for reversible Pause/Play across child frames. A detached video/window implementation would not provide ordinary audio controls and would disturb page ownership. Page JavaScript alone cannot control cross-origin frames reliably.
+
+A per-store observable controller owns only transient UI/playback state. It weakly references its store and selected web view. Every action revalidates the captured page token. Polling selects actually playing background entries without saving or injecting page scripts. Paused entries remain available for Play. Showing the tab, closing the card, switching profiles, navigation, view transfer/disposal and shutdown release any suspension; a user-paused current document is paused normally before suspension is released, so its own controls work without unexpected playback. Changed documents must not receive stale Pause/Show actions. Late callbacks cannot republish a retired session.
+
+Normal windows and private sessions remain isolated; no media title/state is persisted, logged from real user pages, sent to a service or copied across profiles. Existing page/forms and rendering ownership remain intact. The sidebar reserves the card's measured fixed budget, supports its 196–360 point widths, theme contrast, keyboard accessibility and Reduce Motion. Empty/unsupported/failed playback yields no misleading playing control. Real page time/state tests and owned native screenshots are required before calling this feature qualified.
+
+Platform: macOS 14+ and existing system WebKit/SwiftUI/AppKit. No dependencies, private APIs, new entitlements or security-setting changes.
