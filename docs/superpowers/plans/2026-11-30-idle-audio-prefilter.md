@@ -30,4 +30,5 @@
 - [ ] Observe actual native RED in a disposable Mac, complete92 summary/exit/input hashes; no host GUI execution.
 - [ ] Add only the cached-evidence prefilter after existing ownership checks, retaining callback revalidation and default generic behavior.
 - [ ] Require native92/0 and unchanged real-media49/0 with authenticated inputs; inspect the one scoped diff in one fresh review and one fix pass if necessary.
+- [ ] Review fix pass: add the unavailable-getter query-budget assertion (model34 + review14 + lifecycle45 =93). A guard mutation that excludes only explicit false must fail exactly this new assertion; canonical code must pass93/0. Keep its source and real-media fixture bytes unchanged from the qualified49/0 run. Label count-only reporting honestly and keep the experimental runner outside the final consumer diff.
 - [ ] Commit/push the separate development branch. Full project/both-architecture/package/installed qualification remains mandatory before merge/publication; do not restart the frozen0.24 release CI.
