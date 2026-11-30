@@ -80,6 +80,12 @@ private struct OwnedWindowCaptureError: Error, CustomStringConvertible {
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
             .write(to: root.appendingPathComponent(kind + "-window.json"), options: .atomic)
         print("OWNED_WINDOW_CAPTURE_COMPLETE", kind, image.width, image.height)
+        if let parent = window.sheetParent, parent !== window {
+            // Matched supplemental observation. Keep the original child-target
+            // image and all assertions, then capture only its actual own parent.
+            print("OWNED_SHEET_PARENT_CAPTURE", kind, "sheet", window.windowNumber, "parent", parent.windowNumber)
+            try await capture(parent, kind: kind + "-in-own-parent", directory: directory)
+        }
     }
 }
 
