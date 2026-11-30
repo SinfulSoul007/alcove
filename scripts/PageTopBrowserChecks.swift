@@ -78,13 +78,16 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
             web.loadHTMLString("""
             <!doctype html><title>Owned page top</title>
             <style>html,body{margin:0;font:18px system-ui;background:#fafafa}button{display:block;height:26px;width:100%;margin:0;border:0;background:#f500ac;color:white}input{margin:24px}p{padding:24px}</style>
-            <button id="top">FIRST PAGE CONTROL</button><input id="draft" value="Retained page draft"><p>Owned normal/private production browser window.</p>
+            <button id="top">FIRST PAGE CONTROL</button><input id="draft" value="Initial page draft"><p>Owned normal/private production browser window.</p>
             <script>window.ownedPageToken=73;window.trustedClicks=0;document.getElementById('top').onclick=e=>{if(e.isTrusted)trustedClicks++};</script>
             """, baseURL: nil)
             try await eventually("ready production page") {
                 guard !web.isLoading, web.window === window else { return false }
-                return (try? await web.evaluateJavaScript("document.getElementById('draft')?.value")) as? String == "Retained page draft"
+                return (try? await web.evaluateJavaScript("document.getElementById('draft')?.value")) as? String == "Initial page draft"
             }
+            _ = try await web.evaluateJavaScript("document.getElementById('draft').value='Unsaved page draft';true")
+            check((try await web.evaluateJavaScript("document.getElementById('draft').value==='Unsaved page draft'&&document.getElementById('draft').value!==document.getElementById('draft').defaultValue") as? Bool) == true,
+                  "\(scope) starts layout checks with an edited value distinct from the HTML default")
             let identity = store.documentIdentity(for: web)
             check(web.configuration.websiteDataStore.isPersistent != isPrivate, "\(scope) owns the intended normal/private WebKit storage")
             check(window.isVisible && window.isKeyWindow, "\(scope) uses the actual shown primary browser window")
@@ -93,6 +96,7 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
                 ("pinned", true, 260.0, NSSize(width: 1000, height: 650)),
                 ("collapsed", false, 260.0, NSSize(width: 800, height: 600)),
                 ("repinned-narrow", true, 196.0, NSSize(width: 800, height: 600)),
+                ("collapsed-again", false, 196.0, NSSize(width: 800, height: 600)),
                 ("repinned-wide", true, 360.0, NSSize(width: 1180, height: 750))
             ] {
                 store.windowSidebarWidth = width; store.sidebarVisible = pinned
@@ -100,6 +104,13 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
                 // normal grouped windows use their per-window width above.
                 UserDefaults.standard.set(width, forKey: "sidebarWidth")
                 window.setContentSize(size); try await settle(window)
+                // Only this disposable QA executable supports the negative
+                // control. The ordinary run must detect an erased dirty form
+                // specifically after the second collapse, not just a reload.
+                if name == "collapsed-again",
+                   ProcessInfo.processInfo.environment["ALCOVE_CLEARANCE_TEST_MUTATION"] == "reset-draft-on-second-collapse" {
+                    _ = try await web.evaluateJavaScript("document.getElementById('draft').value=document.getElementById('draft').defaultValue;true")
+                }
                 let rect = content.convert(web.bounds, from: web)
                 let top = content.isFlipped ? rect.minY - content.bounds.minY : content.bounds.maxY - rect.maxY
                 let expectedX = pinned ? width + 8 : 8
@@ -125,7 +136,7 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
                 }
                 check((try await web.evaluateJavaScript("trustedClicks") as? Int) == before + 1,
                       "\(scope) \(name) the first page control receives trusted native mouse input")
-                let preserved = try await web.evaluateJavaScript("ownedPageToken===73&&document.getElementById('draft').value==='Retained page draft'") as? Bool
+                let preserved = try await web.evaluateJavaScript("ownedPageToken===73&&document.getElementById('draft').value==='Unsaved page draft'&&document.getElementById('draft').value!==document.getElementById('draft').defaultValue") as? Bool
                 check(store.documentIdentity(for: web) === identity && preserved == true,
                       "\(scope) \(name) preserves the document and its unsaved draft")
                 if let directory = ProcessInfo.processInfo.environment["ALCOVE_CLEARANCE_OUTPUT"] {
@@ -167,7 +178,7 @@ private enum PageTopFailure: Error { case timeout(String), missingWindow }
             }
             store.findVisible = false; try await settle(window)
             let retainedDraft = try await web.evaluateJavaScript("document.getElementById('draft').value") as? String
-            check(store.documentIdentity(for: web) === identity && retainedDraft == "Retained page draft",
+            check(store.documentIdentity(for: web) === identity && retainedDraft == "Unsaved page draft",
                   "\(scope) dismissing Find preserves the original page draft")
             check(isPrivate ? keyReads == 0 && !FileManager.default.fileExists(atPath: root.path) : keyReads > 0 && store.savingEnabled,
                   "\(scope) retains its existing metadata privacy and persistence policy")

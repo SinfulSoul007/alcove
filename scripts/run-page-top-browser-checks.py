@@ -35,7 +35,10 @@ def run(name,command,seconds,env):
             except subprocess.TimeoutExpired:child.kill();code=child.wait()
     log=(root/(name+'.log')).read_text(errors='replace');print(log,flush=True)
     return {'exit':code,'pid':child.pid,'timedOut':timed_out,'passes':len(re.findall(r'^PASS:',log,re.M)),'failures':re.findall(r'^FAIL: (.*)$',log,re.M),'log':log}
-browser=run('browser',[str(mac/'PageTopBrowser')],150,{**os.environ,'ALCOVE_CLEARANCE_OUTPUT':str(root/'captures')})
+negative_env={**os.environ,'ALCOVE_CLEARANCE_TEST_MUTATION':'reset-draft-on-second-collapse'}
+negative_env.pop('ALCOVE_CLEARANCE_OUTPUT',None)
+negative=run('dirty-draft-reset-negative',[str(mac/'PageTopBrowser')],150,negative_env)
+browser=run('browser',[str(mac/'PageTopBrowser')],150,{**os.environ,'ALCOVE_CLEARANCE_TEST_MUTATION':'','ALCOVE_CLEARANCE_OUTPUT':str(root/'captures')})
 fullscreen=run('fullscreen',[str(root/'NativeChromeFullscreen')],180,os.environ.copy())
 expected=int(os.environ.get('EXPECTED_PAGE_FAILURES','0'))
 unchanged=all(Path(p).is_file() and hashlib.sha256(Path(p).read_bytes()).hexdigest()==sha for p,sha in inputs.items())
@@ -46,9 +49,11 @@ for path in sorted((root/'captures').glob('*-window.json')):
     assert hashlib.sha256(png.read_bytes()).hexdigest()==record['sha256']
     images.append({'receipt':str(path.relative_to(root)),'sha256':record['sha256']})
 expected_names=all('removes redundant pinned page clearance' in name or 'Find is visible immediately below' in name for name in browser['failures'])
-good=browser['exit']==(1 if expected else 0) and not browser['timedOut'] and len(browser['failures'])==expected and expected_names and re.search(r'^Page top browser checks: 56 checked, '+str(expected)+r' failed$',browser['log'],re.M) is not None and fullscreen['exit']==0 and not fullscreen['timedOut'] and not fullscreen['failures'] and fullscreen['passes']>0 and unchanged and len(images)==10
-browser.pop('log');fullscreen.pop('log')
-record={'source':source,'inputs':inputs,'inputsUnchanged':unchanged,'expectedFailures':expected,'browser':browser,'fullscreen':fullscreen,'images':images,'good':good,'binarySHA256':hashlib.sha256((mac/'PageTopBrowser').read_bytes()).hexdigest(),'scope':'Source-built complete production primary windows; no ordinary installed-app, physical-input or whole-browser certification.'}
+negative_names=[scope+' '+suffix for scope in ('normal','private') for suffix in ('collapsed-again preserves the document and its unsaved draft','repinned-wide preserves the document and its unsaved draft','dismissing Find preserves the original page draft')]
+negative_good=negative['exit']==1 and not negative['timedOut'] and negative['passes']==62 and negative['failures']==negative_names and re.search(r'^Page top browser checks: 68 checked, 6 failed$',negative['log'],re.M) is not None
+good=negative_good and browser['exit']==(1 if expected else 0) and not browser['timedOut'] and len(browser['failures'])==expected and expected_names and re.search(r'^Page top browser checks: 68 checked, '+str(expected)+r' failed$',browser['log'],re.M) is not None and fullscreen['exit']==0 and not fullscreen['timedOut'] and not fullscreen['failures'] and fullscreen['passes']>0 and unchanged and len(images)==12
+browser.pop('log');fullscreen.pop('log');negative.pop('log')
+record={'source':source,'inputs':inputs,'inputsUnchanged':unchanged,'expectedFailures':expected,'negativeControl':negative,'browser':browser,'fullscreen':fullscreen,'images':images,'good':good,'binarySHA256':hashlib.sha256((mac/'PageTopBrowser').read_bytes()).hexdigest(),'scope':'Source-built complete production primary windows; no ordinary installed-app, physical-input or whole-browser certification.'}
 (root/'receipt.json').write_text(json.dumps(record,indent=2)+'\n')
-print('PAGE_TOP_QUALIFICATION',json.dumps({'good':good,'browser':browser,'fullscreen':fullscreen,'images':len(images)}),flush=True)
+print('PAGE_TOP_QUALIFICATION',json.dumps({'good':good,'negativeControl':negative,'browser':browser,'fullscreen':fullscreen,'images':len(images)}),flush=True)
 sys.exit(0 if good else 1)

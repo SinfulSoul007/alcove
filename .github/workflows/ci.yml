@@ -150,6 +150,7 @@ jobs:
           path: |
             .build/page-top-browser/*-compile.log
             .build/page-top-browser/browser.log
+            .build/page-top-browser/dirty-draft-reset-negative.log
             .build/page-top-browser/fullscreen.log
             .build/page-top-browser/receipt.json
             .build/page-top-browser/captures/*
