@@ -44,7 +44,7 @@ private enum MiniMediaError: Error { case timeout(String) }
             let observed = first >= 0 && last >= 0 && abs(last - first) > 0.025
             if !observed {
                 let dom = try await web.evaluateJavaScript("JSON.stringify({paused:document.getElementById('player').paused,time:document.getElementById('player').currentTime,readyState:document.getElementById('player').readyState,audioSession:navigator.audioSession?.state??'unsupported'})")
-                print("MINI_CLOCK_TRACE_AT_220", web.url?.path ?? "none", first, last, dom)
+                print("MINI_CLOCK_TRACE_AT_220", web.url?.path ?? "none", first, last, dom ?? "unknown")
                 if try await web.evaluateJavaScript("document.getElementById('player').paused") as? Bool == false {
                     for sample in 0..<8 {
                         try await Task.sleep(for: .milliseconds(250)); let later = try await time(web)
