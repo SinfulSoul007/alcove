@@ -96,11 +96,7 @@ class EdgeToEdgeWebHost: NSView {
         }
         removeTitlebarInset(view)
     }
-    private func fitContent() {
-        guard let view = subviews.first else { return }
-        if let web = view as? WKWebView { web.layer?.backgroundColor = web.underPageBackgroundColor.cgColor }
-        if view.frame != bounds { view.frame = bounds }
-    }
+    private func fitContent() {if let view = subviews.first,view.frame != bounds {view.frame = bounds}}
     override func layout() {super.layout();fitContent();layoutRecovery()}
     override var safeAreaInsets: NSEdgeInsets { .init(top: 0, left: 0, bottom: 0, right: 0) }
 }

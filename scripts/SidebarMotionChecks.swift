@@ -8,7 +8,7 @@ import CoreImage
 import CryptoKit
 import BrowserCore
 
-private enum MotionFailure: Error { case missingWindow, timeout(String), missingOwnedWindow }
+private enum MotionFailure: Error { case missingWindow, timeout(String), missingOwnedWindow, oracle(String) }
 
 private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     struct Sample {
@@ -20,6 +20,10 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let headerRight: Int
         let rightGap: Int
         let bottomGap: Int
+        let rightMarker: Int
+        let bottomMarker: Int
+        let width: Int
+        let height: Int
         let pixels: CVPixelBuffer?
     }
     private let lock = NSLock()
@@ -54,6 +58,7 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let stride = CVPixelBufferGetBytesPerRow(pixels)
         var edge = -1
         var pageRight = -1, pageBottom = -1, headerRight = -1
+        var rightMarker = -1, bottomMarker = -1
         if let base = CVPixelBufferGetBaseAddress(pixels)?.assumingMemoryBound(to: UInt8.self) {
             let row = Int(Double(height) * 0.55) * stride
             func isPage(_ offset: Int) -> Bool {
@@ -81,6 +86,17 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 let column = (edge + pageRight) / 2
                 for y in 0..<height where isPage(y * stride + 4 * column) { pageBottom = y }
             }
+            for x in 0..<width {
+                let p = row + 4 * x
+                if base[p + 2] > 200 && base[p + 1] < 90 && base[p] > 100 && base[p] < 220 { rightMarker = x }
+            }
+            if edge >= 0, headerRight >= edge {
+                let column = (edge + headerRight) / 2
+                for y in 0..<height {
+                    let p = y * stride + 4 * column
+                    if base[p + 2] > 200 && base[p + 1] > 100 && base[p + 1] < 180 && base[p] < 50 { bottomMarker = y }
+                }
+            }
         }
         // Copy selected pixels into our own buffer. Retaining SCStream's pool
         // buffers across frames could itself stall the stream being measured.
@@ -99,7 +115,8 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         if samples.count < 600 {
             samples.append(Sample(phase: phase, time: time, edge: edge, pageRight: pageRight, pageBottom: pageBottom,
                 headerRight: headerRight, rightGap: headerRight - pageRight,
-                bottomGap: height - 1 - bottomInset - pageBottom, pixels: snapshot))
+                bottomGap: height - 1 - bottomInset - pageBottom,
+                rightMarker: rightMarker, bottomMarker: bottomMarker, width: width, height: height, pixels: snapshot))
         }
     }
 }
@@ -162,6 +179,48 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         }
         _ = try await web.evaluateJavaScript("document.querySelector('#draft').value='Actual unsaved draft';true")
         let identity = store.documentIdentity(for: web), token = try await web.evaluateJavaScript("motionToken") as? String
+        let marked = ProcessInfo.processInfo.environment["ALCOVE_MOTION_MARKERS"] == "1"
+        var markerRightInset = 12.0, markerBottomInset = 12.0
+        if marked {
+            _ = try await web.evaluateJavaScript("""
+            (() => {
+                const right = document.createElement('div');
+                right.id = 'motionRightMarker';
+                right.style.cssText = 'position:fixed;right:12px;top:35%;height:30%;width:8px;background:#ea2eac;z-index:10;pointer-events:none';
+                const bottom = document.createElement('div');
+                bottom.id = 'motionBottomMarker';
+                bottom.style.cssText = 'position:fixed;bottom:12px;left:35%;width:30%;height:8px;background:#ff9900;z-index:10;pointer-events:none';
+                document.body.append(right,bottom); return true;
+            })()
+            """)
+            guard web.pageZoom == 1, web.magnification == 1,
+                  let calibration = try await web.evaluateJavaScript("""
+                  (() => {
+                      const c = document.documentElement;
+                      const r = document.getElementById('motionRightMarker').getBoundingClientRect();
+                      const b = document.getElementById('motionBottomMarker').getBoundingClientRect();
+                      return {innerWidth,innerHeight,clientWidth:c.clientWidth,clientHeight:c.clientHeight,
+                              scale:visualViewport.scale,right:r.right,rightWidth:r.width,bottom:b.bottom,bottomHeight:b.height};
+                  })()
+                  """) as? [String: Any],
+                  let innerWidth = calibration["innerWidth"] as? Double, let clientWidth = calibration["clientWidth"] as? Double,
+                  let innerHeight = calibration["innerHeight"] as? Double, let clientHeight = calibration["clientHeight"] as? Double,
+                  let right = calibration["right"] as? Double, let bottom = calibration["bottom"] as? Double,
+                  calibration["scale"] as? Double == 1, calibration["rightWidth"] as? Double == 8,
+                  calibration["bottomHeight"] as? Double == 8,
+                  abs(clientWidth - right - 12) <= 0.5, abs(clientHeight - bottom - 12) <= 0.5,
+                  (0...30).contains(innerWidth - clientWidth), (0...30).contains(innerHeight - clientHeight) else {
+                throw MotionFailure.oracle("Marked viewport needs unit zoom and valid literal CSS insets before capture")
+            }
+            markerRightInset += innerWidth - clientWidth
+            markerBottomInset += innerHeight - clientHeight
+            var record = calibration
+            record["pageZoom"] = web.pageZoom; record["magnification"] = web.magnification
+            record["expectedRightCSSInsetWithScrollbar"] = markerRightInset
+            record["expectedBottomCSSInsetWithScrollbar"] = markerBottomInset
+            try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
+                .write(to: output.appendingPathComponent("marker-calibration.json"), options: .atomic)
+        }
         check(window.isVisible && window.isKeyWindow, "Uses the actual shown production primary window")
         check(!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && store.appearance.animationsEnabled, "Normal sidebar motion is enabled in the disposable process")
         let dirty = try await web.evaluateJavaScript("document.querySelector('#draft').value!==document.querySelector('#draft').defaultValue") as? Bool
@@ -187,6 +246,9 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let geometryTask = Task { @MainActor in
             while !Task.isCancelled {
                 let color = web.underPageBackgroundColor.usingColorSpace(.sRGB)
+                let layerColor = web.layer?.backgroundColor
+                let layerRGBA = layerColor.flatMap { NSColor(cgColor: $0)?.usingColorSpace(.sRGB) }
+                    .map { [$0.redComponent, $0.greenComponent, $0.blueComponent, $0.alphaComponent] } ?? []
                 let rect = window.contentView?.convert(web.bounds, from: web) ?? .zero
                 nativeGeometry.append([
                     "hostTime": CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())),
@@ -195,6 +257,7 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
                     "hostBounds": NSStringFromRect(web.superview?.bounds ?? .zero),
                     "layerFrame": NSStringFromRect(web.layer?.frame ?? .zero),
                     "presentationFrame": NSStringFromRect(web.layer?.presentation()?.frame ?? .zero),
+                    "rootLayerExists": web.layer != nil, "rootLayerRGBA": layerRGBA,
                     "underPageRGBA": color.map { [$0.redComponent, $0.greenComponent, $0.blueComponent, $0.alphaComponent] } ?? [],
                     "subviews": web.subviews.map { ["class": String(describing: type(of: $0)), "frame": NSStringFromRect($0.frame)] }
                 ])
@@ -221,21 +284,44 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         await geometryTask.value
         queue.sync {}
         let (samples, errors) = observer.result()
+        guard !samples.isEmpty, samples.allSatisfy({ $0.width == configuration.width && $0.height == configuration.height }) else {
+            throw MotionFailure.oracle("Actual captured buffer dimensions differ from the declared window scale")
+        }
         check(errors.isEmpty, "Owned compositor stream stops without an asynchronous error")
         check(CGPreflightScreenCaptureAccess() == beforePermission, "Capture permission remains unchanged without requesting desktop access")
         check(keyReads == 0 && !FileManager.default.fileExists(atPath: root.path), "Private animation measurement never requests a saved-data key or writes normal metadata")
         var metrics: [[String: Any]] = []
         for phase in ["pinned-start", "hiding", "showing"] {
-            let frames = samples.filter { $0.phase == phase && $0.edge >= 0 }
+            let capturedFrames = samples.filter { $0.phase == phase }
+            let frames = capturedFrames.filter { $0.edge >= 0 }
             let intervals = zip(frames.dropFirst(), frames).map { ($0.time - $1.time) * 1000 }.sorted()
             let positions = Set(frames.map(\.edge))
             func percentile(_ fraction: Double) -> Double { intervals.isEmpty ? -1 : intervals[min(intervals.count - 1, Int(Double(intervals.count - 1) * fraction))] }
             metrics.append(["phase": phase, "frames": frames.count, "distinctPageEdges": positions.count, "firstEdge": frames.first?.edge ?? -1, "lastEdge": frames.last?.edge ?? -1, "intervalP50ms": percentile(0.5), "intervalP95ms": percentile(0.95), "maxIntervalMs": intervals.last ?? -1])
             check(!frames.isEmpty, "\(phase) supplies actual owned-window page pixels")
-            check(!frames.isEmpty && frames.allSatisfy { $0.headerRight >= 0 && $0.rightGap <= 2 },
+            check(!capturedFrames.isEmpty && capturedFrames.allSatisfy { $0.edge >= 0 && $0.headerRight >= 0 && $0.rightGap <= 2 },
                   "\(phase) paints the owned page through its actual right boundary in every compositor frame")
-            check(!frames.isEmpty && frames.allSatisfy { $0.pageBottom >= 0 && $0.bottomGap <= 2 },
+            check(!capturedFrames.isEmpty && capturedFrames.allSatisfy { $0.edge >= 0 && $0.pageBottom >= 0 && $0.bottomGap <= 2 },
                   "\(phase) paints the owned page through its fixed bottom inset in every compositor frame")
+            if marked {
+                let scale = Double(configuration.width) / 1000.0
+                func rightAligned(_ frame: MotionFrames.Sample) -> Bool {
+                    frame.headerRight >= 0 && frame.rightMarker >= 0 &&
+                    abs(Double(frame.rightMarker) - (Double(frame.headerRight) - markerRightInset * scale)) <= 2
+                }
+                func bottomAligned(_ frame: MotionFrames.Sample) -> Bool {
+                    frame.bottomMarker >= 0 &&
+                    abs(Double(frame.bottomMarker) - (Double(configuration.height - 1) - (8 + markerBottomInset) * scale)) <= 2
+                }
+                check(!capturedFrames.isEmpty && capturedFrames.allSatisfy {
+                    rightAligned($0)
+                }, "\(phase) keeps actual right-anchored document pixels aligned with the page boundary")
+                check(!capturedFrames.isEmpty && capturedFrames.allSatisfy {
+                    bottomAligned($0)
+                }, "\(phase) keeps actual bottom-anchored document pixels aligned with the page boundary")
+                check(capturedFrames.last.map { rightAligned($0) && bottomAligned($0) } == true,
+                      "\(phase) settles with both actual document markers at their independently calibrated boundaries")
+            }
         }
         let pinnedEdge = samples.last(where: { $0.phase == "pinned-start" && $0.edge >= 0 })?.edge
         let collapsedEdge = samples.last(where: { $0.phase == "hiding" && $0.edge >= 0 })?.edge
@@ -262,13 +348,17 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             images.append(["file": name, "phase": sample.phase, "presentationTime": sample.time, "pageEdge": sample.edge,
                 "pageRight": sample.pageRight, "pageBottom": sample.pageBottom, "headerRight": sample.headerRight,
                 "rightGap": sample.rightGap, "bottomGap": sample.bottomGap,
+                "rightMarker": sample.rightMarker, "bottomMarker": sample.bottomMarker,
+                "width": sample.width, "height": sample.height,
                 "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()])
         }
         try JSONSerialization.data(withJSONObject: nativeGeometry, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("native-geometry.json"), options: .atomic)
         let paintFrames = samples.map { ["phase": $0.phase, "presentationTime": $0.time, "left": $0.edge,
             "right": $0.pageRight, "bottom": $0.pageBottom, "headerRight": $0.headerRight,
-            "rightGap": $0.rightGap, "bottomGap": $0.bottomGap] as [String: Any] }
+            "rightGap": $0.rightGap, "bottomGap": $0.bottomGap,
+            "rightMarker": $0.rightMarker, "bottomMarker": $0.bottomMarker,
+            "width": $0.width, "height": $0.height] as [String: Any] }
         try JSONSerialization.data(withJSONObject: paintFrames, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("paint-frames.json"), options: .atomic)
         let record: [String: Any] = ["checks": checks, "failures": failures, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Hosted native source-built private BrowserUI, state-triggered hide/show. Not physical hardware, external input, Safari comparison or full-browser performance certification."]

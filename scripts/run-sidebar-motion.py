@@ -70,12 +70,15 @@ images = motion.get('images', [])
 images_good = bool(images) and all(hashlib.sha256((capture / record['file']).read_bytes()).hexdigest() == record['sha256'] for record in images)
 passed = len(re.findall(r'^PASS:', log, re.M))
 failed = re.findall(r'^FAIL:.*$', log, re.M)
-good = (code == 0 and not timed_out and unchanged and not failed and passed == 25
-        and motion.get('checks') == 25 and motion.get('failures') == 0
+marked = os.environ.get('ALCOVE_MOTION_MARKERS') == '1'
+expected_checks = 34 if marked else 25
+good = (code == 0 and not timed_out and unchanged and not failed and passed == expected_checks
+        and motion.get('checks') == expected_checks and motion.get('failures') == 0
         and motion.get('ownedProcessID') == child.pid and motion.get('contentScope') == 'currentProcess'
         and motion.get('permissionsRequested') is False and motion.get('screenRecordingStateUnchanged') is True
         and images_good)
 receipt = {'source': source, 'inputs': inputs, 'inputsUnchanged': unchanged,
+           'markedDocument': marked, 'expectedChecks': expected_checks,
            'nativeExit': code, 'nativeReaped': True, 'timedOut': timed_out, 'nativePID': child.pid,
            'passes': passed, 'failures': failed, 'images': images, 'good': good,
            'binarySHA256': hashlib.sha256((mac / 'SidebarMotion').read_bytes()).hexdigest(),
