@@ -65,7 +65,7 @@ button{margin:12px;padding:8px;font:18px system-ui}.row{display:flex;gap:24px;ma
 .witness-white{position:absolute;left:25%;top:25%;width:10%;height:10%;background:white}
 .witness-orange{position:absolute;left:65%;top:65%;width:10%;height:10%;background:#ff9900}
 video{display:block;width:320px;height:180px;background:black;object-fit:contain}
-video:fullscreen{width:100vw;height:100vh;box-sizing:border-box;padding:48px;margin:0;background:black;object-fit:contain}input{margin:24px}</style>
+video:fullscreen{width:100vw;height:100vh;box-sizing:border-box;padding:48px 48px 192px;margin:0;border:0;background:black;object-fit:contain;object-position:50% 50%}input{margin:24px}</style>
 <button id="enter-element" data-target="element">Fullscreen blue panel</button>
 <button id="enter-video" data-target="video">Fullscreen paused video</button>
 <div class="row"><div id="element">Owned blue panel<div class="witness-white"></div><div class="witness-orange"></div></div>
@@ -134,14 +134,14 @@ images = record.get('images', [])
 images_good = bool(images) and all(hashlib.sha256((capture / item['file']).read_bytes()).hexdigest() == item['sha256'] for item in images)
 passed = len(re.findall(r'^PASS:', log, re.M))
 failed = re.findall(r'^FAIL:.*$', log, re.M)
-good = (final_record.is_file() and record.get('completeSurfaceFlow') is True and code == 0 and not timed_out and unchanged and not failed and passed == 58
-        and record.get('checks') == 58 and record.get('failures') == 0 and len(images) == 7
+good = (final_record.is_file() and record.get('completeSurfaceFlow') is True and code == 0 and not timed_out and unchanged and not failed and passed == 60
+        and record.get('checks') == 60 and record.get('failures') == 0 and len(images) == 7
         and record.get('ownedProcessID') == child.pid and record.get('contentScope') == 'currentProcess'
         and record.get('permissionsRequested') is False and record.get('screenRecordingStateUnchanged') is True
         and images_good and record.get('independentFullscreenPixelsQualified') is True)
 receipt = {'source': source, 'inputs': inputs, 'inputsUnchanged': unchanged,
            'completeSurfaceFlow': record.get('completeSurfaceFlow') is True, 'nativeExit': code, 'nativeReaped': True, 'timedOut': timed_out, 'nativePID': child.pid,
-           'passes': passed, 'failures': failed, 'expectedChecks': 58, 'images': images, 'good': good,
+           'passes': passed, 'failures': failed, 'expectedChecks': 60, 'images': images, 'good': good,
            'independentFullscreenPixelsQualified': record.get('independentFullscreenPixelsQualified') is True,
            'binarySHA256': hashlib.sha256((mac / 'PagePaper').read_bytes()).hexdigest(),
            'sdk': sdk, 'videoSHA256': video_sha, 'optimization': '-O', 'coreWholeModuleOptimization': True,

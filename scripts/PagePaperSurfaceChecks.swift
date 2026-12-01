@@ -119,11 +119,12 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         }
         func capture(_ name: String, web: WKWebView, fullscreenTarget: String? = nil) async throws {
             guard let actual = web.window else { throw PaperSurfaceFailure.oracle("Missing actual page window") }
+            func pointInWindow(_ x:CGFloat,_ y:CGFloat)->NSPoint {
+                let local=NSPoint(x:web.bounds.minX+x,y:web.isFlipped ? web.bounds.minY+y : web.bounds.maxY-y)
+                return web.convert(local,to:nil)
+            }
             func nativeGeometry() -> [String:Any] {
-                func point(_ x:CGFloat,_ y:CGFloat)->String {
-                    let local=NSPoint(x:web.bounds.minX+x,y:web.isFlipped ? web.bounds.minY+y : web.bounds.maxY-y)
-                    return NSStringFromPoint(web.convert(local,to:nil))
-                }
+                func point(_ x:CGFloat,_ y:CGFloat)->String { NSStringFromPoint(pointInWindow(x,y)) }
                 return ["windowID":actual.windowNumber,"windowFrame":NSStringFromRect(actual.frame),
                     "contentFrame":actual.contentView.map {NSStringFromRect($0.frame)} ?? "none",
                     "contentLayoutRect":NSStringFromRect(actual.contentLayoutRect),
@@ -141,6 +142,8 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                 clientWidth:document.documentElement.clientWidth,clientHeight:document.documentElement.clientHeight,
                 visualViewport:visualViewport ? {width:visualViewport.width,height:visualViewport.height,offsetLeft:visualViewport.offsetLeft,offsetTop:visualViewport.offsetTop,scale:visualViewport.scale} : null,
                 videoRect:{x:vr.x,y:vr.y,width:vr.width,height:vr.height},videoClientWidth:v.clientWidth,videoClientHeight:v.clientHeight,
+                borderLeft:parseFloat(c.borderLeftWidth),borderRight:parseFloat(c.borderRightWidth),
+                borderTop:parseFloat(c.borderTopWidth),borderBottom:parseFloat(c.borderBottomWidth),
                 objectFit:c.objectFit,objectPosition:c.objectPosition,boxSizing:c.boxSizing,controls:v.controls,
                 fullscreenRect:r ? {x:r.x,y:r.y,width:r.width,height:r.height} : null,
                 paddingLeft:parseFloat(c.paddingLeft),paddingRight:parseFloat(c.paddingRight),
@@ -162,7 +165,8 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
             let config = SCStreamConfiguration(); config.width = 600
             config.height = Int((600*target.frame.height/target.frame.width).rounded())
             config.showsCursor = false
-            let nativeBeforeImage = nativeGeometry()
+            let nativeBeforeImage = nativeGeometry(), capturedWindowFrame = actual.frame
+            let origin = pointInWindow(0,0), unitX = pointInWindow(1,0), unitY = pointInWindow(0,1)
             let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow:target), configuration:config)
             let nativeAfterImage = nativeGeometry()
             let pageStateAfter = (try await web.evaluateJavaScript(pageScript)) as? [String:Any] ?? [:]
@@ -183,6 +187,15 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                 "method":"SCScreenshotManager.desktopIndependentWindow","contentScope":"currentProcess","permissionsRequested":false])
             try persistProgress()
             if let fullscreenTarget {
+                let nativeBracket = [nativeAfterDOM,nativeBeforeImage,nativeAfterImage,nativeAfterSecondDOM]
+                    .allSatisfy { NSDictionary(dictionary:nativeBeforeDOM).isEqual(NSDictionary(dictionary:$0)) }
+                let domBracket = NSDictionary(dictionary:pageState).isEqual(NSDictionary(dictionary:pageStateAfter))
+                let captureSizeMatches = abs(target.frame.width-capturedWindowFrame.width)<0.01 && abs(target.frame.height-capturedWindowFrame.height)<0.01
+                images[imageIndex]["geometryBracketStable"] = nativeBracket && domBracket && captureSizeMatches
+                try persistProgress()
+                guard nativeBracket,domBracket,captureSizeMatches,web.window === actual else {
+                    throw PaperSurfaceFailure.oracle("Fullscreen DOM/native/window geometry changed around the actual screenshot; pixels are not qualified")
+                }
                 guard web.pageZoom == 1, web.magnification == 1,
                       let iw = pageState["innerWidth"] as? Double, let ih = pageState["innerHeight"] as? Double,
                       let rect = pageState["fullscreenRect"] as? [String:Double],
@@ -194,10 +207,10 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                 let bitmap = NSBitmapImageRep(cgImage:image)
                 var sampleRecords:[[String:Any]] = []
                 func sample(_ x: Double, _ y: Double, matches: (NSColor)->Bool) -> Bool {
-                    let local = NSPoint(x:web.bounds.minX+x,y:web.isFlipped ? web.bounds.minY+y : web.bounds.maxY-y)
-                    let windowPoint = web.convert(local,to:nil)
-                    let px = Int((windowPoint.x/actual.frame.width*Double(image.width)).rounded())
-                    let py = Int(((actual.frame.height-windowPoint.y)/actual.frame.height*Double(image.height)).rounded())
+                    let windowPoint = NSPoint(x:origin.x+x*(unitX.x-origin.x)+y*(unitY.x-origin.x),
+                                              y:origin.y+x*(unitX.y-origin.y)+y*(unitY.y-origin.y))
+                    let px = Int((windowPoint.x/capturedWindowFrame.width*Double(image.width)).rounded())
+                    let py = Int(((capturedWindowFrame.height-windowPoint.y)/capturedWindowFrame.height*Double(image.height)).rounded())
                     var colors:[[Double]] = [], passed = px>0 && py>0 && px<image.width-1 && py<image.height-1
                     if passed {
                         for dy in -1...1 { for dx in -1...1 {
@@ -217,13 +230,22 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                     pixelCheck(sample(iw*0.7,ih*0.7) { $0.redComponent>0.7 && $0.greenComponent>0.35 && $0.greenComponent<0.8 && $0.blueComponent<0.25 },"Actual fullscreen panel paints the independent orange witness")
                 } else if fullscreenTarget == "video" {
                     guard pageState["videoWidth"] as? Int == 320,pageState["videoHeight"] as? Int == 240,
-                          ["paddingLeft","paddingRight","paddingTop","paddingBottom"].allSatisfy({ pageState[$0] as? Double == 48 }),iw>96,ih>96 else {
-                        throw PaperSurfaceFailure.oracle("Pinned320x240frame and literal48pxfullscreenpadding are required")
+                          ["paddingLeft","paddingRight","paddingTop"].allSatisfy({ pageState[$0] as? Double == 48 }),
+                          pageState["paddingBottom"] as? Double == 192,
+                          ["borderLeft","borderRight","borderTop","borderBottom"].allSatisfy({ pageState[$0] as? Double == 0 }),
+                          pageState["objectFit"] as? String == "contain",pageState["objectPosition"] as? String == "50% 50%",
+                          pageState["boxSizing"] as? String == "border-box",iw>96,ih>240 else {
+                        throw PaperSurfaceFailure.oracle("Pinned320x240frame, literal48/48/192/48padding, no border and centered contain fit are required")
                     }
                     // Hand-checked points in independently decoded WebKit frame0.12:
                     // white clock face(238,120), yellow(33,215),green(65,215),red(97,215).
-                    let scale = min((iw-96)/320,(ih-96)/240)
-                    let left = (iw-320*scale)/2, top = (ih-240*scale)/2
+                    // The controlled bottom padding keeps every known reference point above the normal native media HUD.
+                    // Object-fit uses the asymmetric content box; all4source points and RGB thresholds are unchanged.
+                    let contentWidth = iw-96, contentHeight = ih-240
+                    let scale = min(contentWidth/320,contentHeight/240)
+                    let left = 48+(contentWidth-320*scale)/2, top = 48+(contentHeight-240*scale)/2
+                    let right = left+320*scale, bottom = top+240*scale
+                    let contentMidX = 48+contentWidth/2, contentMidY = 48+contentHeight/2
                     func framePoint(_ x: Double,_ y: Double,matches:(NSColor)->Bool)->Bool { sample(left+x*scale,top+y*scale,matches:matches) }
                     pixelCheck(framePoint(238,120) { $0.redComponent>0.75 && $0.greenComponent>0.75 && $0.blueComponent>0.75 },"Actual pinned video paints its known white clock face")
                     pixelCheck(framePoint(33,215) { $0.redComponent>0.35 && $0.greenComponent>0.35 && $0.blueComponent<0.25 },"Actual pinned video paints its known yellow bar")
@@ -232,11 +254,11 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                     pixelCheck(sample(24,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its black left CSS padding")
                     pixelCheck(sample(iw-24,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its black right CSS padding")
                     if left-48>2 {
-                        pixelCheck(sample((48+left)/2,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural left aspect-ratio letterbox")
-                        pixelCheck(sample(iw-(48+left)/2,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural right aspect-ratio letterbox")
+                        pixelCheck(sample((48+left)/2,contentMidY) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural left aspect-ratio letterbox")
+                        pixelCheck(sample((right+iw-48)/2,contentMidY) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural right aspect-ratio letterbox")
                     } else if top-48>2 {
-                        pixelCheck(sample(iw*0.5,(48+top)/2) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural top aspect-ratio letterbox")
-                        pixelCheck(sample(iw*0.5,ih-(48+top)/2) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural bottom aspect-ratio letterbox")
+                        pixelCheck(sample(contentMidX,(48+top)/2) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural top aspect-ratio letterbox")
+                        pixelCheck(sample(contentMidX,(bottom+ih-192)/2) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural bottom aspect-ratio letterbox")
                     } else { throw PaperSurfaceFailure.oracle("The controlled fullscreen fixture must expose natural aspect-ratio letterboxing") }
                 } else { throw PaperSurfaceFailure.oracle("Unexpected fullscreen pixel target") }
                 images[imageIndex]["pixelSamples"] = sampleRecords
@@ -319,6 +341,7 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
 
         guard let host = peek.superview as? EdgeToEdgeWebHost else { throw PaperSurfaceFailure.environment }
         for target in ["element", "video"] {
+            let browserFrameBeforeInputReadiness = window.frame
             window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true); window.makeFirstResponder(peek)
             var lastInputBoundary = ""
             try await eventually("Fullscreen button is the actual active native hit target") {
@@ -345,6 +368,7 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                   let x = point["x"], let y = point["y"], x>0,y>0,x<peek.bounds.width,y<peek.bounds.height else { throw PaperSurfaceFailure.oracle("Fullscreen button geometry") }
             let local = NSPoint(x:peek.bounds.minX+x,y:peek.isFlipped ? peek.bounds.minY+y : peek.bounds.maxY-y)
             let location = peek.convert(local,to:nil), time = ProcessInfo.processInfo.systemUptime
+            let browserFrameBeforeFullscreen = window.frame
             for (kind,stamp,pressure) in [(NSEvent.EventType.leftMouseDown,time,1.0),(NSEvent.EventType.leftMouseUp,time+0.01,0.0)] {
                 guard let event = NSEvent.mouseEvent(with:kind,location:location,modifierFlags:[],timestamp:stamp,windowNumber:window.windowNumber,context:nil,eventNumber:kind == .leftMouseDown ? 1 : 2,clickCount:1,pressure:Float(pressure)) else { throw PaperSurfaceFailure.environment }
                 NSApp.postEvent(event,atStart:false)
@@ -367,6 +391,24 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                 peek.fullscreenState == .notInFullscreen && (peek as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true && peek.window === window && peek.superview === host
             }
             check(presentation?.isVisible == false,target + ": fullscreen return retires WebKit's actual presentation window")
+            let immediateReturnedFrame = window.frame
+            func frameRestored() -> Bool {
+                let returned = window.frame
+                return abs(returned.minX-browserFrameBeforeFullscreen.minX)<=1 && abs(returned.minY-browserFrameBeforeFullscreen.minY)<=1 &&
+                    abs(returned.width-browserFrameBeforeFullscreen.width)<=1 && abs(returned.height-browserFrameBeforeFullscreen.height)<=1
+            }
+            let returnDeadline = ContinuousClock.now.advanced(by:.seconds(12))
+            var matchingSince:ContinuousClock.Instant?, settled = false
+            while ContinuousClock.now < returnDeadline {
+                if frameRestored() && !window.inLiveResize {
+                    if matchingSince == nil { matchingSince = ContinuousClock.now }
+                    if let matchingSince, matchingSince.duration(to:ContinuousClock.now) >= .milliseconds(100) { settled = true; break }
+                } else { matchingSince = nil }
+                try await Task.sleep(for:.milliseconds(25))
+            }
+            check(settled,target + ": fullscreen return preserves the browser window frame without any user resize")
+            print("PAPER_FULLSCREEN_WINDOW_RETURN",target,"beforeReadiness",browserFrameBeforeInputReadiness,
+                  "beforeTrustedClick",browserFrameBeforeFullscreen,"immediateReturn",immediateReturnedFrame,"settledReturn",window.frame,"matched",settled)
             host.layoutSubtreeIfNeeded()
             check(peek.frame == host.bounds && peek.bounds.width>0 && peek.bounds.height>0,target + ": fullscreen returns a fitted nonzero native viewport")
             let restoredState = try await peek.evaluateJavaScript(stateScript) as? String
