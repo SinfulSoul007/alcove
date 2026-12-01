@@ -1,4 +1,4 @@
-name: Owned native border resize and fullscreen restoration
+name: Owned native edge drags and fullscreen restoration
 on:
   push:
     branches: ['diagnostic/page-paper-surfaces-025']
@@ -13,8 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: native-resize
-            source: 1d15c00d432930e3351d9043176b47cbfe286f8c
+          - variant: native-edges
+            source: 3497fc86a9f5df23cce7ca52d7082921251e772b
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
