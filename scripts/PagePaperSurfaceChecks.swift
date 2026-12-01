@@ -149,8 +149,26 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         try await paper(peek,label:"Peek")
         try await capture("peek",web:peek)
 
+        let formerPeekHost = peek.superview.map(ObjectIdentifier.init)
+        let formerPrimaryHost = primary.superview.map(ObjectIdentifier.init)
         let promotedID = try store.promotePeek(in:.primary)
-        try await eventually("Promoted page is mounted as selected tab") { store.selectedID == promotedID && store.views[promotedID] === peek && peek.window === window && peek.superview is EdgeToEdgeWebHost }
+        func promotionBoundary(_ phase: String) {
+            print("PAPER_PROMOTION_BOUNDARY",phase,
+                "selected",store.selectedID == promotedID,"registered",store.views[promotedID] === peek,
+                "current",store.currentView === peek,"hasPeek",store.primaryPeekView != nil,
+                "correctWindow",peek.window === window,"anyWindow",peek.window != nil,
+                "isEdgeHost",peek.superview is EdgeToEdgeWebHost,
+                "oldPeekHost",peek.superview.map(ObjectIdentifier.init) == formerPeekHost,
+                "oldPrimaryHost",peek.superview.map(ObjectIdentifier.init) == formerPrimaryHost,
+                "windowVisible",window.isVisible,"shuttingDown",store.isShuttingDown,
+                "fullscreen",peek.fullscreenState.rawValue,"borrowed",(peek as? SplitDropWebView)?.websiteFullscreen?.isBorrowed ?? false,
+                "frame",NSStringFromRect(peek.frame),"bounds",NSStringFromRect(peek.bounds))
+        }
+        promotionBoundary("immediate")
+        do {
+            try await eventually("Promoted page is mounted as selected tab") { store.selectedID == promotedID && store.views[promotedID] === peek && peek.window === window && peek.superview is EdgeToEdgeWebHost }
+        } catch { promotionBoundary("timeout"); throw error }
+        promotionBoundary("mounted")
         let promotedState = try await peek.evaluateJavaScript(stateScript) as? String
         check(store.primaryPeekView == nil && store.documentIdentity(for:peek) === document && promotedState == state,
               "Peek promotion preserves the same page, document and actual unsaved form")

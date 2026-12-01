@@ -132,10 +132,11 @@ good = (code == 0 and not timed_out and unchanged and not failed and passed == 4
         and record.get('checks') == 47 and record.get('failures') == 0 and len(images) == 7
         and record.get('ownedProcessID') == child.pid and record.get('contentScope') == 'currentProcess'
         and record.get('permissionsRequested') is False and record.get('screenRecordingStateUnchanged') is True
-        and images_good)
+        and images_good and record.get('independentFullscreenPixelsQualified') is True)
 receipt = {'source': source, 'inputs': inputs, 'inputsUnchanged': unchanged,
            'nativeExit': code, 'nativeReaped': True, 'timedOut': timed_out, 'nativePID': child.pid,
            'passes': passed, 'failures': failed, 'expectedChecks': 47, 'images': images, 'good': good,
+           'independentFullscreenPixelsQualified': record.get('independentFullscreenPixelsQualified') is True,
            'binarySHA256': hashlib.sha256((mac / 'PagePaper').read_bytes()).hexdigest(),
            'sdk': sdk, 'videoSHA256': video_sha, 'optimization': '-O', 'coreWholeModuleOptimization': True,
            'scope': record.get('scope', 'Native surface fixture did not complete')}
