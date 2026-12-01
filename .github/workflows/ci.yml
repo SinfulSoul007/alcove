@@ -7,7 +7,16 @@ permissions:
   contents: read
 jobs:
   surfaces:
+    name: surfaces-${{ matrix.variant }}-macos26
     runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: original
+            source: 95bab6e79250c6ed35734063ea136f0cc295d82b
+          - variant: callback
+            source: 3630385d9e9fae297fbb495d1cec24148e2da02f
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -15,6 +24,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          ref: ${{ matrix.source }}
       - name: Verify disposable native environment
         run: |
           set -euo pipefail
@@ -27,7 +37,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: page-paper-surfaces-macos26
+          name: page-paper-surfaces-macos26-${{ matrix.variant }}
           retention-days: 14
           if-no-files-found: error
           include-hidden-files: true
