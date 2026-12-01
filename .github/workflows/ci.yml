@@ -1,4 +1,4 @@
-name: Owned fullscreen original window frame trace
+name: Owned native border resize and fullscreen restoration
 on:
   push:
     branches: ['diagnostic/page-paper-surfaces-025']
@@ -13,8 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: window-trace
-            source: e439258d5e9febf3261b05f4d33b07f8230c3d5f
+          - variant: native-resize
+            source: 1d15c00d432930e3351d9043176b47cbfe286f8c
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
