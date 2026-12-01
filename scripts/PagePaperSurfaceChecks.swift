@@ -66,7 +66,7 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         func persistProgress() throws {
             let record: [String:Any] = ["checks":checks,"failures":failures,"images":images,"ownedProcessID":pid,
                 "pixelWitnesses":pixelWitnesses,"pixelFailures":pixelFailures,
-                "independentFullscreenPixelsQualified":pixelWitnesses == 9 && pixelFailures == 0,
+                "independentFullscreenPixelsQualified":pixelWitnesses == 11 && pixelFailures == 0,
                 "contentScope":"currentProcess","permissionsRequested":false,
                 "screenRecordingStateUnchanged":CGPreflightScreenCaptureAccess()==permissionBefore,"completeSurfaceFlow":false]
             try JSONSerialization.data(withJSONObject:record,options:[.prettyPrinted,.sortedKeys])
@@ -192,9 +192,17 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                     pixelCheck(framePoint(33,215) { $0.redComponent>0.35 && $0.greenComponent>0.35 && $0.blueComponent<0.25 },"Actual pinned video paints its known yellow bar")
                     pixelCheck(framePoint(65,215) { $0.greenComponent>0.35 && $0.redComponent<0.25 && $0.blueComponent<0.25 },"Actual pinned video paints its known green bar")
                     pixelCheck(framePoint(97,215) { $0.redComponent>0.35 && $0.greenComponent<0.25 && $0.blueComponent<0.25 },"Actual pinned video paints its known red bar")
-                    pixelCheck(sample(24,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its black left letterbox")
-                    pixelCheck(sample(iw-24,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its black right letterbox")
+                    pixelCheck(sample(24,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its black left CSS padding")
+                    pixelCheck(sample(iw-24,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its black right CSS padding")
+                    if left-48>2 {
+                        pixelCheck(sample((48+left)/2,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural left aspect-ratio letterbox")
+                        pixelCheck(sample(iw-(48+left)/2,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural right aspect-ratio letterbox")
+                    } else if top-48>2 {
+                        pixelCheck(sample(iw*0.5,(48+top)/2) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural top aspect-ratio letterbox")
+                        pixelCheck(sample(iw*0.5,ih-(48+top)/2) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural bottom aspect-ratio letterbox")
+                    } else { throw PaperSurfaceFailure.oracle("The controlled fullscreen fixture must expose natural aspect-ratio letterboxing") }
                 } else { throw PaperSurfaceFailure.oracle("Unexpected fullscreen pixel target") }
+                try persistProgress()
             }
 
         }
@@ -274,9 +282,26 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         guard let host = peek.superview as? EdgeToEdgeWebHost else { throw PaperSurfaceFailure.environment }
         for target in ["element", "video"] {
             window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true); window.makeFirstResponder(peek)
-            try await eventually("Fullscreen click has visible owned page focus") {
-                guard window.isKeyWindow, peek.window === window else { return false }
-                return (try? await peek.evaluateJavaScript("document.visibilityState==='visible'&&document.hasFocus()")) as? Bool == true
+            var lastInputBoundary = ""
+            try await eventually("Fullscreen button is the actual active native hit target") {
+                guard window.isKeyWindow,peek.window === window,
+                      let point = try? await peek.evaluateJavaScript("(()=>{const r=document.getElementById('enter-\(target)').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()") as? [String:Double],
+                      let x = point["x"],let y = point["y"],let root = window.contentView else { return false }
+                let local = NSPoint(x:peek.bounds.minX+x,y:peek.isFlipped ? peek.bounds.minY+y : peek.bounds.maxY-y)
+                let location = peek.convert(local,to:nil)
+                // NSView.hitTest receives its superview's coordinates.
+                let hitPoint = root.superview?.convert(location,from:nil) ?? root.convert(location,from:nil)
+                let hit = root.hitTest(hitPoint)
+                let hitsPage = hit.map { $0 === peek || $0.isDescendant(of:peek) } ?? false
+                let focused = (try? await peek.evaluateJavaScript("document.visibilityState==='visible'&&document.hasFocus()")) as? Bool == true
+                let signature = "\(NSApp.isActive) \(focused) \(hitsPage) \(hit.map {String(describing:type(of:$0))} ?? "none")"
+                if signature != lastInputBoundary {
+                    lastInputBoundary = signature
+                    print("PAPER_FULLSCREEN_INPUT_BOUNDARY",target,"appActive",NSApp.isActive,"documentFocused",focused,
+                          "hitsPage",hitsPage,"hit",hit.map {String(describing:type(of:$0))} ?? "none",
+                          "cssPoint",x,y,"windowPoint",location,"webFlipped",peek.isFlipped)
+                }
+                return NSApp.isActive && focused && hitsPage && x>0 && y>0 && x<peek.bounds.width && y<peek.bounds.height
             }
             guard let point = try await peek.evaluateJavaScript("(()=>{const r=document.getElementById('enter-\(target)').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()") as? [String:Double],
                   let x = point["x"], let y = point["y"], x>0,y>0,x<peek.bounds.width,y<peek.bounds.height else { throw PaperSurfaceFailure.oracle("Fullscreen button geometry") }
@@ -286,7 +311,13 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                 guard let event = NSEvent.mouseEvent(with:kind,location:location,modifierFlags:[],timestamp:stamp,windowNumber:window.windowNumber,context:nil,eventNumber:kind == .leftMouseDown ? 1 : 2,clickCount:1,pressure:Float(pressure)) else { throw PaperSurfaceFailure.environment }
                 NSApp.postEvent(event,atStart:false)
             }
-            try await eventually("Actual trusted activating fullscreen click") { (try? await peek.evaluateJavaScript("window.paperClick?.trusted===true&&window.paperClick?.active===true&&window.paperClick?.target==='\(target)'")) as? Bool == true }
+            do {
+                try await eventually("Actual trusted activating fullscreen click") { (try? await peek.evaluateJavaScript("window.paperClick?.trusted===true&&window.paperClick?.active===true&&window.paperClick?.target==='\(target)'")) as? Bool == true }
+            } catch {
+                let trace = try? await peek.evaluateJavaScript("JSON.stringify({click:window.paperClick,last:window.paperLastClick,result:window.paperFullscreenResult,focused:document.hasFocus(),visibility:document.visibilityState})")
+                print("PAPER_FULLSCREEN_CLICK_FAILURE",target,"windowPoint",location,"appActive",NSApp.isActive,"trace",trace ?? "unavailable")
+                throw error
+            }
             check(true,target + ": owned page receives an actual trusted activating click")
             try await eventually(target + " genuine element fullscreen") { peek.fullscreenState == .inFullscreen }
             let presentation = peek.window
@@ -313,7 +344,7 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         check(keyReads == 0 && !FileManager.default.fileExists(atPath:root.path),"Private surface checks do not request a saved-data key or write normal metadata")
         check(CGPreflightScreenCaptureAccess() == permissionBefore,"Owned-window capture leaves screen-recording permission unchanged")
         let record: [String:Any] = ["checks":checks,"failures":failures,"images":images,"ownedProcessID":pid,"completeSurfaceFlow":true,
-            "pixelWitnesses":pixelWitnesses,"pixelFailures":pixelFailures,"independentFullscreenPixelsQualified":pixelWitnesses == 9 && pixelFailures == 0,
+            "pixelWitnesses":pixelWitnesses,"pixelFailures":pixelFailures,"independentFullscreenPixelsQualified":pixelWitnesses == 11 && pixelFailures == 0,
             "contentScope":"currentProcess","permissionsRequested":false,"screenRecordingStateUnchanged":CGPreflightScreenCaptureAccess()==permissionBefore,
             "scope":"Actual source-built private BrowserUI, Peek promotion and genuine contrasting-element/paused-video fullscreen with native redraw; no host desktop input, normal profile, extension or motion certification."]
         try JSONSerialization.data(withJSONObject:record,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("surfaces.json"),options:.atomic)

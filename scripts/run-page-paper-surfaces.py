@@ -72,6 +72,7 @@ video:fullscreen{width:100vw;height:100vh;box-sizing:border-box;padding:48px;mar
 <video id="video" src="/video.mp4" preload="auto" muted playsinline></video></div>
 <input id="draft" value="Initial"><script>
 window.paperToken=crypto.randomUUID();
+document.addEventListener('click',e=>{window.paperLastClick={id:e.target.id,tag:e.target.tagName,trusted:e.isTrusted,active:navigator.userActivation.isActive};},true);
 document.querySelectorAll('button').forEach(button=>button.addEventListener('click',e=>{
  const target=e.currentTarget.dataset.target;
  window.paperClick={trusted:e.isTrusted,active:navigator.userActivation.isActive,target};
@@ -133,14 +134,14 @@ images = record.get('images', [])
 images_good = bool(images) and all(hashlib.sha256((capture / item['file']).read_bytes()).hexdigest() == item['sha256'] for item in images)
 passed = len(re.findall(r'^PASS:', log, re.M))
 failed = re.findall(r'^FAIL:.*$', log, re.M)
-good = (final_record.is_file() and record.get('completeSurfaceFlow') is True and code == 0 and not timed_out and unchanged and not failed and passed == 56
-        and record.get('checks') == 56 and record.get('failures') == 0 and len(images) == 7
+good = (final_record.is_file() and record.get('completeSurfaceFlow') is True and code == 0 and not timed_out and unchanged and not failed and passed == 58
+        and record.get('checks') == 58 and record.get('failures') == 0 and len(images) == 7
         and record.get('ownedProcessID') == child.pid and record.get('contentScope') == 'currentProcess'
         and record.get('permissionsRequested') is False and record.get('screenRecordingStateUnchanged') is True
         and images_good and record.get('independentFullscreenPixelsQualified') is True)
 receipt = {'source': source, 'inputs': inputs, 'inputsUnchanged': unchanged,
            'completeSurfaceFlow': record.get('completeSurfaceFlow') is True, 'nativeExit': code, 'nativeReaped': True, 'timedOut': timed_out, 'nativePID': child.pid,
-           'passes': passed, 'failures': failed, 'expectedChecks': 56, 'images': images, 'good': good,
+           'passes': passed, 'failures': failed, 'expectedChecks': 58, 'images': images, 'good': good,
            'independentFullscreenPixelsQualified': record.get('independentFullscreenPixelsQualified') is True,
            'binarySHA256': hashlib.sha256((mac / 'PagePaper').read_bytes()).hexdigest(),
            'sdk': sdk, 'videoSHA256': video_sha, 'optimization': '-O', 'coreWholeModuleOptimization': True,
