@@ -77,12 +77,23 @@ private enum FullscreenCloseError: Error { case timeout(String), fixture }
             try await require("actual active browser canvas") { NSApp.isActive && window.isKeyWindow && delegate.easelCanvas(in: window) != nil }
             guard let canvas = delegate.easelCanvas(in: window) else { throw FullscreenCloseError.fixture }
             let pages = try items.map { try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: $0.id), in: canvas) }
-            try await require("actual child documents") {
-                for web in pages {
-                    if web.isLoading { return false }
-                    if (try? await web.evaluateJavaScript("window.ownedDocument")) as? String == nil { return false }
+            do {
+                try await require("actual child documents") {
+                    for web in pages {
+                        if web.isLoading { return false }
+                        if (try? await web.evaluateJavaScript("window.ownedDocument")) as? String == nil { return false }
+                    }
+                    return true
                 }
-                return true
+            } catch {
+                print("OWNED_CHILD_SETUP_TIMEOUT", scope, "active", NSApp.isActive, "keyWindow", window.isKeyWindow,
+                      "uptime", ProcessInfo.processInfo.systemUptime)
+                for (index, web) in pages.enumerated() {
+                    print("OWNED_CHILD_SETUP_PAGE", index, "loading", web.isLoading, "url", web.url?.absoluteString ?? "nil",
+                          "window", web.window?.windowNumber ?? -1, "frame", NSStringFromRect(web.frame), "bounds", NSStringFromRect(web.bounds),
+                          "registered", store.liveCaptureID(for: web) != nil, "delegateOwned", web.navigationDelegate === store)
+                }
+                throw error
             }
             let web = pages[0], ids = pages.map { store.liveCaptureID(for: $0)! }, documents = pages.map { store.documentIdentity(for: $0) }
             check(pages.allSatisfy { $0.configuration.preferences.isElementFullscreenEnabled && $0.navigationDelegate === store }, "\(scope) uses production configured and registered live pages")

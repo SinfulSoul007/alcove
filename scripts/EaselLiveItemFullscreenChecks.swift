@@ -71,9 +71,20 @@ private enum ItemFullscreenError: Error { case timeout(String), fixture }
             try await require("actual active item canvas") { NSApp.isActive && window.isKeyWindow && delegate.easelCanvas(in: window) != nil }
             guard let canvas = delegate.easelCanvas(in: window) else { throw ItemFullscreenError.fixture }
             let pages = try items.map { try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: $0.id), in: canvas) }
-            try await require("actual live item documents") {
-                for web in pages { if web.isLoading { return false }; if (try? await web.evaluateJavaScript("window.ownedDocument")) as? String == nil { return false } }
-                return true
+            do {
+                try await require("actual live item documents") {
+                    for web in pages { if web.isLoading { return false }; if (try? await web.evaluateJavaScript("window.ownedDocument")) as? String == nil { return false } }
+                    return true
+                }
+            } catch {
+                print("OWNED_ITEM_SETUP_TIMEOUT", scope, "active", NSApp.isActive, "keyWindow", window.isKeyWindow,
+                      "uptime", ProcessInfo.processInfo.systemUptime)
+                for (index, web) in pages.enumerated() {
+                    print("OWNED_ITEM_SETUP_PAGE", index, "loading", web.isLoading, "url", web.url?.absoluteString ?? "nil",
+                          "window", web.window?.windowNumber ?? -1, "frame", NSStringFromRect(web.frame), "bounds", NSStringFromRect(web.bounds),
+                          "registered", store.liveCaptureID(for: web) != nil, "delegateOwned", web.navigationDelegate === store)
+                }
+                throw error
             }
             let web = pages[0], sibling = pages[1], id = store.liveCaptureID(for: pages[0])!, siblingID = store.liveCaptureID(for: pages[1])!
             let document = store.documentIdentity(for: web), siblingDocument = store.documentIdentity(for: sibling)

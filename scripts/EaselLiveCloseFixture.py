@@ -3,6 +3,7 @@
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import sys
+import time
 
 PAGE = b'''<!doctype html><meta charset="utf-8"><title>Owned capture close</title>
 <style>html,body{margin:0;width:800px;height:1600px;background:#dce7ef;font:24px system-ui}
@@ -17,6 +18,7 @@ enter.addEventListener('click',event=>{
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        print('OWNED_HTTP_REQUEST', round(time.monotonic(), 6), self.path, flush=True)
         self.send_response(200)
         self.send_header('Content-Type', 'text/html; charset=utf-8')
         self.send_header('Content-Length', str(len(PAGE)))

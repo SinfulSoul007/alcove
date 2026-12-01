@@ -252,9 +252,21 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
                   "\(scope) accepts actual WebKit snapshot pixels and the captured viewport through the real preview callback")
             check(finished && chooserFailure == nil && !coordinator.isBusy(in: editWindow) && (failedSave ? !writer.savingEnabled : writer.savingEnabled),
                   "\(scope) completes the accepted deferred publication or its real durable-save failure")
+            let returnBegan = ProcessInfo.processInfo.systemUptime
+            print("OWNED_RETURN_BEGIN", scope, "fullscreen", web.fullscreenState.rawValue,
+                  "borrowed", (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed == true,
+                  "presentationVisible", presentationWindow?.isVisible == true,
+                  "physicalWindow", web.window?.windowNumber ?? -1,
+                  "writerSaving", writer.savingEnabled, "sourceMessage", store.message ?? "nil", "editorMessage", editing.message ?? "nil")
             let physicallyReturned = await eventually(seconds: 2) {
                 web.fullscreenState == .notInFullscreen && (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true
             }
+            print("OWNED_RETURN_END", scope, "ready", physicallyReturned,
+                  "elapsedMs", (ProcessInfo.processInfo.systemUptime - returnBegan) * 1000,
+                  "fullscreen", web.fullscreenState.rawValue,
+                  "borrowed", (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed == true,
+                  "presentationVisible", presentationWindow?.isVisible == true,
+                  "physicalWindow", web.window?.windowNumber ?? -1)
             check(physicallyReturned && presentationWindow?.isVisible == false,
                   "\(scope) returns the other window's genuinely borrowed page before publication")
             try await NativeOwnedWindowCapture.capture(editWindow, kind: captureName + "-window", directory: screenshots)
