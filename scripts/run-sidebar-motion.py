@@ -17,7 +17,7 @@ tracked = subprocess.check_output(['git', 'ls-files', 'Sources', 'Resources', 's
 inputs = {name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in tracked}
 sdk = subprocess.check_output(['xcrun', '--show-sdk-path'], text=True).strip()
 flags = ['-sdk', sdk, '-target', os.uname().machine + '-apple-macosx14.0',
-         '-module-cache-path', str(root / 'cache'), '-warnings-as-errors']
+         '-module-cache-path', str(root / 'cache'), '-warnings-as-errors', '-O']
 
 def compile(name, args):
     with (root / (name + '-compile.log')).open('wb') as output:
@@ -26,7 +26,7 @@ def compile(name, args):
         print((root / (name + '-compile.log')).read_text(), flush=True)
         raise SystemExit(result.returncode)
 
-compile('core', ['-emit-module', '-emit-library', '-module-name', 'BrowserCore',
+compile('core', ['-whole-module-optimization', '-emit-module', '-emit-library', '-module-name', 'BrowserCore',
                 *map(str, sorted(Path('Sources/BrowserCore').glob('*.swift'))),
                 '-o', str(root / 'libBrowserCore.dylib'), '-emit-module-path', str(root / 'BrowserCore.swiftmodule')])
 app = root / 'Alcove Sidebar Motion QA.app'
@@ -80,6 +80,7 @@ receipt = {'source': source, 'inputs': inputs, 'inputsUnchanged': unchanged,
            'passes': passed, 'failures': failed, 'images': images, 'good': good,
            'binarySHA256': hashlib.sha256((mac / 'SidebarMotion').read_bytes()).hexdigest(),
            'metrics': motion.get('metrics', []), 'sdk': sdk,
+           'optimization': '-O', 'coreWholeModuleOptimization': True,
            'scope': motion.get('scope', 'Native experiment did not complete')}
 (root / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
 print('SIDEBAR_MOTION_QUALIFICATION', json.dumps({key: receipt[key] for key in ['good', 'nativeExit', 'passes', 'failures', 'metrics']}), flush=True)
