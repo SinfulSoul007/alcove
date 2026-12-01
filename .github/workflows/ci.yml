@@ -12,6 +12,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       ALCOVE_MOTION_MARKERS: '1'
+      ALCOVE_MOTION_GEOMETRY: 'off'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

@@ -243,7 +243,9 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         observer.setPhase("pinned-start", at: baselineTime)
         var events: [[String: Any]] = [["phase": "pinned-start", "hostTime": baselineTime, "targetPinned": true]]
         var nativeGeometry: [[String: Any]] = []
+        let geometrySamplingEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_GEOMETRY"] != "off"
         let geometryTask = Task { @MainActor in
+            guard geometrySamplingEnabled else { return }
             while !Task.isCancelled {
                 let color = web.underPageBackgroundColor.usingColorSpace(.sRGB)
                 let layerColor = web.layer?.backgroundColor
@@ -417,7 +419,7 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             check(matches(web.layer?.backgroundColor.flatMap { NSColor(cgColor: $0) }),
                   "Actual page paper survives AppKit layer redraw for " + css)
         }
-        let record: [String: Any] = ["checks": checks, "failures": failures, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Hosted native source-built private BrowserUI, state-triggered hide/show. Not physical hardware, external input, Safari comparison or full-browser performance certification."]
+        let record: [String: Any] = ["checks": checks, "failures": failures, "geometrySamplingEnabled": geometrySamplingEnabled, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Hosted native source-built private BrowserUI, state-triggered hide/show. Not physical hardware, external input, Safari comparison or full-browser performance certification."]
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("motion.json"), options: .atomic)
         print("SIDEBAR_MOTION_METRICS", String(data: try JSONSerialization.data(withJSONObject: metrics), encoding: .utf8)!)
         print("Sidebar compositor checks: \(checks) checked, \(failures) failed")
