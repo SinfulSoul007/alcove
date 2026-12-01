@@ -444,7 +444,7 @@ struct QuickBrowseUI: View {
                     Button(store.peekOpenTitle(in: .quick(id)), action: onPromotePeek).font(.system(size: 11 * appearance.textScale))
                         .disabled(!canMove).help("Move the Peek page into a Space")
                 }.padding(10).background { theme.surface }
-                WebPane(webView: web,store:store).id(ObjectIdentifier(web))
+                WebPane(webView: web,store:store,expectedPeekContext:.quick(id)).id(ObjectIdentifier(web))
             }
             .background(.background)
             .clipShape(RoundedRectangle(cornerRadius: appearance.cornerRadius + 2))

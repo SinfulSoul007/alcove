@@ -103,6 +103,7 @@ class EdgeToEdgeWebHost: NSView {
 struct WebPane: NSViewRepresentable {
     let webView: WKWebView
     var store:BrowserStore?=nil
+    var expectedPeekContext: PeekContext? = nil
     var splitDestination: BrowserSplitDropTarget?
     var splitAccent: NSColor = .controlAccentColor
 
@@ -116,7 +117,9 @@ struct WebPane: NSViewRepresentable {
     func mount(in host: EdgeToEdgeWebHost) {
         let splitHost = host as? SplitDropWebHost
         if let store {
-            guard !store.isShuttingDown, webView.navigationDelegate === store, store.profileID(for: webView) != nil else {
+            // A retiring Peek subtree can update after its page has become a tab.
+            let matchesPeek = expectedPeekContext.map { store.peekContext(for: webView) == $0 } ?? true
+            guard matchesPeek, !store.isShuttingDown, webView.navigationDelegate === store, store.profileID(for: webView) != nil else {
                 host.removeContent(webView)
                 splitHost?.bindDrop(store: nil, destination: nil, color: splitAccent)
                 return
