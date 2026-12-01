@@ -84,18 +84,20 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         }
         return result
     }
+    @MainActor static func observeOpening(_ all: [AXUIElement], in app: NSRunningApplication, stage: String) async throws {
+        guard all.contains(where: { labels($0).contains("Skip opening animation") }) else { return }
+        openingObserved = true
+        guard !openingCaptured else { return }
+        print("OWNED_INSTALLED_OPENING_OBSERVED", app.processIdentifier, stage)
+        try await capture(app, "installed-opening-active")
+        openingCaptured = true
+        await pause(450)
+        try await capture(app, "installed-opening-progress")
+    }
     @MainActor static func find(_ label: String, in app: NSRunningApplication, menus: Bool = false, window: AXUIElement? = nil, role: String? = nil) async throws -> AXUIElement {
         for _ in 0..<100 {
             let all = try nodes(app, menus: menus, window: window)
-            if all.contains(where: { labels($0).contains("Skip opening animation") }) {
-                openingObserved = true
-                if !openingCaptured {
-                    openingCaptured = true
-                    try await capture(app, "installed-opening-active")
-                    await pause(450)
-                    try await capture(app, "installed-opening-progress")
-                }
-            }
+            try await observeOpening(all, in: app, stage: "find")
             if let found = all.first(where: { element in
                 labels(element).contains(label) && (role.map { text(element, kAXRoleAttribute) == $0 } ?? true) &&
                     (label != "Continue" || attribute(element, kAXEnabledAttribute) as? Bool == true)
@@ -207,7 +209,16 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         let initialPID = app.processIdentifier
         try markOwnedPhase(app, "first-visible")
         print("OWNED_INSTALLED_LAUNCH", initialPID, "finished", app.isFinishedLaunching, "terminated", app.isTerminated, "active", app.isActive, "hidden", app.isHidden)
-        for _ in 0..<100 { if !(try nodes(app)).isEmpty { break }; await pause() }
+        for _ in 0..<100 {
+            let initialNodes = try nodes(app)
+            if !initialNodes.isEmpty {
+                // Observe the animation before unrelated captures and their
+                // fixed pause can consume its entire visible lifetime.
+                try await observeOpening(initialNodes, in: app, stage: "first-accessible-window")
+                break
+            }
+            await pause()
+        }
         let initialWindows = attribute(AXUIElementCreateApplication(initialPID), kAXWindowsAttribute) as? [AXUIElement] ?? []
         print("OWNED_INSTALLED_INITIAL_WINDOWS", initialWindows.count, "finished", app.isFinishedLaunching, "terminated", app.isTerminated, "active", app.isActive, "hidden", app.isHidden)
         try await capture(app, "installed-first-visible")
