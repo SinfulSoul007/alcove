@@ -284,6 +284,32 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         await geometryTask.value
         queue.sync {}
         let (samples, errors) = observer.result()
+        // This independent still is taken only after the stream has stopped.
+        // It cannot alter the recorded animation or its existing assertions.
+        let settledReadStart = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        let settledContent = try await SCShareableContent.currentProcess
+        guard let settledWindow = settledContent.windows.first(where: {
+            $0.windowID == CGWindowID(window.windowNumber) && $0.owningApplication?.processID == pid
+        }) else { throw MotionFailure.missingOwnedWindow }
+        let settledImage = try await SCScreenshotManager.captureImage(
+            contentFilter: SCContentFilter(desktopIndependentWindow: settledWindow), configuration: configuration)
+        guard settledImage.width == configuration.width, settledImage.height == configuration.height,
+              let settledPNG = NSBitmapImageRep(cgImage: settledImage).representation(using: .png, properties: [:]) else {
+            throw MotionFailure.oracle("Independent restored-window capture dimensions changed")
+        }
+        let settledReadEnd = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        let settledSHA = SHA256.hash(data: settledPNG).map { String(format: "%02x", $0) }.joined()
+        try settledPNG.write(to: output.appendingPathComponent("post-stream-restored.png"), options: .atomic)
+        let settledRecord: [String: Any] = ["method": "SCScreenshotManager.desktopIndependentWindow",
+            "contentScope": "currentProcess", "permissionsRequested": false,
+            "ownedProcessID": pid, "ownedWindowID": settledWindow.windowID,
+            "captureStarted": settledReadStart, "captureCompleted": settledReadEnd,
+            "lastStreamPresentation": samples.last?.time ?? -1,
+            "windowRect": NSStringFromRect(window.contentView?.convert(web.bounds, from: web) ?? .zero),
+            "width": settledImage.width, "height": settledImage.height, "sha256": settledSHA,
+            "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission]
+        try JSONSerialization.data(withJSONObject: settledRecord, options: [.prettyPrinted, .sortedKeys])
+            .write(to: output.appendingPathComponent("post-stream-restored.json"), options: .atomic)
         guard !samples.isEmpty, samples.allSatisfy({ $0.width == configuration.width && $0.height == configuration.height }) else {
             throw MotionFailure.oracle("Actual captured buffer dimensions differ from the declared window scale")
         }
@@ -352,6 +378,8 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 "width": sample.width, "height": sample.height,
                 "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()])
         }
+        images.append(["file": "post-stream-restored.png", "phase": "post-stream-restored",
+                       "presentationTime": settledReadEnd, "sha256": settledSHA])
         try JSONSerialization.data(withJSONObject: nativeGeometry, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("native-geometry.json"), options: .atomic)
         let paintFrames = samples.map { ["phase": $0.phase, "presentationTime": $0.time, "left": $0.edge,
