@@ -419,6 +419,56 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             check(matches(web.layer?.backgroundColor.flatMap { NSColor(cgColor: $0) }),
                   "Actual page paper survives AppKit layer redraw for " + css)
         }
+        // Record actual window pixels after all forty checks. Compare these
+        // against the identical fixture running the original browser sources.
+        let opacityCases: [(name: String, html: String, body: String)] = [
+            ("transparent", "transparent", "transparent"),
+            ("partial", "transparent", "rgba(255,0,0,0.5)"),
+            ("opaque-reference", "#ffffff", "rgba(255,0,0,0.5)")
+        ]
+        for item in opacityCases {
+            guard let computed = try await web.callAsyncJavaScript("""
+                document.documentElement.style.colorScheme='only light';
+                document.documentElement.style.background=html;
+                document.body.style.background=body;
+                await new Promise(requestAnimationFrame);
+                await new Promise(requestAnimationFrame);
+                return {html:getComputedStyle(document.documentElement).backgroundColor,
+                        body:getComputedStyle(document.body).backgroundColor,
+                        scheme:getComputedStyle(document.documentElement).colorScheme};
+                """, arguments: ["html": item.html, "body": item.body], contentWorld: .page) as? [String: Any] else {
+                throw MotionFailure.oracle("Opacity fixture did not return actual computed styles")
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            let content = try await SCShareableContent.currentProcess
+            guard let target = content.windows.first(where: {
+                $0.windowID == CGWindowID(window.windowNumber) && $0.owningApplication?.processID == pid
+            }) else { throw MotionFailure.missingOwnedWindow }
+            let image = try await SCScreenshotManager.captureImage(
+                contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: configuration)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            guard image.width == configuration.width, image.height == configuration.height,
+                  let center = bitmap.colorAt(x: image.width / 2, y: image.height / 2)?.usingColorSpace(.sRGB),
+                  let png = bitmap.representation(using: .png, properties: [:]) else {
+                throw MotionFailure.oracle("Opacity capture did not return actual window pixels")
+            }
+            let file = "opacity-" + item.name + ".png"
+            let sha = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
+            try png.write(to: output.appendingPathComponent(file), options: .atomic)
+            let under = web.underPageBackgroundColor.usingColorSpace(.sRGB)
+            let rootColor = web.layer?.backgroundColor.flatMap { NSColor(cgColor: $0)?.usingColorSpace(.sRGB) }
+            let opacityRecord: [String: Any] = ["case": item.name, "method": "SCScreenshotManager.desktopIndependentWindow",
+                "computedStyles": computed, "centerRGBA": [center.redComponent, center.greenComponent, center.blueComponent, center.alphaComponent],
+                "underPageRGBA": under.map { [$0.redComponent, $0.greenComponent, $0.blueComponent, $0.alphaComponent] } ?? [],
+                "rootLayerRGBA": rootColor.map { [$0.redComponent, $0.greenComponent, $0.blueComponent, $0.alphaComponent] } ?? [],
+                "nativeIsOpaque": web.isOpaque, "ownedProcessID": pid, "ownedWindowID": target.windowID,
+                "width": image.width, "height": image.height, "sha256": sha,
+                "contentScope": "currentProcess", "permissionsRequested": false,
+                "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission]
+            try JSONSerialization.data(withJSONObject: opacityRecord, options: [.prettyPrinted, .sortedKeys])
+                .write(to: output.appendingPathComponent("opacity-" + item.name + ".json"), options: .atomic)
+            images.append(["file": file, "phase": "opacity-" + item.name, "sha256": sha])
+        }
         let record: [String: Any] = ["checks": checks, "failures": failures, "geometrySamplingEnabled": geometrySamplingEnabled, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Hosted native source-built private BrowserUI, state-triggered hide/show. Not physical hardware, external input, Safari comparison or full-browser performance certification."]
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("motion.json"), options: .atomic)
         print("SIDEBAR_MOTION_METRICS", String(data: try JSONSerialization.data(withJSONObject: metrics), encoding: .utf8)!)

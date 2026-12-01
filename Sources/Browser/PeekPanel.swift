@@ -69,13 +69,6 @@ extension BrowserStore {
         page.observations = [web.observe(\.url) { _, _ in changed() }, web.observe(\.isLoading) { _, _ in changed() },
                              web.observe(\.estimatedProgress) { _, _ in changed() },
                              web.observe(\.canGoBack) { _, _ in changed() }, web.observe(\.canGoForward) { _, _ in changed() },
-                             web.observe(\.underPageBackgroundColor, options: [.new]) { [weak self, weak web, weak page] _, _ in
-                                 Task { @MainActor in
-                                     guard let self, let web, let page, !self.isShuttingDown,
-                                           self.peekState(for: web) === page else { return }
-                                     web.needsDisplay = true
-                                 }
-                             },
                              web.observe(\.cameraCaptureState) { _, _ in changed() }, web.observe(\.microphoneCaptureState) { _, _ in changed() }]
         BoostRuntime.install(on: web)
     }

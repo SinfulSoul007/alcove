@@ -56,14 +56,6 @@ final class SplitDropWebView: WKWebView {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:configuration:)") }
 
-    override func updateLayer() {
-        super.updateLayer()
-        // WebKit resets this layer to its platform control color on redraw.
-        // Keep exposed resize areas consistent with the active page instead.
-        guard isOpaque, let color = underPageBackgroundColor else { return }
-        layer?.backgroundColor = color.cgColor
-    }
-
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
         websiteFullscreen?.viewDidMove()

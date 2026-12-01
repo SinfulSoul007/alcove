@@ -788,12 +788,6 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
                 Task { @MainActor in guard let self, self.views[id] === web else { return }; self.revision += 1 }
             },
             web.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in Task { @MainActor in self?.revision += 1 } },
-            web.observe(\.underPageBackgroundColor, options: [.new]) { [weak self] web, _ in
-                Task { @MainActor in
-                    guard let self, !self.isShuttingDown, self.views[id] === web else { return }
-                    web.needsDisplay = true
-                }
-            },
             web.observe(\.isLoading, options: [.new]) { [weak self] _, _ in Task { @MainActor in self?.revision += 1 } }
         ]
         extensionBrowserStateChanged()
