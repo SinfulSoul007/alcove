@@ -60,12 +60,15 @@ if len(video) > 2_000_000 or hashlib.sha256(video).hexdigest() != video_sha:
 html = b'''<!doctype html><meta charset="utf-8"><title>Owned page paper</title>
 <style>html,body{margin:0;min-height:1800px;background:#18cd78;font:18px system-ui}
 button{margin:12px;padding:8px;font:18px system-ui}.row{display:flex;gap:24px;margin:24px;align-items:center}
-#element{width:160px;height:96px;background:#2244cc;color:white}#element:fullscreen{background:#2244cc}
+#element{position:relative;width:160px;height:96px;background:#2244cc;color:white}
+#element:fullscreen{width:100vw;height:100vh;margin:0;background:#2244cc}
+.witness-white{position:absolute;left:25%;top:25%;width:10%;height:10%;background:white}
+.witness-orange{position:absolute;left:65%;top:65%;width:10%;height:10%;background:#ff9900}
 video{display:block;width:320px;height:180px;background:black;object-fit:contain}
-video:fullscreen{background:black;object-fit:contain}input{margin:24px}</style>
+video:fullscreen{width:100vw;height:100vh;box-sizing:border-box;padding:48px;margin:0;background:black;object-fit:contain}input{margin:24px}</style>
 <button id="enter-element" data-target="element">Fullscreen blue panel</button>
 <button id="enter-video" data-target="video">Fullscreen paused video</button>
-<div class="row"><div id="element">Owned blue panel</div>
+<div class="row"><div id="element">Owned blue panel<div class="witness-white"></div><div class="witness-orange"></div></div>
 <video id="video" src="/video.mp4" preload="auto" muted playsinline></video></div>
 <input id="draft" value="Initial"><script>
 window.paperToken=crypto.randomUUID();
@@ -123,19 +126,21 @@ finally:
 log = (root / 'native.log').read_text(errors='replace')
 print(log, flush=True)
 unchanged = all(Path(p).is_file() and hashlib.sha256(Path(p).read_bytes()).hexdigest() == digest for p, digest in inputs.items())
-record = json.loads((capture / 'surfaces.json').read_text()) if (capture / 'surfaces.json').is_file() else {}
+final_record = capture / 'surfaces.json'
+progress_record = capture / 'surfaces-progress.json'
+record = json.loads(final_record.read_text()) if final_record.is_file() else (json.loads(progress_record.read_text()) if progress_record.is_file() else {})
 images = record.get('images', [])
 images_good = bool(images) and all(hashlib.sha256((capture / item['file']).read_bytes()).hexdigest() == item['sha256'] for item in images)
 passed = len(re.findall(r'^PASS:', log, re.M))
 failed = re.findall(r'^FAIL:.*$', log, re.M)
-good = (code == 0 and not timed_out and unchanged and not failed and passed == 47
-        and record.get('checks') == 47 and record.get('failures') == 0 and len(images) == 7
+good = (final_record.is_file() and record.get('completeSurfaceFlow') is True and code == 0 and not timed_out and unchanged and not failed and passed == 56
+        and record.get('checks') == 56 and record.get('failures') == 0 and len(images) == 7
         and record.get('ownedProcessID') == child.pid and record.get('contentScope') == 'currentProcess'
         and record.get('permissionsRequested') is False and record.get('screenRecordingStateUnchanged') is True
         and images_good and record.get('independentFullscreenPixelsQualified') is True)
 receipt = {'source': source, 'inputs': inputs, 'inputsUnchanged': unchanged,
-           'nativeExit': code, 'nativeReaped': True, 'timedOut': timed_out, 'nativePID': child.pid,
-           'passes': passed, 'failures': failed, 'expectedChecks': 47, 'images': images, 'good': good,
+           'completeSurfaceFlow': record.get('completeSurfaceFlow') is True, 'nativeExit': code, 'nativeReaped': True, 'timedOut': timed_out, 'nativePID': child.pid,
+           'passes': passed, 'failures': failed, 'expectedChecks': 56, 'images': images, 'good': good,
            'independentFullscreenPixelsQualified': record.get('independentFullscreenPixelsQualified') is True,
            'binarySHA256': hashlib.sha256((mac / 'PagePaper').read_bytes()).hexdigest(),
            'sdk': sdk, 'videoSHA256': video_sha, 'optimization': '-O', 'coreWholeModuleOptimization': True,

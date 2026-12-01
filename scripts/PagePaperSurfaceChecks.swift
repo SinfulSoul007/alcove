@@ -59,6 +59,19 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         let permissionBefore = CGPreflightScreenCaptureAccess()
         let pid = ProcessInfo.processInfo.processIdentifier
         var images: [[String: Any]] = []
+        var pixelWitnesses = 0, pixelFailures = 0
+        func pixelCheck(_ value: Bool, _ label: String) {
+            pixelWitnesses += 1; if !value { pixelFailures += 1 }; check(value,label)
+        }
+        func persistProgress() throws {
+            let record: [String:Any] = ["checks":checks,"failures":failures,"images":images,"ownedProcessID":pid,
+                "pixelWitnesses":pixelWitnesses,"pixelFailures":pixelFailures,
+                "independentFullscreenPixelsQualified":pixelWitnesses == 9 && pixelFailures == 0,
+                "contentScope":"currentProcess","permissionsRequested":false,
+                "screenRecordingStateUnchanged":CGPreflightScreenCaptureAccess()==permissionBefore,"completeSurfaceFlow":false]
+            try JSONSerialization.data(withJSONObject:record,options:[.prettyPrinted,.sortedKeys])
+                .write(to:output.appendingPathComponent("surfaces-progress.json"),options:.atomic)
+        }
         let stateScript = "JSON.stringify({token:paperToken,draft:document.getElementById('draft').value,dirty:document.getElementById('draft').value!==document.getElementById('draft').defaultValue,scroll:scrollY,history:history.length,href:location.href})"
 
         func prepare(_ web: WKWebView, label: String) async throws {
@@ -98,14 +111,21 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                 web.needsDisplay = true; web.displayIfNeeded()
                 check(matches(web.layer?.backgroundColor.flatMap { NSColor(cgColor:$0) }), label + " paper survives native redraw " + css)
             }
-            _ = try await web.callAsyncJavaScript("document.documentElement.style.background='#18cd78';document.body.style.background='#18cd78';await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);return true;", contentWorld: .page)
+            _ = try await web.callAsyncJavaScript("document.documentElement.style.background='#18cd78';document.body.style.background='#18cd78';return true;", contentWorld: .page)
+            try await eventually(label + " capture background") {
+                guard let c = web.underPageBackgroundColor.usingColorSpace(.sRGB) else { return false }
+                return abs(c.redComponent-24.0/255)<0.01 && abs(c.greenComponent-205.0/255)<0.01 && abs(c.blueComponent-120.0/255)<0.01
+            }
         }
         func capture(_ name: String, web: WKWebView, fullscreenTarget: String? = nil) async throws {
             guard let actual = web.window else { throw PaperSurfaceFailure.oracle("Missing actual page window") }
             guard let pageState = try await web.evaluateJavaScript("""
-            (()=>{const v=document.getElementById('video');return {paused:v.paused,seeking:v.seeking,
+            (()=>{const v=document.getElementById('video'),r=document.fullscreenElement?.getBoundingClientRect(),c=getComputedStyle(v);return {paused:v.paused,seeking:v.seeking,
                 time:v.currentTime,videoWidth:v.videoWidth,videoHeight:v.videoHeight,
-                fullscreenElement:document.fullscreenElement?.id ?? '',
+                fullscreenElement:document.fullscreenElement?.id ?? '',innerWidth,innerHeight,
+                fullscreenRect:r ? {x:r.x,y:r.y,width:r.width,height:r.height} : null,
+                paddingLeft:parseFloat(c.paddingLeft),paddingRight:parseFloat(c.paddingRight),
+                paddingTop:parseFloat(c.paddingTop),paddingBottom:parseFloat(c.paddingBottom),
                 htmlBackground:getComputedStyle(document.documentElement).backgroundColor,
                 bodyBackground:getComputedStyle(document.body).backgroundColor};})()
             """) as? [String:Any], pageState["paused"] as? Bool == true,
@@ -132,6 +152,51 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                 "ownedWindowID":target.windowID,"ownedProcessID":pid,"fullscreenState":web.fullscreenState.rawValue,
                 "nativeWindowClass":String(describing:type(of:actual)),"webBounds":NSStringFromRect(web.bounds),"pageState":pageState,
                 "method":"SCScreenshotManager.desktopIndependentWindow","contentScope":"currentProcess","permissionsRequested":false])
+            try persistProgress()
+            if let fullscreenTarget {
+                guard web.pageZoom == 1, web.magnification == 1,
+                      let iw = pageState["innerWidth"] as? Double, let ih = pageState["innerHeight"] as? Double,
+                      let rect = pageState["fullscreenRect"] as? [String:Double],
+                      let x = rect["x"], let y = rect["y"], let rw = rect["width"], let rh = rect["height"],
+                      abs(iw-web.bounds.width)<1, abs(ih-web.bounds.height)<1,
+                      abs(x)<1, abs(y)<1, abs(rw-iw)<1, abs(rh-ih)<1 else {
+                    throw PaperSurfaceFailure.oracle("Fullscreen CSS/native coordinate calibration must match the literal full-viewport fixture")
+                }
+                let bitmap = NSBitmapImageRep(cgImage:image)
+                func sample(_ x: Double, _ y: Double, matches: (NSColor)->Bool) -> Bool {
+                    let local = NSPoint(x:web.bounds.minX+x,y:web.isFlipped ? web.bounds.minY+y : web.bounds.maxY-y)
+                    let windowPoint = web.convert(local,to:nil)
+                    let px = Int((windowPoint.x/actual.frame.width*Double(image.width)).rounded())
+                    let py = Int(((actual.frame.height-windowPoint.y)/actual.frame.height*Double(image.height)).rounded())
+                    guard px>0,py>0,px<image.width-1,py<image.height-1 else { return false }
+                    for dy in -1...1 { for dx in -1...1 {
+                        guard let color = bitmap.colorAt(x:px+dx,y:py+dy)?.usingColorSpace(.sRGB),matches(color) else { return false }
+                    } }
+                    return true
+                }
+                if fullscreenTarget == "element" {
+                    pixelCheck(sample(iw*0.5,ih*0.5) { $0.blueComponent>0.55 && $0.redComponent<0.3 && $0.greenComponent<0.4 },"Actual fullscreen panel paints its literal blue center")
+                    pixelCheck(sample(iw*0.3,ih*0.3) { $0.redComponent>0.85 && $0.greenComponent>0.85 && $0.blueComponent>0.85 },"Actual fullscreen panel paints the independent white witness")
+                    pixelCheck(sample(iw*0.7,ih*0.7) { $0.redComponent>0.7 && $0.greenComponent>0.35 && $0.greenComponent<0.8 && $0.blueComponent<0.25 },"Actual fullscreen panel paints the independent orange witness")
+                } else if fullscreenTarget == "video" {
+                    guard pageState["videoWidth"] as? Int == 320,pageState["videoHeight"] as? Int == 240,
+                          ["paddingLeft","paddingRight","paddingTop","paddingBottom"].allSatisfy({ pageState[$0] as? Double == 48 }),iw>96,ih>96 else {
+                        throw PaperSurfaceFailure.oracle("Pinned320x240frame and literal48pxfullscreenpadding are required")
+                    }
+                    // Hand-checked points in independently decoded WebKit frame0.12:
+                    // white clock face(238,120), yellow(33,215),green(65,215),red(97,215).
+                    let scale = min((iw-96)/320,(ih-96)/240)
+                    let left = (iw-320*scale)/2, top = (ih-240*scale)/2
+                    func framePoint(_ x: Double,_ y: Double,matches:(NSColor)->Bool)->Bool { sample(left+x*scale,top+y*scale,matches:matches) }
+                    pixelCheck(framePoint(238,120) { $0.redComponent>0.75 && $0.greenComponent>0.75 && $0.blueComponent>0.75 },"Actual pinned video paints its known white clock face")
+                    pixelCheck(framePoint(33,215) { $0.redComponent>0.35 && $0.greenComponent>0.35 && $0.blueComponent<0.25 },"Actual pinned video paints its known yellow bar")
+                    pixelCheck(framePoint(65,215) { $0.greenComponent>0.35 && $0.redComponent<0.25 && $0.blueComponent<0.25 },"Actual pinned video paints its known green bar")
+                    pixelCheck(framePoint(97,215) { $0.redComponent>0.35 && $0.greenComponent<0.25 && $0.blueComponent<0.25 },"Actual pinned video paints its known red bar")
+                    pixelCheck(sample(24,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its black left letterbox")
+                    pixelCheck(sample(iw-24,ih*0.5) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its black right letterbox")
+                } else { throw PaperSurfaceFailure.oracle("Unexpected fullscreen pixel target") }
+            }
+
         }
 
         try await prepare(primary,label:"Registered page")
@@ -149,14 +214,27 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         try await paper(peek,label:"Peek")
         try await capture("peek",web:peek)
 
+        guard let content = window.contentView else { throw PaperSurfaceFailure.environment }
+        let expectedPrimaryRect = content.convert(primary.bounds,from:primary)
+        func hasPrimaryViewport(_ web: WKWebView) -> Bool {
+            guard web.window === window else { return false }
+            let r = content.convert(web.bounds,from:web)
+            return abs(r.minX-expectedPrimaryRect.minX)<=1 && abs(r.minY-expectedPrimaryRect.minY)<=1 &&
+                abs(r.width-expectedPrimaryRect.width)<=1 && abs(r.height-expectedPrimaryRect.height)<=1
+        }
         let formerPeekHost = peek.superview.map(ObjectIdentifier.init)
         let formerPrimaryHost = primary.superview.map(ObjectIdentifier.init)
         let promotedID = try store.promotePeek(in:.primary)
+        var lastBoundary = ""
         func promotionBoundary(_ phase: String) {
+            let r = peek.window === window ? content.convert(peek.bounds,from:peek) : .zero
+            let signature = "\(store.selectedID == promotedID) \(store.views[promotedID] === peek) \(peek.superview.map(ObjectIdentifier.init) == formerPeekHost) \(peek.window === window) \(NSStringFromRect(r))"
+            if phase == "native-update",signature == lastBoundary { return }; lastBoundary = signature
             print("PAPER_PROMOTION_BOUNDARY",phase,
                 "selected",store.selectedID == promotedID,"registered",store.views[promotedID] === peek,
                 "current",store.currentView === peek,"hasPeek",store.primaryPeekView != nil,
-                "correctWindow",peek.window === window,"anyWindow",peek.window != nil,
+                "correctWindow",peek.window === window,"anyWindow",peek.window != nil,"primaryViewport",hasPrimaryViewport(peek),
+                "actualRect",NSStringFromRect(r),"expectedRect",NSStringFromRect(expectedPrimaryRect),
                 "isEdgeHost",peek.superview is EdgeToEdgeWebHost,
                 "oldPeekHost",peek.superview.map(ObjectIdentifier.init) == formerPeekHost,
                 "oldPrimaryHost",peek.superview.map(ObjectIdentifier.init) == formerPrimaryHost,
@@ -164,14 +242,32 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                 "fullscreen",peek.fullscreenState.rawValue,"borrowed",(peek as? SplitDropWebView)?.websiteFullscreen?.isBorrowed ?? false,
                 "frame",NSStringFromRect(peek.frame),"bounds",NSStringFromRect(peek.bounds))
         }
+        let wasPosting = peek.postsFrameChangedNotifications; peek.postsFrameChangedNotifications = true
+        let frameObservation = NotificationCenter.default.addObserver(forName:NSView.frameDidChangeNotification,object:peek,queue:.main) { _ in
+            MainActor.assumeIsolated { promotionBoundary("native-frame") }
+        }
+        let windowObservation = NotificationCenter.default.addObserver(forName:NSWindow.didUpdateNotification,object:window,queue:.main) { _ in
+            MainActor.assumeIsolated { promotionBoundary("native-update") }
+        }
+        defer {
+            NotificationCenter.default.removeObserver(frameObservation); NotificationCenter.default.removeObserver(windowObservation)
+            peek.postsFrameChangedNotifications = wasPosting
+        }
         promotionBoundary("immediate")
+        var mounted = false
         do {
-            try await eventually("Promoted page is mounted as selected tab") { store.selectedID == promotedID && store.views[promotedID] === peek && peek.window === window && peek.superview is EdgeToEdgeWebHost }
-        } catch { promotionBoundary("timeout"); throw error }
-        promotionBoundary("mounted")
-        let promotedState = try await peek.evaluateJavaScript(stateScript) as? String
-        check(store.primaryPeekView == nil && store.documentIdentity(for:peek) === document && promotedState == state,
-              "Peek promotion preserves the same page, document and actual unsaved form")
+            try await eventually("Promoted page occupies the actual selected main viewport") {
+                store.selectedID == promotedID && store.views[promotedID] === peek && hasPrimaryViewport(peek)
+            }
+            mounted = true
+        } catch { promotionBoundary("timeout") }
+        promotionBoundary(mounted ? "mounted" : "failed")
+        var promotedState: String?
+        if mounted { promotedState = try await peek.evaluateJavaScript(stateScript) as? String }
+        check(mounted && store.primaryPeekView == nil && store.documentIdentity(for:peek) === document && promotedState == state,
+              "Peek promotion preserves the live document in the actual selected main viewport")
+        try persistProgress()
+        guard mounted else { return 1 }
         try await paper(peek,label:"Promoted page")
         try await capture("promoted",web:peek)
 
@@ -216,7 +312,8 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         check(store.views[primaryID] === primary && store.primaryPeekView == nil,"Closing the promoted page leaves its original source and no orphaned Peek")
         check(keyReads == 0 && !FileManager.default.fileExists(atPath:root.path),"Private surface checks do not request a saved-data key or write normal metadata")
         check(CGPreflightScreenCaptureAccess() == permissionBefore,"Owned-window capture leaves screen-recording permission unchanged")
-        let record: [String:Any] = ["checks":checks,"failures":failures,"images":images,"ownedProcessID":pid,
+        let record: [String:Any] = ["checks":checks,"failures":failures,"images":images,"ownedProcessID":pid,"completeSurfaceFlow":true,
+            "pixelWitnesses":pixelWitnesses,"pixelFailures":pixelFailures,"independentFullscreenPixelsQualified":pixelWitnesses == 9 && pixelFailures == 0,
             "contentScope":"currentProcess","permissionsRequested":false,"screenRecordingStateUnchanged":CGPreflightScreenCaptureAccess()==permissionBefore,
             "scope":"Actual source-built private BrowserUI, Peek promotion and genuine contrasting-element/paused-video fullscreen with native redraw; no host desktop input, normal profile, extension or motion certification."]
         try JSONSerialization.data(withJSONObject:record,options:[.prettyPrinted,.sortedKeys]).write(to:output.appendingPathComponent("surfaces.json"),options:.atomic)
