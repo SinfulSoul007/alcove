@@ -1,22 +1,32 @@
 name: Owned sidebar paint coverage
 on:
   push:
-    branches: ['diagnostic/sidebar-paint-025']
+    branches: ['diagnostic/sidebar-paper-macos15-025']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   motion:
-    runs-on: macos-26
+    name: paper-${{ matrix.variant }}-macos15
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: original
+            source: a6d69cdb7921c2b7688c64497105f0889822d5fa
+          - variant: callback
+            source: cbfc4701a53fce818e50f6cfce0b8f3946baa9ce
     timeout-minutes: 20
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       ALCOVE_MOTION_MARKERS: '1'
       ALCOVE_MOTION_GEOMETRY: 'off'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          ref: ${{ matrix.source }}
       - name: Enable normal motion in this disposable runner
         run: |
           set -euo pipefail
@@ -32,7 +42,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: sidebar-paint-macos26
+          name: sidebar-paper-macos15-${{ matrix.variant }}
           retention-days: 14
           if-no-files-found: error
           include-hidden-files: true
