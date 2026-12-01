@@ -361,6 +361,34 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             "width": $0.width, "height": $0.height] as [String: Any] }
         try JSONSerialization.data(withJSONObject: paintFrames, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("paint-frames.json"), options: .atomic)
+        // A fitting-time assignment can be overwritten by WebKit's real
+        // updateLayer callback. Exercise that callback and live color changes.
+        let backgrounds: [(css: String, rgb: [Double])] = [
+            ("#18cd78", [24.0 / 255, 205.0 / 255, 120.0 / 255]),
+            ("#fafafa", [250.0 / 255, 250.0 / 255, 250.0 / 255]),
+            ("#151515", [21.0 / 255, 21.0 / 255, 21.0 / 255])
+        ]
+        for (css, rgb) in backgrounds {
+            _ = try await web.callAsyncJavaScript(
+                "document.documentElement.style.background=color;document.body.style.background=color;return true;",
+                arguments: ["color": css], contentWorld: .page)
+            func matches(_ color: NSColor?) -> Bool {
+                guard let c = color?.usingColorSpace(.sRGB) else { return false }
+                return abs(c.redComponent - rgb[0]) < 0.01 && abs(c.greenComponent - rgb[1]) < 0.01 &&
+                    abs(c.blueComponent - rgb[2]) < 0.01 && abs(c.alphaComponent - 1) < 0.01
+            }
+            try await eventually("public page background changes to " + css) { matches(web.underPageBackgroundColor) }
+            let colorDeadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+            while ContinuousClock.now < colorDeadline {
+                if matches(web.layer?.backgroundColor.flatMap { NSColor(cgColor: $0) }) { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            check(matches(web.layer?.backgroundColor.flatMap { NSColor(cgColor: $0) }),
+                  "Actual page paper follows the live " + css + " document background")
+            web.needsDisplay = true; web.displayIfNeeded()
+            check(matches(web.layer?.backgroundColor.flatMap { NSColor(cgColor: $0) }),
+                  "Actual page paper survives AppKit layer redraw for " + css)
+        }
         let record: [String: Any] = ["checks": checks, "failures": failures, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Hosted native source-built private BrowserUI, state-triggered hide/show. Not physical hardware, external input, Safari comparison or full-browser performance certification."]
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("motion.json"), options: .atomic)
         print("SIDEBAR_MOTION_METRICS", String(data: try JSONSerialization.data(withJSONObject: metrics), encoding: .utf8)!)

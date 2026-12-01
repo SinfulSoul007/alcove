@@ -71,7 +71,7 @@ images_good = bool(images) and all(hashlib.sha256((capture / record['file']).rea
 passed = len(re.findall(r'^PASS:', log, re.M))
 failed = re.findall(r'^FAIL:.*$', log, re.M)
 marked = os.environ.get('ALCOVE_MOTION_MARKERS') == '1'
-expected_checks = 34 if marked else 25
+expected_checks = 40 if marked else 31
 good = (code == 0 and not timed_out and unchanged and not failed and passed == expected_checks
         and motion.get('checks') == expected_checks and motion.get('failures') == 0
         and motion.get('ownedProcessID') == child.pid and motion.get('contentScope') == 'currentProcess'
