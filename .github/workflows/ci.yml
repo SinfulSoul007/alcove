@@ -1,20 +1,22 @@
-name: Owned fullscreen explicit frame API control
+name: Shown Quick Peek and obsolete fullscreen context
 on:
   push:
-    branches: ['diagnostic/page-paper-surfaces-025']
+    branches: ['diagnostic/quick-peek-handoff-025']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   surfaces:
-    name: surfaces-${{ matrix.variant }}-macos26
+    name: quick-peek-${{ matrix.variant }}-macos26
     runs-on: macos-26
     strategy:
       fail-fast: false
       matrix:
         include:
-          - variant: frame-api
-            source: 8836fc84eff8aa363ed3f4ec658820595badccef
+          - variant: relaxed-borrowed-context
+            source: 1c8a98dd1f592c1e31c46f8eb5d1447f18212f3c
+          - variant: guarded
+            source: 9ad0eaa3c36d280c7cacbd23c9dd786584945dde
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -29,18 +31,18 @@ jobs:
           test "$(uname -m)" = arm64
           test -d "$DEVELOPER_DIR"
           sw_vers
-      - name: Exercise actual owned page surfaces and fullscreen
-        run: python3 scripts/run-page-paper-surfaces.py
+      - name: Exercise shown Quick Peek and obsolete-context fullscreen return
+        run: python3 scripts/run-quick-peek-native.py
       - name: Preserve exact input hashes, native exits and original captures
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: page-paper-surfaces-macos26-${{ matrix.variant }}
+          name: quick-peek-native-macos26-${{ matrix.variant }}
           retention-days: 14
           if-no-files-found: error
           include-hidden-files: true
           path: |
-            .build/page-paper-surfaces/*.json
-            .build/page-paper-surfaces/*.log
-            .build/page-paper-surfaces/capture/*.json
-            .build/page-paper-surfaces/capture/*.png
+            .build/quick-peek-native/*.json
+            .build/quick-peek-native/*.log
+            .build/quick-peek-native/capture/*.json
+            .build/quick-peek-native/capture/*.png
