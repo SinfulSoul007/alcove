@@ -1,4 +1,4 @@
-name: Owned Peek promotion discovery
+name: Owned Peek handoff and fullscreen pixels
 on:
   push:
     branches: ['diagnostic/page-paper-surfaces-025']
@@ -13,8 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: promotion-discovery
-            source: 1d4f42778abab5323f64c0fa80e30924a83f8ead
+          - variant: handoff-pixels-control
+            source: 0795214ca7ad47369cc1f597966a6cf56b228ed7
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
