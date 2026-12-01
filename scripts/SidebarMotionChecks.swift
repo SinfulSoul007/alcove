@@ -1,0 +1,280 @@
+import AppKit
+import SwiftUI
+import WebKit
+import ScreenCaptureKit
+import CoreMedia
+import CoreVideo
+import CoreImage
+import CryptoKit
+import BrowserCore
+
+private enum MotionFailure: Error { case missingWindow, timeout(String), missingOwnedWindow }
+
+private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    struct Sample {
+        let phase: String
+        let time: Double
+        let edge: Int
+        let pageRight: Int
+        let pageBottom: Int
+        let headerRight: Int
+        let rightGap: Int
+        let bottomGap: Int
+        let pixels: CVPixelBuffer?
+    }
+    private let lock = NSLock()
+    private var phaseEvents: [(name: String, time: Double)] = [("idle", -.greatestFiniteMagnitude)]
+    private var samples: [Sample] = []
+    private var phaseCounts: [String: Int] = [:]
+    private var errors: [String] = []
+    private var retained = 0
+
+    func setPhase(_ name: String, at time: Double) { lock.lock(); phaseEvents.append((name, time)); lock.unlock() }
+    func result() -> ([Sample], [String]) { lock.lock(); defer { lock.unlock() }; return (samples, errors) }
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        lock.lock(); errors.append(String(describing: error)); lock.unlock()
+    }
+    func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, CMSampleBufferIsValid(buffer),
+              let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
+              let pixels = CMSampleBufferGetImageBuffer(buffer),
+              CVPixelBufferGetPixelFormatType(pixels) == kCVPixelFormatType_32BGRA else { return }
+        let time = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(buffer))
+        guard time.isFinite, CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return }
+        lock.lock()
+        // Label by presentation time, not delayed callback delivery time.
+        let phase = phaseEvents.last(where: { $0.time <= time })?.name ?? "idle"
+        let count = phaseCounts[phase, default: 0]
+        phaseCounts[phase] = count + 1
+        let keep = phase != "idle" && (count < 2 || count % 4 == 0) && retained < 32
+        if keep { retained += 1 }
+        lock.unlock()
+        let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
+        let stride = CVPixelBufferGetBytesPerRow(pixels)
+        var edge = -1
+        var pageRight = -1, pageBottom = -1, headerRight = -1
+        if let base = CVPixelBufferGetBaseAddress(pixels)?.assumingMemoryBound(to: UInt8.self) {
+            let row = Int(Double(height) * 0.55) * stride
+            func isPage(_ offset: Int) -> Bool {
+                base[offset + 1] > 170 && base[offset + 2] < 80 && base[offset] > 70 && base[offset] < 160
+            }
+            // The owned page is green at this row. Native chrome/sidebar is not.
+            for x in 0..<width {
+                let p = row + 4 * x
+                if isPage(p) {
+                    if edge < 0 { edge = x }
+                    pageRight = x
+                }
+            }
+            // The real private-window notice spans the page container, including
+            // during its animation. Its right edge is independent of WebKit's paint.
+            for y in 5..<min(80, height) {
+                for x in 0..<width {
+                    let p = y * stride + x * 4
+                    if base[p] > 200 && base[p + 2] > 65 && base[p + 2] < 150 && base[p + 1] > 65 && base[p + 1] < 150 {
+                        headerRight = max(headerRight, x)
+                    }
+                }
+            }
+            if edge >= 0, pageRight >= edge {
+                let column = (edge + pageRight) / 2
+                for y in 0..<height where isPage(y * stride + 4 * column) { pageBottom = y }
+            }
+        }
+        // Copy selected pixels into our own buffer. Retaining SCStream's pool
+        // buffers across frames could itself stall the stream being measured.
+        var snapshot: CVPixelBuffer?
+        if keep, CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &snapshot) == kCVReturnSuccess,
+           let copy = snapshot, CVPixelBufferLockBaseAddress(copy, []) == kCVReturnSuccess {
+            if let source = CVPixelBufferGetBaseAddress(pixels), let destination = CVPixelBufferGetBaseAddress(copy) {
+                let destinationStride = CVPixelBufferGetBytesPerRow(copy)
+                for y in 0..<height { memcpy(destination.advanced(by: y * destinationStride), source.advanced(by: y * stride), width * 4) }
+            }
+            CVPixelBufferUnlockBaseAddress(copy, [])
+        }
+        CVPixelBufferUnlockBaseAddress(pixels, .readOnly)
+        lock.lock(); defer { lock.unlock() }
+        let bottomInset = Int((Double(width) * 8.0 / 1000.0).rounded())
+        if samples.count < 600 {
+            samples.append(Sample(phase: phase, time: time, edge: edge, pageRight: pageRight, pageBottom: pageBottom,
+                headerRight: headerRight, rightGap: headerRight - pageRight,
+                bottomGap: height - 1 - bottomInset - pageBottom, pixels: snapshot))
+        }
+    }
+}
+
+@main struct SidebarMotionChecks {
+    @MainActor static func main() {
+        NSApplication.shared.setActivationPolicy(.regular); setbuf(stdout, nil)
+        Task { @MainActor in
+            do { try await run() }
+            catch { print("FAIL: Sidebar compositor diagnostic:", error); exit(2) }
+        }
+        NSApplication.shared.run(); exit(2)
+    }
+
+    @MainActor static func run() async throws {
+        guard #available(macOS 15.4, *),
+              let directory = ProcessInfo.processInfo.environment["ALCOVE_MOTION_OUTPUT"] else { throw MotionFailure.missingWindow }
+        let output = URL(fileURLWithPath: directory, isDirectory: true)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        var checks = 0, failures = 0
+        func check(_ value: Bool, _ name: String) { checks += 1; print("\(value ? "PASS" : "FAIL"): \(name)"); if !value { failures += 1 } }
+        func eventually(_ name: String, _ condition: () async -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(12))
+            while ContinuousClock.now < deadline {
+                if await condition() { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            throw MotionFailure.timeout(name)
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.Motion." + UUID().uuidString)
+        var keyReads = 0
+        let store = BrowserStore(isPrivate: true, dataRoot: root, keyProvider: { _ in keyReads += 1; return SymmetricKey(size: .bits256) })
+        store.preferences.onboardingCompleted = true; store.onboardingVisible = false
+        store.preferences.automaticUpdateChecks = false
+        store.preferences.suspendTabs = false; store.preferences.archiveAfterDays = 0
+        var appearance = store.appearance; appearance.animationsEnabled = true; store.appearance = appearance
+        let previousWidth = UserDefaults.standard.object(forKey: "sidebarWidth")
+        UserDefaults.standard.set(260.0, forKey: "sidebarWidth")
+        for _ in 1...16 { _ = store.newTab(url: URL(string: "about:blank")!) }
+        let id = store.newTab(url: URL(string: "about:blank")!), web = store.view(for: id)
+        let app = AppDelegate(), owner = app.makeOwner(store)
+        app.openPrimary(owner)
+        guard let window = app.primaryOwners.first(where: { $0.value === owner })?.key else { throw MotionFailure.missingWindow }
+        defer {
+            window.performClose(nil); window.contentView = nil; window.close()
+            owner.shutdown(); store.shutdown(); try? FileManager.default.removeItem(at: root)
+            if let previousWidth { UserDefaults.standard.set(previousWidth, forKey: "sidebarWidth") }
+            else { UserDefaults.standard.removeObject(forKey: "sidebarWidth") }
+        }
+        window.setContentSize(NSSize(width: 1000, height: 650)); window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        web.loadHTMLString("""
+        <!doctype html><meta charset="utf-8"><title>Owned sidebar motion</title>
+        <style>html,body{margin:0;min-height:3000px;background:#18cd78;font:18px system-ui}input{margin:24px}</style>
+        <input id="draft" value="Initial"><script>window.motionToken=Date.now().toString(36)+Math.random().toString(36)</script>
+        """, baseURL: nil)
+        try await eventually("owned document") {
+            guard !web.isLoading, web.window === window else { return false }
+            return (try? await web.evaluateJavaScript("!!document.querySelector('#draft')")) as? Bool == true
+        }
+        _ = try await web.evaluateJavaScript("document.querySelector('#draft').value='Actual unsaved draft';true")
+        let identity = store.documentIdentity(for: web), token = try await web.evaluateJavaScript("motionToken") as? String
+        check(window.isVisible && window.isKeyWindow, "Uses the actual shown production primary window")
+        check(!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && store.appearance.animationsEnabled, "Normal sidebar motion is enabled in the disposable process")
+        let dirty = try await web.evaluateJavaScript("document.querySelector('#draft').value!==document.querySelector('#draft').defaultValue") as? Bool
+        check(token != nil && dirty == true, "Begins with a live document and genuinely dirty form")
+        try await Task.sleep(for: .milliseconds(600))
+        let beforePermission = CGPreflightScreenCaptureAccess()
+        let content = try await SCShareableContent.currentProcess
+        let pid = ProcessInfo.processInfo.processIdentifier
+        guard let owned = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) && $0.owningApplication?.processID == pid }) else { throw MotionFailure.missingOwnedWindow }
+        let configuration = SCStreamConfiguration()
+        configuration.width = 600; configuration.height = Int(600 * owned.frame.height / owned.frame.width)
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA; configuration.queueDepth = 8
+        configuration.showsCursor = false
+        let observer = MotionFrames()
+        let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: owned), configuration: configuration, delegate: observer)
+        let queue = DispatchQueue(label: "dev.alcove.owned-sidebar-motion")
+        try stream.addStreamOutput(observer, type: .screen, sampleHandlerQueue: queue)
+        let baselineTime = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        observer.setPhase("pinned-start", at: baselineTime)
+        var events: [[String: Any]] = [["phase": "pinned-start", "hostTime": baselineTime, "targetPinned": true]]
+        var nativeGeometry: [[String: Any]] = []
+        let geometryTask = Task { @MainActor in
+            while !Task.isCancelled {
+                let color = web.underPageBackgroundColor.usingColorSpace(.sRGB)
+                let rect = window.contentView?.convert(web.bounds, from: web) ?? .zero
+                nativeGeometry.append([
+                    "hostTime": CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())),
+                    "webFrame": NSStringFromRect(web.frame), "webBounds": NSStringFromRect(web.bounds),
+                    "windowRect": NSStringFromRect(rect), "hostFrame": NSStringFromRect(web.superview?.frame ?? .zero),
+                    "hostBounds": NSStringFromRect(web.superview?.bounds ?? .zero),
+                    "layerFrame": NSStringFromRect(web.layer?.frame ?? .zero),
+                    "presentationFrame": NSStringFromRect(web.layer?.presentation()?.frame ?? .zero),
+                    "underPageRGBA": color.map { [$0.redComponent, $0.greenComponent, $0.blueComponent, $0.alphaComponent] } ?? [],
+                    "subviews": web.subviews.map { ["class": String(describing: type(of: $0)), "frame": NSStringFromRect($0.frame)] }
+                ])
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+        defer { geometryTask.cancel() }
+        try await stream.startCapture()
+        for (name, visible) in [("pinned-start", true), ("hiding", false), ("showing", true)] {
+            if name != "pinned-start" {
+                let time = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+                observer.setPhase(name, at: time)
+                events.append(["phase": name, "hostTime": time, "targetPinned": visible])
+            }
+            store.sidebarVisible = visible
+            try await Task.sleep(for: .milliseconds(850))
+            let rect = window.contentView?.convert(web.bounds, from: web) ?? .zero
+            check(abs(rect.minX - (visible ? 268 : 8)) <= 1, "\(name) reaches the intended native page position")
+            let state = try await web.evaluateJavaScript("({token:motionToken,draft:document.querySelector('#draft').value,dirty:document.querySelector('#draft').value!==document.querySelector('#draft').defaultValue})") as? [String: Any]
+            check(store.documentIdentity(for: web) === identity && state?["token"] as? String == token && state?["draft"] as? String == "Actual unsaved draft" && state?["dirty"] as? Bool == true, "\(name) retains the original live document and unsaved draft")
+        }
+        try await stream.stopCapture()
+        geometryTask.cancel()
+        await geometryTask.value
+        queue.sync {}
+        let (samples, errors) = observer.result()
+        check(errors.isEmpty, "Owned compositor stream stops without an asynchronous error")
+        check(CGPreflightScreenCaptureAccess() == beforePermission, "Capture permission remains unchanged without requesting desktop access")
+        check(keyReads == 0 && !FileManager.default.fileExists(atPath: root.path), "Private animation measurement never requests a saved-data key or writes normal metadata")
+        var metrics: [[String: Any]] = []
+        for phase in ["pinned-start", "hiding", "showing"] {
+            let frames = samples.filter { $0.phase == phase && $0.edge >= 0 }
+            let intervals = zip(frames.dropFirst(), frames).map { ($0.time - $1.time) * 1000 }.sorted()
+            let positions = Set(frames.map(\.edge))
+            func percentile(_ fraction: Double) -> Double { intervals.isEmpty ? -1 : intervals[min(intervals.count - 1, Int(Double(intervals.count - 1) * fraction))] }
+            metrics.append(["phase": phase, "frames": frames.count, "distinctPageEdges": positions.count, "firstEdge": frames.first?.edge ?? -1, "lastEdge": frames.last?.edge ?? -1, "intervalP50ms": percentile(0.5), "intervalP95ms": percentile(0.95), "maxIntervalMs": intervals.last ?? -1])
+            check(!frames.isEmpty, "\(phase) supplies actual owned-window page pixels")
+            check(!frames.isEmpty && frames.allSatisfy { $0.headerRight >= 0 && $0.rightGap <= 2 },
+                  "\(phase) paints the owned page through its actual right boundary in every compositor frame")
+            check(!frames.isEmpty && frames.allSatisfy { $0.pageBottom >= 0 && $0.bottomGap <= 2 },
+                  "\(phase) paints the owned page through its fixed bottom inset in every compositor frame")
+        }
+        let pinnedEdge = samples.last(where: { $0.phase == "pinned-start" && $0.edge >= 0 })?.edge
+        let collapsedEdge = samples.last(where: { $0.phase == "hiding" && $0.edge >= 0 })?.edge
+        let restoredEdge = samples.last(where: { $0.phase == "showing" && $0.edge >= 0 })?.edge
+        check(pinnedEdge != nil && collapsedEdge != nil && (pinnedEdge ?? 0) - (collapsedEdge ?? 0) > 100,
+              "Actual compositor pixels show the page expanding after sidebar hide")
+        check(pinnedEdge != nil && restoredEdge != nil && abs((pinnedEdge ?? 0) - (restoredEdge ?? 0)) <= 2,
+              "Actual compositor pixels return to the original pinned page boundary")
+        for phase in ["hiding", "showing"] {
+            let low = min(pinnedEdge ?? 0, collapsedEdge ?? 0) + 2
+            let high = max(pinnedEdge ?? 0, collapsedEdge ?? 0) - 2
+            let intermediate = Set(samples.filter { $0.phase == phase && $0.edge > low && $0.edge < high }.map(\.edge))
+            check(intermediate.count >= 3, "\(phase) includes multiple real intermediate compositor positions")
+        }
+        let context = CIContext(options: [.useSoftwareRenderer: true])
+        var images: [[String: Any]] = []
+        for (index, sample) in samples.enumerated() {
+            guard let pixels = sample.pixels else { continue }
+            let image = CIImage(cvPixelBuffer: pixels)
+            guard let cg = context.createCGImage(image, from: image.extent),
+                  let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else { throw MotionFailure.missingOwnedWindow }
+            let name = String(format: "%03d-%@.png", index, sample.phase)
+            try png.write(to: output.appendingPathComponent(name), options: .atomic)
+            images.append(["file": name, "phase": sample.phase, "presentationTime": sample.time, "pageEdge": sample.edge,
+                "pageRight": sample.pageRight, "pageBottom": sample.pageBottom, "headerRight": sample.headerRight,
+                "rightGap": sample.rightGap, "bottomGap": sample.bottomGap,
+                "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()])
+        }
+        try JSONSerialization.data(withJSONObject: nativeGeometry, options: [.prettyPrinted, .sortedKeys])
+            .write(to: output.appendingPathComponent("native-geometry.json"), options: .atomic)
+        let paintFrames = samples.map { ["phase": $0.phase, "presentationTime": $0.time, "left": $0.edge,
+            "right": $0.pageRight, "bottom": $0.pageBottom, "headerRight": $0.headerRight,
+            "rightGap": $0.rightGap, "bottomGap": $0.bottomGap] as [String: Any] }
+        try JSONSerialization.data(withJSONObject: paintFrames, options: [.prettyPrinted, .sortedKeys])
+            .write(to: output.appendingPathComponent("paint-frames.json"), options: .atomic)
+        let record: [String: Any] = ["checks": checks, "failures": failures, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Hosted native source-built private BrowserUI, state-triggered hide/show. Not physical hardware, external input, Safari comparison or full-browser performance certification."]
+        try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("motion.json"), options: .atomic)
+        print("SIDEBAR_MOTION_METRICS", String(data: try JSONSerialization.data(withJSONObject: metrics), encoding: .utf8)!)
+        print("Sidebar compositor checks: \(checks) checked, \(failures) failed")
+        exit(failures == 0 ? 0 : 1)
+    }
+}
