@@ -1,4 +1,4 @@
-name: Owned fullscreen capture geometry discovery
+name: Owned fullscreen static pixels and window restoration
 on:
   push:
     branches: ['diagnostic/page-paper-surfaces-025']
@@ -13,8 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: capture-geometry
-            source: d0064aab3ba439c6a89af1fe5bcbbd27bf0242bd
+          - variant: static-pixels
+            source: df25816a8ee9f7fbe5ab07450a919cb49c54ec51
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
