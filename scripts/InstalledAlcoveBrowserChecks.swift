@@ -164,9 +164,29 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         for down in [true, false] {
             guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: down) else { throw InstalledSmokeError.launch }
             units.withUnsafeBufferPointer { buffer in event.keyboardSetUnicodeString(stringLength: buffer.count, unicodeString: buffer.baseAddress!) }
+            print("OWNED_INSTALLED_UNICODE_EVENT", app.processIdentifier, "down", down,
+                  "flags", event.flags.rawValue, "command", event.flags.contains(.maskCommand), "utf16Count", units.count)
             event.postToPid(app.processIdentifier)
         }
         await pause(300)
+    }
+    @MainActor static func waitForFieldValue(_ expected: String, label: String, in app: NSRunningApplication) async throws -> AXUIElement {
+        var latest = try await find(label, in: app)
+        for attempt in 0..<100 {
+            if let current = try nodes(app).first(where: { labels($0).contains(label) && text($0, kAXRoleAttribute) == kAXTextFieldRole }) {
+                latest = current
+                if text(current, kAXValueAttribute) == expected {
+                    print("OWNED_INSTALLED_TEXT_VALUE_READY", app.processIdentifier, "poll", attempt)
+                    return current
+                }
+            }
+            if app.isTerminated { throw InstalledSmokeError.launch }
+            await pause(50)
+        }
+        print("OWNED_INSTALLED_TEXT_VALUE_NOT_READY", app.processIdentifier,
+              "focused", attribute(latest, kAXFocusedAttribute) as? Bool ?? false,
+              "value", String(text(latest, kAXValueAttribute).prefix(80)))
+        return latest
     }
     @MainActor static func key(_ code: CGKeyCode, flags: CGEventFlags = [], app: NSRunningApplication) async throws {
         for down in [true, false] {
@@ -232,10 +252,15 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         try press(sage, "Choose Sage")
         await pause(600); try await capture(app, "installed-welcome-theme")
         try press(try await find("Continue", in: app), "Continue to setup")
-        let field = try await find("Name your first Space", in: app)
+        var field = try await find("Name your first Space", in: app)
         let focused = AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         await pause(); try check(focused == .success, "Public AX focuses the actual first Space name editor")
+        print("OWNED_INSTALLED_INPUT_CAPABILITY", app.processIdentifier,
+              "postEvents", CGPreflightPostEventAccess(), "AXTrusted", AXIsProcessTrusted(), "active", app.isActive)
         try await typeName("Installed Smoke", in: app)
+        // Posting a native event is asynchronous. Observe the current editor;
+        // never resend the text or replace the app's value through AX.
+        field = try await waitForFieldValue("Installed Smoke", label: "Name your first Space", in: app)
         try check(text(field, kAXValueAttribute) == "Installed Smoke", "Targeted keyboard input edits the actual first Space name")
         let automatic = try await find("Check for new versions automatically", in: app)
         try check((attribute(automatic, kAXValueAttribute) as? NSNumber)?.boolValue == false, "First-run automatic update checks remain opt-in")
