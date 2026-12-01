@@ -1,4 +1,4 @@
-name: Owned Peek handoff and fullscreen pixels
+name: Owned Peek presentation scope comparison
 on:
   push:
     branches: ['diagnostic/page-paper-surfaces-025']
@@ -13,8 +13,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: handoff-pixels-control
+          - variant: handoff-control
             source: 0795214ca7ad47369cc1f597966a6cf56b228ed7
+          - variant: peek-scope-repair
+            source: 72eb13240fc3d4b7d0275cff32c223397b541522
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
