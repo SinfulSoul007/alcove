@@ -76,9 +76,37 @@ private enum SharedPreviewCancellationError: Error { case timeout(String), fixtu
             try await require("actual active item canvas") { NSApp.isActive && window.isKeyWindow && delegate.easelCanvas(in: window) != nil }
             guard let canvas = delegate.easelCanvas(in: window) else { throw SharedPreviewCancellationError.fixture }
             let pages = try items.map { try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: $0.id), in: canvas) }
-            try await require("actual live item documents") {
-                for web in pages { if web.isLoading { return false }; if (try? await web.evaluateJavaScript("window.ownedDocument")) as? String == nil { return false } }
-                return true
+            print("OWNED_CANCELLATION_SETUP_BEGIN", scope, "uptime", ProcessInfo.processInfo.systemUptime)
+            let loadingObservations = pages.enumerated().map { index, web in
+                web.observe(\.isLoading, options: [.initial, .new]) { [weak web] _, _ in
+                    Task { @MainActor in
+                        guard let web else { return }
+                        print("OWNED_CANCELLATION_LOADING", scope, index, "uptime", ProcessInfo.processInfo.systemUptime,
+                              "loading", web.isLoading, "progress", web.estimatedProgress, "url", web.url?.absoluteString ?? "nil",
+                              "window", web.window?.windowNumber ?? -1)
+                    }
+                }
+            }
+            defer { for observation in loadingObservations { observation.invalidate() } }
+            do {
+                try await require("actual live item documents") {
+                    for web in pages { if web.isLoading { return false }; if (try? await web.evaluateJavaScript("window.ownedDocument")) as? String == nil { return false } }
+                    return true
+                }
+            } catch {
+                print("OWNED_CANCELLATION_SETUP_TIMEOUT", scope, "uptime", ProcessInfo.processInfo.systemUptime,
+                      "active", NSApp.isActive, "keyWindow", window.isKeyWindow,
+                      "saving", writer.savingEnabled, "message", store.message ?? "nil")
+                for (index, web) in pages.enumerated() {
+                    print("OWNED_CANCELLATION_SETUP_PAGE", index, "loading", web.isLoading, "progress", web.estimatedProgress,
+                          "url", web.url?.absoluteString ?? "nil", "window", web.window?.windowNumber ?? -1,
+                          "frame", NSStringFromRect(web.frame), "bounds", NSStringFromRect(web.bounds),
+                          "registered", store.liveCaptureID(for: web) != nil, "delegateOwned", web.navigationDelegate === store,
+                          "profileUnavailable", store.profileID(for: web).map { store.profileUnavailable($0) } ?? true,
+                          "protectionTickets", store.websiteProtectionTickets.values.filter { $0.source.web === web }.count,
+                          "extensionTickets", store.extensionNavigationTickets.values.filter { $0.source.web === web }.count)
+                }
+                throw error
             }
             let web = pages[0], sibling = pages[1], id = store.liveCaptureID(for: pages[0])!, siblingID = store.liveCaptureID(for: pages[1])!
             let document = store.documentIdentity(for: web), siblingDocument = store.documentIdentity(for: sibling)

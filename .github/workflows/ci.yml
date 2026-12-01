@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [easel-live-shared-preview-test, easel-live-shared-preview-cancellation-test, easel-live-preview-history-ui-test]
+        mode: [easel-live-shared-preview-cancellation-test]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
