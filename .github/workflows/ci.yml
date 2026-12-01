@@ -1,4 +1,4 @@
-name: Owned native edge drags and fullscreen restoration
+name: Owned fullscreen explicit frame API control
 on:
   push:
     branches: ['diagnostic/page-paper-surfaces-025']
@@ -13,8 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: native-edges
-            source: 3497fc86a9f5df23cce7ca52d7082921251e772b
+          - variant: frame-api
+            source: 8836fc84eff8aa363ed3f4ec658820595badccef
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
