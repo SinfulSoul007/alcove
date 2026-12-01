@@ -119,21 +119,42 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         }
         func capture(_ name: String, web: WKWebView, fullscreenTarget: String? = nil) async throws {
             guard let actual = web.window else { throw PaperSurfaceFailure.oracle("Missing actual page window") }
-            guard let pageState = try await web.evaluateJavaScript("""
-            (()=>{const v=document.getElementById('video'),r=document.fullscreenElement?.getBoundingClientRect(),c=getComputedStyle(v);return {paused:v.paused,seeking:v.seeking,
+            func nativeGeometry() -> [String:Any] {
+                func point(_ x:CGFloat,_ y:CGFloat)->String {
+                    let local=NSPoint(x:web.bounds.minX+x,y:web.isFlipped ? web.bounds.minY+y : web.bounds.maxY-y)
+                    return NSStringFromPoint(web.convert(local,to:nil))
+                }
+                return ["windowID":actual.windowNumber,"windowFrame":NSStringFromRect(actual.frame),
+                    "contentFrame":actual.contentView.map {NSStringFromRect($0.frame)} ?? "none",
+                    "contentLayoutRect":NSStringFromRect(actual.contentLayoutRect),
+                    "webFrame":NSStringFromRect(web.frame),"webBounds":NSStringFromRect(web.bounds),
+                    "webVisibleRect":NSStringFromRect(web.visibleRect),"webFlipped":web.isFlipped,
+                    "cssOriginInWindow":point(0,0),"cssUnitXInWindow":point(1,0),"cssUnitYInWindow":point(0,1),
+                    "webZoom":web.pageZoom,"webMagnification":web.magnification,
+                    "webWindowID":web.window?.windowNumber ?? -1,"hostClass":web.superview.map {String(describing:type(of:$0))} ?? "none"]
+            }
+            let nativeBeforeDOM = nativeGeometry()
+            let pageScript = """
+            (()=>{const v=document.getElementById('video'),r=document.fullscreenElement?.getBoundingClientRect(),vr=v.getBoundingClientRect(),c=getComputedStyle(v);return {paused:v.paused,seeking:v.seeking,
                 time:v.currentTime,videoWidth:v.videoWidth,videoHeight:v.videoHeight,
                 fullscreenElement:document.fullscreenElement?.id ?? '',innerWidth,innerHeight,
+                clientWidth:document.documentElement.clientWidth,clientHeight:document.documentElement.clientHeight,
+                visualViewport:visualViewport ? {width:visualViewport.width,height:visualViewport.height,offsetLeft:visualViewport.offsetLeft,offsetTop:visualViewport.offsetTop,scale:visualViewport.scale} : null,
+                videoRect:{x:vr.x,y:vr.y,width:vr.width,height:vr.height},videoClientWidth:v.clientWidth,videoClientHeight:v.clientHeight,
+                objectFit:c.objectFit,objectPosition:c.objectPosition,boxSizing:c.boxSizing,controls:v.controls,
                 fullscreenRect:r ? {x:r.x,y:r.y,width:r.width,height:r.height} : null,
                 paddingLeft:parseFloat(c.paddingLeft),paddingRight:parseFloat(c.paddingRight),
                 paddingTop:parseFloat(c.paddingTop),paddingBottom:parseFloat(c.paddingBottom),
                 htmlBackground:getComputedStyle(document.documentElement).backgroundColor,
                 bodyBackground:getComputedStyle(document.body).backgroundColor};})()
-            """) as? [String:Any], pageState["paused"] as? Bool == true,
+            """
+            guard let pageState = try await web.evaluateJavaScript(pageScript) as? [String:Any], pageState["paused"] as? Bool == true,
                   pageState["seeking"] as? Bool == false, let videoTime = pageState["time"] as? Double,
                   abs(videoTime-0.12)<0.001 else { throw PaperSurfaceFailure.oracle("Capture requires the actual paused deterministic video frame") }
             if let fullscreenTarget, pageState["fullscreenElement"] as? String != fullscreenTarget {
                 throw PaperSurfaceFailure.oracle("Capture requires the actual requested fullscreen DOM element")
             }
+            let nativeAfterDOM = nativeGeometry()
             let content = try await SCShareableContent.currentProcess
             guard let target = content.windows.first(where: { $0.windowID == CGWindowID(actual.windowNumber) && $0.owningApplication?.processID == pid }) else {
                 throw PaperSurfaceFailure.oracle("Actual page window is not owned by this process")
@@ -141,16 +162,24 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
             let config = SCStreamConfiguration(); config.width = 600
             config.height = Int((600*target.frame.height/target.frame.width).rounded())
             config.showsCursor = false
+            let nativeBeforeImage = nativeGeometry()
             let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow:target), configuration:config)
+            let nativeAfterImage = nativeGeometry()
+            let pageStateAfter = (try await web.evaluateJavaScript(pageScript)) as? [String:Any] ?? [:]
+            let nativeAfterSecondDOM = nativeGeometry()
             guard image.width == config.width, image.height == config.height,
                   let png = NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]) else {
                 throw PaperSurfaceFailure.oracle("Actual owned-window PNG dimensions changed")
             }
             let file = name + ".png", sha = SHA256.hash(data:png).map { String(format:"%02x",$0) }.joined()
             try png.write(to:output.appendingPathComponent(file),options:.atomic)
+            let imageIndex = images.count
             images.append(["file":file,"sha256":sha,"width":image.width,"height":image.height,
                 "ownedWindowID":target.windowID,"ownedProcessID":pid,"fullscreenState":web.fullscreenState.rawValue,
                 "nativeWindowClass":String(describing:type(of:actual)),"webBounds":NSStringFromRect(web.bounds),"pageState":pageState,
+                "pageStateAfter":pageStateAfter,"nativeBeforeDOM":nativeBeforeDOM,"nativeAfterDOM":nativeAfterDOM,
+                "nativeBeforeImage":nativeBeforeImage,"nativeAfterImage":nativeAfterImage,"nativeAfterSecondDOM":nativeAfterSecondDOM,
+                "shareableWindowFrame":NSStringFromRect(target.frame),
                 "method":"SCScreenshotManager.desktopIndependentWindow","contentScope":"currentProcess","permissionsRequested":false])
             try persistProgress()
             if let fullscreenTarget {
@@ -163,16 +192,24 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                     throw PaperSurfaceFailure.oracle("Fullscreen CSS/native coordinate calibration must match the literal full-viewport fixture")
                 }
                 let bitmap = NSBitmapImageRep(cgImage:image)
+                var sampleRecords:[[String:Any]] = []
                 func sample(_ x: Double, _ y: Double, matches: (NSColor)->Bool) -> Bool {
                     let local = NSPoint(x:web.bounds.minX+x,y:web.isFlipped ? web.bounds.minY+y : web.bounds.maxY-y)
                     let windowPoint = web.convert(local,to:nil)
                     let px = Int((windowPoint.x/actual.frame.width*Double(image.width)).rounded())
                     let py = Int(((actual.frame.height-windowPoint.y)/actual.frame.height*Double(image.height)).rounded())
-                    guard px>0,py>0,px<image.width-1,py<image.height-1 else { return false }
-                    for dy in -1...1 { for dx in -1...1 {
-                        guard let color = bitmap.colorAt(x:px+dx,y:py+dy)?.usingColorSpace(.sRGB),matches(color) else { return false }
-                    } }
-                    return true
+                    var colors:[[Double]] = [], passed = px>0 && py>0 && px<image.width-1 && py<image.height-1
+                    if passed {
+                        for dy in -1...1 { for dx in -1...1 {
+                            if let color = bitmap.colorAt(x:px+dx,y:py+dy)?.usingColorSpace(.sRGB) {
+                                colors.append([color.redComponent,color.greenComponent,color.blueComponent,color.alphaComponent])
+                                if !matches(color) { passed = false }
+                            } else { passed = false }
+                        } }
+                    }
+                    sampleRecords.append(["cssX":x,"cssY":y,"windowPoint":NSStringFromPoint(windowPoint),
+                        "pixelX":px,"pixelY":py,"sRGB3x3":colors,"passed":passed,"nativeAtSample":nativeGeometry()])
+                    return passed
                 }
                 if fullscreenTarget == "element" {
                     pixelCheck(sample(iw*0.5,ih*0.5) { $0.blueComponent>0.55 && $0.redComponent<0.3 && $0.greenComponent<0.4 },"Actual fullscreen panel paints its literal blue center")
@@ -202,6 +239,7 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                         pixelCheck(sample(iw*0.5,ih-(48+top)/2) { $0.redComponent<0.12 && $0.greenComponent<0.12 && $0.blueComponent<0.12 },"Actual video preserves its natural bottom aspect-ratio letterbox")
                     } else { throw PaperSurfaceFailure.oracle("The controlled fullscreen fixture must expose natural aspect-ratio letterboxing") }
                 } else { throw PaperSurfaceFailure.oracle("Unexpected fullscreen pixel target") }
+                images[imageIndex]["pixelSamples"] = sampleRecords
                 try persistProgress()
             }
 
