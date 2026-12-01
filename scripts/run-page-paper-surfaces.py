@@ -134,14 +134,14 @@ images = record.get('images', [])
 images_good = bool(images) and all(hashlib.sha256((capture / item['file']).read_bytes()).hexdigest() == item['sha256'] for item in images)
 passed = len(re.findall(r'^PASS:', log, re.M))
 failed = re.findall(r'^FAIL:.*$', log, re.M)
-good = (final_record.is_file() and record.get('completeSurfaceFlow') is True and code == 0 and not timed_out and unchanged and not failed and passed == 63
-        and record.get('checks') == 63 and record.get('failures') == 0 and len(images) == 7
+good = (final_record.is_file() and record.get('completeSurfaceFlow') is True and code == 0 and not timed_out and unchanged and not failed and passed == 66
+        and record.get('checks') == 66 and record.get('failures') == 0 and len(images) == 7
         and record.get('ownedProcessID') == child.pid and record.get('contentScope') == 'currentProcess'
         and record.get('permissionsRequested') is False and record.get('screenRecordingStateUnchanged') is True
         and images_good and record.get('independentFullscreenPixelsQualified') is True)
 receipt = {'source': source, 'inputs': inputs, 'inputsUnchanged': unchanged,
            'completeSurfaceFlow': record.get('completeSurfaceFlow') is True, 'nativeExit': code, 'nativeReaped': True, 'timedOut': timed_out, 'nativePID': child.pid,
-           'passes': passed, 'failures': failed, 'expectedChecks': 63, 'images': images, 'good': good,
+           'passes': passed, 'failures': failed, 'expectedChecks': 66, 'images': images, 'good': good,
            'independentFullscreenPixelsQualified': record.get('independentFullscreenPixelsQualified') is True,
            'binarySHA256': hashlib.sha256((mac / 'PagePaper').read_bytes()).hexdigest(),
            'sdk': sdk, 'videoSHA256': video_sha, 'optimization': '-O', 'coreWholeModuleOptimization': True,

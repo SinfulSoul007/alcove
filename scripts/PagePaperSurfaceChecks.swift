@@ -58,16 +58,24 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         let traceBegan = ProcessInfo.processInfo.systemUptime
         var windowEvents:[[String:Any]] = [], droppedWindowEvents = 0, stackCount = 0
         var previousFrame = window.frame
-        var borderResizeBegan = false, borderResizeEnded = false
+        var borderResizeBegan = false, borderResizeEnded = false, borderChangedWhileLive = false
+        var borderInputFrame:NSRect?
         func recordWindowEvent(_ name:String,stack:Bool = false) {
             guard windowEvents.count<256 else { droppedWindowEvents += 1; return }
-            if name == NSWindow.willStartLiveResizeNotification.rawValue { borderResizeBegan = true }
-            if name == NSWindow.didEndLiveResizeNotification.rawValue { borderResizeEnded = true }
             let frame = window.frame, changed = frame != previousFrame
+            if let beforeInput = borderInputFrame {
+                if name == NSWindow.willStartLiveResizeNotification.rawValue { borderResizeBegan = true }
+                if borderResizeBegan && window.inLiveResize && frame != beforeInput { borderChangedWhileLive = true }
+                if name == NSWindow.didEndLiveResizeNotification.rawValue && borderResizeBegan && borderChangedWhileLive {
+                    borderResizeEnded = true
+                }
+            }
             var event:[String:Any] = ["name":name,"phase":phase,"seconds":ProcessInfo.processInfo.systemUptime-traceBegan,
                 "windowFrame":NSStringFromRect(frame),"windowMinSize":NSStringFromSize(window.minSize),
                 "windowContentMinSize":NSStringFromSize(window.contentMinSize),"windowMaxSize":NSStringFromSize(window.maxSize),
                 "contentFrame":window.contentView.map {NSStringFromRect($0.frame)} ?? "none",
+                "borderInputArmed":borderInputFrame != nil,"borderResizeBegan":borderResizeBegan,
+                "borderFrameChangedWhileLive":borderChangedWhileLive,"borderResizeEnded":borderResizeEnded,
                 "windowStyleMask":window.styleMask.rawValue,"windowVisible":window.isVisible,"inLiveResize":window.inLiveResize,
                 "webFrame":NSStringFromRect(tracedWeb.frame),"webBounds":NSStringFromRect(tracedWeb.bounds),
                 "webWindowID":tracedWeb.window?.windowNumber ?? -1,"fullscreenState":tracedWeb.fullscreenState.rawValue,
@@ -95,30 +103,39 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         recordWindowEvent("baseline-before-native-border-resize")
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)
         try await eventually("Actual owned window active before native border resize") { NSApp.isActive && window.isKeyWindow && window.isVisible }
-        let beforeResize = window.frame
-        let desiredResize = NSRect(x:beforeResize.minX,y:beforeResize.maxY-650,width:1000,height:650)
-        guard beforeResize.width>1000,beforeResize.height>650 else { throw PaperSurfaceFailure.oracle("The controlled screen must expose the initial native window resize delta") }
-        let down = NSPoint(x:beforeResize.width-2,y:2)
-        let dragged = NSPoint(x:down.x+1000-beforeResize.width,y:down.y+beforeResize.height-650)
-        let resizeTime = ProcessInfo.processInfo.systemUptime
-        phase = "owned-native-border-drag"; recordWindowEvent("before-native-resize-events")
-        // Queue the entire owned mouse sequence before AppKit starts its local tracking loop.
-        for (kind,point,stamp,pressure) in [(NSEvent.EventType.leftMouseDown,down,resizeTime,1.0),
-            (.leftMouseDragged,dragged,resizeTime+0.02,1.0),(.leftMouseUp,dragged,resizeTime+0.04,0.0)] {
-            guard let event = NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],timestamp:stamp,
-                windowNumber:window.windowNumber,context:nil,eventNumber:kind == .leftMouseDown ? 1 : 2,clickCount:1,pressure:Float(pressure)) else { throw PaperSurfaceFailure.environment }
-            NSApp.postEvent(event,atStart:false)
+        guard window.frame.width>1000,window.frame.height>650 else { throw PaperSurfaceFailure.oracle("The controlled screen must expose both initial native resize deltas") }
+        for edge in ["right","bottom"] {
+            let beforeResize = window.frame
+            let desiredResize = edge == "right" ? NSRect(x:beforeResize.minX,y:beforeResize.minY,width:1000,height:beforeResize.height) :
+                NSRect(x:beforeResize.minX,y:beforeResize.maxY-650,width:beforeResize.width,height:650)
+            let down = edge == "right" ? NSPoint(x:beforeResize.width-2,y:beforeResize.height/2) : NSPoint(x:beforeResize.width/2,y:2)
+            let dragged = edge == "right" ? NSPoint(x:down.x+1000-beforeResize.width,y:down.y) :
+                NSPoint(x:down.x,y:down.y+beforeResize.height-650)
+            let resizeTime = ProcessInfo.processInfo.systemUptime
+            borderResizeBegan = false; borderResizeEnded = false; borderChangedWhileLive = false
+            borderInputFrame = window.frame
+            phase = "owned-native-" + edge + "-edge-drag"; recordWindowEvent("before-native-resize-events")
+            // Queue the entire owned mouse sequence before AppKit starts its local tracking loop.
+            for (kind,point,stamp,pressure) in [(NSEvent.EventType.leftMouseDown,down,resizeTime,1.0),
+                (.leftMouseDragged,dragged,resizeTime+0.02,1.0),(.leftMouseUp,dragged,resizeTime+0.04,0.0)] {
+                guard let event = NSEvent.mouseEvent(with:kind,location:point,modifierFlags:[],timestamp:stamp,
+                    windowNumber:window.windowNumber,context:nil,eventNumber:kind == .leftMouseDown ? 1 : 2,clickCount:1,pressure:Float(pressure)) else { throw PaperSurfaceFailure.environment }
+                NSApp.postEvent(event,atStart:false)
+            }
+            try await eventually("Actual native " + edge + " edge resize began, changed frame while live and ended") {
+                borderResizeBegan && borderChangedWhileLive && borderResizeEnded && !window.inLiveResize
+            }
+            check(borderResizeBegan,edge + ": owned native edge drag enters AppKit live resize")
+            check(borderChangedWhileLive && borderResizeEnded,edge + ": owned native edge drag changes frame while live and completes")
+            let resized = window.frame
+            let nativeResizeMatches = abs(resized.minX-desiredResize.minX)<=1 && abs(resized.minY-desiredResize.minY)<=1 &&
+                abs(resized.width-desiredResize.width)<=1 && abs(resized.height-desiredResize.height)<=1
+            check(nativeResizeMatches,edge + ": actual native edge drag sets the controlled browser frame")
+            print("PAPER_NATIVE_BORDER_RESIZE",edge,"initial",beforeResize,"requested",desiredResize,"actual",resized)
+            borderInputFrame = nil
+            guard nativeResizeMatches else { try persistWindowTrace(); return 1 }
+            phase = "native-" + edge + "-resize-completed"; recordWindowEvent("after-native-edge-resize")
         }
-        try await eventually("Actual native border resize began and ended") { borderResizeBegan && borderResizeEnded && !window.inLiveResize }
-        check(borderResizeBegan,"Owned native border drag enters AppKit live resize")
-        check(borderResizeEnded,"Owned native border drag completes AppKit live resize")
-        let resized = window.frame
-        let nativeResizeMatches = abs(resized.minX-desiredResize.minX)<=1 && abs(resized.minY-desiredResize.minY)<=1 &&
-            abs(resized.width-desiredResize.width)<=1 && abs(resized.height-desiredResize.height)<=1
-        check(nativeResizeMatches,"Actual native border drag sets the controlled browser viewport")
-        print("PAPER_NATIVE_BORDER_RESIZE","initial",beforeResize,"requested",desiredResize,"actual",resized)
-        guard nativeResizeMatches else { try persistWindowTrace(); return 1 }
-        phase = "native-border-resize-completed"; recordWindowEvent("after-native-border-resize")
         let permissionBefore = CGPreflightScreenCaptureAccess()
         let pid = ProcessInfo.processInfo.processIdentifier
         var images: [[String: Any]] = []
