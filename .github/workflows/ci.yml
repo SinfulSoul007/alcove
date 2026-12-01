@@ -1,4 +1,4 @@
-name: Owned fullscreen static pixels and window restoration
+name: Owned fullscreen original window frame trace
 on:
   push:
     branches: ['diagnostic/page-paper-surfaces-025']
@@ -13,8 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: static-pixels
-            source: df25816a8ee9f7fbe5ab07450a919cb49c54ec51
+          - variant: window-trace
+            source: e439258d5e9febf3261b05f4d33b07f8230c3d5f
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
