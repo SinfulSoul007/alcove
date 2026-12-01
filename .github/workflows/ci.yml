@@ -1,4 +1,4 @@
-name: Shown Quick Peek and obsolete fullscreen context
+name: Shown Quick Peek context comparison on macOS15
 on:
   push:
     branches: ['diagnostic/quick-peek-handoff-025']
@@ -7,8 +7,8 @@ permissions:
   contents: read
 jobs:
   surfaces:
-    name: quick-peek-${{ matrix.variant }}-macos26
-    runs-on: macos-26
+    name: quick-peek-${{ matrix.variant }}-macos15
+    runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:
@@ -19,7 +19,7 @@ jobs:
             source: 9ad0eaa3c36d280c7cacbd23c9dd786584945dde
     timeout-minutes: 20
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -37,7 +37,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: quick-peek-native-macos26-${{ matrix.variant }}
+          name: quick-peek-native-macos15-${{ matrix.variant }}
           retention-days: 14
           if-no-files-found: error
           include-hidden-files: true
