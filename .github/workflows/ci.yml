@@ -1,4 +1,4 @@
-name: Owned page paper surfaces
+name: Owned Peek promotion discovery
 on:
   push:
     branches: ['diagnostic/page-paper-surfaces-025']
@@ -13,10 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: original
-            source: 95bab6e79250c6ed35734063ea136f0cc295d82b
-          - variant: callback
-            source: 3630385d9e9fae297fbb495d1cec24148e2da02f
+          - variant: promotion-discovery
+            source: 1d4f42778abab5323f64c0fa80e30924a83f8ead
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
