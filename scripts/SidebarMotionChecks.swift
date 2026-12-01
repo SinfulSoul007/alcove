@@ -121,6 +121,33 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
     }
 }
 
+// Event-driven diagnostic only. No presentation-layer reads or hot poller.
+@MainActor private final class NativeResizeEvents {
+    private weak var web: WKWebView?
+    private let wasPosting: Bool
+    private var observation: NSObjectProtocol?
+    private(set) var events: [[String: Any]] = []
+    init(web: WKWebView) {
+        self.web = web; wasPosting = web.postsFrameChangedNotifications
+        web.postsFrameChangedNotifications = true
+        observation = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification,
+                                                            object: web, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.record() }
+        }
+        record()
+    }
+    private func record() {
+        guard let web, events.count < 600 else { return }
+        events.append(["hostTime": CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())),
+            "frame": NSStringFromRect(web.frame), "bounds": NSStringFromRect(web.bounds),
+            "windowRect": NSStringFromRect(web.window?.contentView?.convert(web.bounds, from: web) ?? .zero)])
+    }
+    func stop() {
+        if let observation { NotificationCenter.default.removeObserver(observation); self.observation = nil }
+        web?.postsFrameChangedNotifications = wasPosting
+    }
+}
+
 @main struct SidebarMotionChecks {
     @MainActor static func main() {
         NSApplication.shared.setActivationPolicy(.regular); setbuf(stdout, nil)
@@ -226,6 +253,28 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let dirty = try await web.evaluateJavaScript("document.querySelector('#draft').value!==document.querySelector('#draft').defaultValue") as? Bool
         check(token != nil && dirty == true, "Begins with a live document and genuinely dirty form")
         try await Task.sleep(for: .milliseconds(600))
+        _ = try await web.evaluateJavaScript("""
+        window.motionResizeEvents = [];
+        window.addEventListener('resize', () => {
+            if (motionResizeEvents.length >= 600) return;
+            const r = document.getElementById('motionRightMarker')?.getBoundingClientRect();
+            const b = document.getElementById('motionBottomMarker')?.getBoundingClientRect();
+            motionResizeEvents.push({now:performance.now(),innerWidth,innerHeight,
+                clientWidth:document.documentElement.clientWidth,clientHeight:document.documentElement.clientHeight,
+                right:r?.right ?? null,bottom:b?.bottom ?? null});
+        }); true;
+        """)
+        func readDOMClock() async throws -> [String: Any] {
+            let started = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+            guard let sample = try await web.evaluateJavaScript("({now:performance.now(),timeOrigin:performance.timeOrigin})") as? [String: Any] else {
+                throw MotionFailure.oracle("Missing DOM monotonic clock sample")
+            }
+            let completed = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+            return ["hostStarted":started,"hostCompleted":completed,"dom":sample]
+        }
+        let initialDOMClock = try await readDOMClock()
+        let nativeResize = NativeResizeEvents(web: web)
+        defer { nativeResize.stop() }
         let beforePermission = CGPreflightScreenCaptureAccess()
         let content = try await SCShareableContent.currentProcess
         let pid = ProcessInfo.processInfo.processIdentifier
@@ -286,6 +335,16 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         await geometryTask.value
         queue.sync {}
         let (samples, errors) = observer.result()
+        nativeResize.stop()
+        let finalDOMClock = try await readDOMClock()
+        guard let domResize = try await web.evaluateJavaScript("motionResizeEvents") as? [[String: Any]] else {
+            throw MotionFailure.oracle("Missing DOM resize events")
+        }
+        let resizeRecord: [String: Any] = ["initialClock":initialDOMClock,"finalClock":finalDOMClock,
+            "nativeFrameEvents":nativeResize.events,"domResizeEvents":domResize,
+            "scope":"Event-driven native frame notifications and owned-document resize callbacks; clock brackets are explicit. No compositor acknowledgement or forced render fence."]
+        try JSONSerialization.data(withJSONObject: resizeRecord, options: [.prettyPrinted, .sortedKeys])
+            .write(to: output.appendingPathComponent("resize-events.json"), options: .atomic)
         // This independent still is taken only after the stream has stopped.
         // It cannot alter the recorded animation or its existing assertions.
         let settledReadStart = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
