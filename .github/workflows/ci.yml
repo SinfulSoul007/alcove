@@ -1,4 +1,4 @@
-name: Owned Peek presentation scope comparison
+name: Owned fullscreen input and pixel discovery
 on:
   push:
     branches: ['diagnostic/page-paper-surfaces-025']
@@ -13,10 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - variant: handoff-control
-            source: 0795214ca7ad47369cc1f597966a6cf56b228ed7
-          - variant: peek-scope-repair
-            source: 72eb13240fc3d4b7d0275cff32c223397b541522
+          - variant: input-boundary
+            source: d3bbf170d224d3e7b34573aa85fd599edab7ea18
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
