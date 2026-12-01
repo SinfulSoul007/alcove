@@ -89,7 +89,7 @@ class EdgeToEdgeWebHost: NSView {
         // SwiftUI can replace a split pane between AppKit layout passes. Give WebKit
         // its actual viewport immediately so its remote drawing surface cannot stay zero-sized.
         view.translatesAutoresizingMaskIntoConstraints = true
-        view.autoresizingMask = [.width,.height];addSubview(view);fitContent()
+        view.autoresizingMask = [];addSubview(view);fitContent()
         func removeTitlebarInset(_ view: NSView) {
             if let scroll = view as? NSScrollView { scroll.automaticallyAdjustsContentInsets = false; scroll.contentInsets = .init(top: 0, left: 0, bottom: 0, right: 0) }
             for child in view.subviews { removeTitlebarInset(child) }
@@ -97,6 +97,10 @@ class EdgeToEdgeWebHost: NSView {
         removeTitlebarInset(view)
     }
     private func fitContent() {if let view = subviews.first,view.frame != bounds {view.frame = bounds}}
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        fitContent(); layoutRecovery()
+    }
     override func layout() {super.layout();fitContent();layoutRecovery()}
     override var safeAreaInsets: NSEdgeInsets { .init(top: 0, left: 0, bottom: 0, right: 0) }
 }
