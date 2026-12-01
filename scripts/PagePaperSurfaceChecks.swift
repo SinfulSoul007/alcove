@@ -54,7 +54,43 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
             store.closeAllPeeks(); window.performClose(nil); window.contentView = nil; window.close()
             owner.shutdown(); store.shutdown(); try? FileManager.default.removeItem(at: root)
         }
+        var phase = "initial-window-sizing", tracedWeb:WKWebView = primary
+        let traceBegan = ProcessInfo.processInfo.systemUptime
+        var windowEvents:[[String:Any]] = [], droppedWindowEvents = 0, stackCount = 0
+        var previousFrame = window.frame
+        func recordWindowEvent(_ name:String,stack:Bool = false) {
+            guard windowEvents.count<256 else { droppedWindowEvents += 1; return }
+            let frame = window.frame, changed = frame != previousFrame
+            var event:[String:Any] = ["name":name,"phase":phase,"seconds":ProcessInfo.processInfo.systemUptime-traceBegan,
+                "windowFrame":NSStringFromRect(frame),"windowMinSize":NSStringFromSize(window.minSize),
+                "windowContentMinSize":NSStringFromSize(window.contentMinSize),"windowMaxSize":NSStringFromSize(window.maxSize),
+                "contentFrame":window.contentView.map {NSStringFromRect($0.frame)} ?? "none",
+                "windowStyleMask":window.styleMask.rawValue,"windowVisible":window.isVisible,"inLiveResize":window.inLiveResize,
+                "webFrame":NSStringFromRect(tracedWeb.frame),"webBounds":NSStringFromRect(tracedWeb.bounds),
+                "webWindowID":tracedWeb.window?.windowNumber ?? -1,"fullscreenState":tracedWeb.fullscreenState.rawValue,
+                "borrowed":(tracedWeb as? SplitDropWebView)?.websiteFullscreen?.isBorrowed ?? false,
+                "hostClass":tracedWeb.superview.map {String(describing:type(of:$0))} ?? "none"]
+            if stack && changed && stackCount<6 { event["stack"] = Thread.callStackSymbols; stackCount += 1 }
+            windowEvents.append(event); previousFrame = frame
+        }
+        func persistWindowTrace() throws {
+            let record:[String:Any] = ["events":windowEvents,"dropped":droppedWindowEvents,"stackCount":stackCount,
+                "scope":"Exact owned primary window notifications and public fullscreen state; no method replacement or geometry mutation"]
+            try JSONSerialization.data(withJSONObject:record,options:[.prettyPrinted,.sortedKeys])
+                .write(to:output.appendingPathComponent("window-trace.json"),options:.atomic)
+        }
+        let eventNames:[NSNotification.Name] = [NSWindow.didResizeNotification,NSWindow.didMoveNotification,
+            NSWindow.willEnterFullScreenNotification,NSWindow.didEnterFullScreenNotification,
+            NSWindow.willExitFullScreenNotification,NSWindow.didExitFullScreenNotification]
+        let eventTokens = eventNames.map { name in
+            NotificationCenter.default.addObserver(forName:name,object:window,queue:.main) { note in
+                MainActor.assumeIsolated { recordWindowEvent(note.name.rawValue,stack:true) }
+            }
+        }
+        defer { eventTokens.forEach(NotificationCenter.default.removeObserver); try? persistWindowTrace() }
+        recordWindowEvent("baseline-before-fixture-resize")
         window.setContentSize(NSSize(width: 1000, height: 650)); window.makeKeyAndOrderFront(nil)
+        recordWindowEvent("after-fixture-resize")
         NSApp.activate(ignoringOtherApps: true)
         let permissionBefore = CGPreflightScreenCaptureAccess()
         let pid = ProcessInfo.processInfo.processIdentifier
@@ -64,6 +100,7 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
             pixelWitnesses += 1; if !value { pixelFailures += 1 }; check(value,label)
         }
         func persistProgress() throws {
+            try persistWindowTrace()
             let record: [String:Any] = ["checks":checks,"failures":failures,"images":images,"ownedProcessID":pid,
                 "pixelWitnesses":pixelWitnesses,"pixelFailures":pixelFailures,
                 "independentFullscreenPixelsQualified":pixelWitnesses == 11 && pixelFailures == 0,
@@ -183,7 +220,7 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                 "nativeWindowClass":String(describing:type(of:actual)),"webBounds":NSStringFromRect(web.bounds),"pageState":pageState,
                 "pageStateAfter":pageStateAfter,"nativeBeforeDOM":nativeBeforeDOM,"nativeAfterDOM":nativeAfterDOM,
                 "nativeBeforeImage":nativeBeforeImage,"nativeAfterImage":nativeAfterImage,"nativeAfterSecondDOM":nativeAfterSecondDOM,
-                "shareableWindowFrame":NSStringFromRect(target.frame),
+                "shareableWindowFrame":NSStringFromRect(target.frame),"sourceBrowserWindowFrame":NSStringFromRect(window.frame),
                 "method":"SCScreenshotManager.desktopIndependentWindow","contentScope":"currentProcess","permissionsRequested":false])
             try persistProgress()
             if let fullscreenTarget {
@@ -276,6 +313,7 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         store.openPeek(base.appendingPathComponent("page"),from:primary)
         try await eventually("Production Peek is mounted") { store.primaryPeekView?.window === window }
         guard let peek = store.primaryPeekView else { throw PaperSurfaceFailure.environment }
+        tracedWeb = peek
         try await prepare(peek,label:"Peek")
         let document = store.documentIdentity(for:peek), state = try await peek.evaluateJavaScript(stateScript) as? String
         check(peek.navigationDelegate === store && store.profileID(for:peek) == BrowserProfile.defaultID, "Peek has its actual captured private owner")
@@ -340,7 +378,12 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
         try await capture("promoted",web:peek)
 
         guard let host = peek.superview as? EdgeToEdgeWebHost else { throw PaperSurfaceFailure.environment }
+        let fullscreenObservation = peek.observe(\.fullscreenState,options:[.new]) { _,_ in
+            MainActor.assumeIsolated { recordWindowEvent("public-fullscreen-state-changed") }
+        }
+        defer { fullscreenObservation.invalidate() }
         for target in ["element", "video"] {
+            phase = target + "-input-readiness"; recordWindowEvent("before-input-readiness")
             let browserFrameBeforeInputReadiness = window.frame
             window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true); window.makeFirstResponder(peek)
             var lastInputBoundary = ""
@@ -369,6 +412,7 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
             let local = NSPoint(x:peek.bounds.minX+x,y:peek.isFlipped ? peek.bounds.minY+y : peek.bounds.maxY-y)
             let location = peek.convert(local,to:nil), time = ProcessInfo.processInfo.systemUptime
             let browserFrameBeforeFullscreen = window.frame
+            phase = target + "-trusted-click-posting"; recordWindowEvent("before-trusted-click")
             for (kind,stamp,pressure) in [(NSEvent.EventType.leftMouseDown,time,1.0),(NSEvent.EventType.leftMouseUp,time+0.01,0.0)] {
                 guard let event = NSEvent.mouseEvent(with:kind,location:location,modifierFlags:[],timestamp:stamp,windowNumber:window.windowNumber,context:nil,eventNumber:kind == .leftMouseDown ? 1 : 2,clickCount:1,pressure:Float(pressure)) else { throw PaperSurfaceFailure.environment }
                 NSApp.postEvent(event,atStart:false)
@@ -380,16 +424,21 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                 print("PAPER_FULLSCREEN_CLICK_FAILURE",target,"windowPoint",location,"appActive",NSApp.isActive,"trace",trace ?? "unavailable")
                 throw error
             }
+            phase = target + "-trusted-click-received"; recordWindowEvent("trusted-click-received")
             check(true,target + ": owned page receives an actual trusted activating click")
             try await eventually(target + " genuine element fullscreen") { peek.fullscreenState == .inFullscreen }
+            phase = target + "-in-fullscreen"; recordWindowEvent("entered-fullscreen")
             let presentation = peek.window
             check(presentation != nil && presentation !== window && peek.superview !== host, target + ": WebKit genuinely borrows the same page into its fullscreen window")
             peek.needsDisplay = true; peek.displayIfNeeded()
             try await capture(target + "-fullscreen-redraw",web:peek,fullscreenTarget:target)
+            phase = target + "-exit-requesting"; recordWindowEvent("before-exit-script")
             _ = try await peek.callAsyncJavaScript("if(document.fullscreenElement) await Document.prototype.exitFullscreen.call(document);return true;",contentWorld:.defaultClient)
+            phase = target + "-exit-script-returned"; recordWindowEvent("exit-script-returned")
             try await eventually("Fullscreen restoration and native presentation retirement") {
                 peek.fullscreenState == .notInFullscreen && (peek as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true && peek.window === window && peek.superview === host
             }
+            phase = target + "-host-restored"; recordWindowEvent("host-restored")
             check(presentation?.isVisible == false,target + ": fullscreen return retires WebKit's actual presentation window")
             let immediateReturnedFrame = window.frame
             func frameRestored() -> Bool {
@@ -406,6 +455,7 @@ private enum PaperSurfaceFailure: Error { case environment, timeout(String), ora
                 } else { matchingSince = nil }
                 try await Task.sleep(for:.milliseconds(25))
             }
+            phase = target + "-return-check"; recordWindowEvent("return-frame-check-ended"); try persistWindowTrace()
             check(settled,target + ": fullscreen return preserves the browser window frame without any user resize")
             print("PAPER_FULLSCREEN_WINDOW_RETURN",target,"beforeReadiness",browserFrameBeforeInputReadiness,
                   "beforeTrustedClick",browserFrameBeforeFullscreen,"immediateReturn",immediateReturnedFrame,"settledReturn",window.frame,"matched",settled)
