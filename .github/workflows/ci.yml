@@ -169,6 +169,8 @@ jobs:
         run: python3 scripts/owned-keychain-interaction-probe.py
       - name: Verify native review checks
         run: ./scripts/build.sh easel-review-test
+      - name: Verify delivered preview version and updater metadata
+        run: python3 -m unittest discover -s scripts -p test_verify_package.py
       - name: Run checks and build both architectures
         run: ./scripts/package.sh
       - name: Verify universal ZIP and DMG

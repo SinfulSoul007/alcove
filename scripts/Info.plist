@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>AlcoveReleaseTag</key>
-	<string>v0.24.0-preview.1</string>
+	<string>v0.25.0-preview.1</string>
 	<key>AlcoveUpdateSigningPublicKey</key>
 	<string>2LeSS0NhVxzm0E6xTeqEcFpdL1PyZ9LgLd1APsA71rg=</string>
 	<key>CFBundleDisplayName</key>
