@@ -118,7 +118,7 @@ struct WebPane: NSViewRepresentable {
         let splitHost = host as? SplitDropWebHost
         if let store {
             // A retiring Peek subtree can update after its page has become a tab.
-            let matchesPeek = expectedPeekContext.map { store.peekContext(for: webView) == $0 } ?? true
+            let matchesPeek = (expectedPeekContext.map { store.peekContext(for: webView) == $0 } ?? true) || ((webView as? SplitDropWebView)?.websiteFullscreen?.isBorrowed == true)
             guard matchesPeek, !store.isShuttingDown, webView.navigationDelegate === store, store.profileID(for: webView) != nil else {
                 host.removeContent(webView)
                 splitHost?.bindDrop(store: nil, destination: nil, color: splitAccent)
