@@ -72,8 +72,8 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
                     pageRight = x
                 }
             }
-            // The real private-window notice spans the page container, including
-            // during its animation. Its right edge is independent of WebKit's paint.
+            // The synthetic native header spans this diagnostic page container.
+            // Its animated right edge is independent of WebKit's document paint.
             for y in 5..<min(80, height) {
                 for x in 0..<width {
                     let p = y * stride + x * 4
