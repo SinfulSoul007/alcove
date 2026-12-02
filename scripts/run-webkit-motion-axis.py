@@ -13,7 +13,10 @@ from motion_axis_result import classify_motion
 mode = os.environ.get('ALCOVE_MOTION_AXIS')
 if mode not in ('coupled', 'translation', 'resize'):
     raise SystemExit('Unknown axis mode')
-root = Path('.build/webkit-motion-axis', mode).resolve()
+driver = os.environ.get('ALCOVE_MOTION_DRIVER')
+if driver not in ('per-tick','transaction'):
+    raise SystemExit('Unknown animation driver')
+root = Path('.build/webkit-motion-transaction', driver, mode).resolve()
 root.mkdir(parents=True, exist_ok=False)
 source = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
 paths = ['scripts/WKMotionAxisChecks.swift', 'scripts/run-webkit-motion-axis.py',
@@ -48,6 +51,7 @@ signature = subprocess.run(['codesign', '--verify', '--strict', '--verbose=2', s
                            capture_output=True, text=True)
 if signature.returncode:
     raise SystemExit(signature.stdout+signature.stderr)
+signature_info = subprocess.run(['codesign','-d','--verbose=4',str(app)],capture_output=True,text=True,check=True)
 capture = root/'capture'
 env = {**os.environ, 'ALCOVE_MOTION_MARKERS':'1', 'ALCOVE_MOTION_GEOMETRY':'off',
        'ALCOVE_MOTION_OUTPUT':str(capture)}
@@ -76,21 +80,23 @@ images_good = (bool(images) and motion.get('allRecordedFramesRetained') is True 
 unchanged = all(sha(p) == h for p,h in inputs.items())
 passed = len(re.findall(r'^PASS:', log, re.M))
 failed = re.findall(r'^FAIL:.*$', log, re.M)
-provenance_valid = (motion.get('mode') == mode and motion.get('ownedProcessID') == child.pid and
+provenance_valid = (motion.get('mode') == mode and motion.get('driver') == driver and
+             motion.get('curve') == 'linear' and motion.get('duration') == .28 and motion.get('ownedProcessID') == child.pid and
              motion.get('contentScope') == 'currentProcess' and images_good and unchanged and
              motion.get('permissionsRequested') is False and motion.get('screenRecordingStateUnchanged') is True)
 classification = classify_motion(code, timed_out, passed, failed, motion, provenance_valid)
 completed = classification != 'invalid'
 good = classification == 'aligned'
-receipt = dict(source=source, inputs=inputs, inputsUnchanged=unchanged, mode=mode,
+receipt = dict(source=source, inputs=inputs, inputsUnchanged=unchanged, mode=mode, driver=driver,
                command=command, sdk=sdk, nativePID=child.pid, nativeExit=code,
                nativeReaped=True, timedOut=timed_out, checks=passed+len(failed),
                passes=passed, failures=failed, measurementCompleted=completed,
                classification=classification, allPixelChecksPassed=good, productionQualified=False,
                images=images, imagesAuthenticated=images_good, metrics=motion.get('metrics', []),
-               binarySHA256=sha(mac/'WKMotionAxis'), infoSHA256=sha(info),
+               binarySHA256=sha(mac/'WKMotionAxis'), infoSHA256=sha(info), signatureVerificationExit=signature.returncode,
+               signatureInfo=signature_info.stdout+signature_info.stderr,
                webkitVersion=motion.get('webkitVersion'), scope=motion.get('scope'))
 (root/'receipt.json').write_text(json.dumps(receipt, indent=2)+'\n')
 print('WEBKIT_AXIS_DIAGNOSTIC', json.dumps({k:receipt[k] for k in (
-    'mode','measurementCompleted','allPixelChecksPassed','nativeExit','passes','failures','webkitVersion')}), flush=True)
+    'mode','driver','measurementCompleted','allPixelChecksPassed','nativeExit','passes','failures','webkitVersion')}), flush=True)
 sys.exit(0 if good else 1)

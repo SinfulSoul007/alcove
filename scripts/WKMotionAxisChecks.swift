@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import WebKit
 import ScreenCaptureKit
 import CoreMedia
@@ -20,6 +21,7 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let bottomGap: Int
         let rightMarker: Int
         let bottomMarker: Int
+        let rulerRight: Int
         let width: Int
         let height: Int
         let pixels: CVPixelBuffer?
@@ -55,7 +57,7 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let stride = CVPixelBufferGetBytesPerRow(pixels)
         var edge = -1
         var pageRight = -1, pageBottom = -1, headerRight = -1
-        var rightMarker = -1, bottomMarker = -1
+        var rightMarker = -1, bottomMarker = -1, rulerRight = -1
         if let base = CVPixelBufferGetBaseAddress(pixels)?.assumingMemoryBound(to: UInt8.self) {
             let row = Int(Double(height) * 0.55) * stride
             func isPage(_ offset: Int) -> Bool {
@@ -86,6 +88,7 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             for x in 0..<width {
                 let p = row + 4 * x
                 if base[p + 2] > 200 && base[p + 1] < 90 && base[p] > 100 && base[p] < 220 { rightMarker = x }
+                if base[p] > 210 && base[p + 1] > 70 && base[p + 1] < 130 && base[p + 2] < 65 { rulerRight = x }
             }
             if edge >= 0, headerRight >= edge {
                 let column = (edge + headerRight) / 2
@@ -115,7 +118,7 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             samples.append(Sample(phase: phase, time: time, edge: edge, pageRight: pageRight, pageBottom: pageBottom,
                 headerRight: headerRight, rightGap: headerRight - pageRight,
                 bottomGap: height - 1 - bottomInset - pageBottom,
-                rightMarker: rightMarker, bottomMarker: bottomMarker, width: width, height: height, pixels: snapshot))
+                rightMarker: rightMarker, bottomMarker: bottomMarker, rulerRight: rulerRight, width: width, height: height, pixels: snapshot))
         } else if errors.isEmpty {
             errors.append("Recorded frame cap exceeded; full animation coverage is invalid")
         }
@@ -125,17 +128,19 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
 // Diagnostic-only: three public AppKit motions, no Alcove source or wrapper.
 private enum AxisMode: String { case coupled, translation, resize }
+private enum MotionDriver: String { case perTick = "per-tick", transaction }
 @MainActor private final class PlainPageMotion: NSAnimation {
     private let root: NSView
     private let web: WKWebView
     private let header = NSView()
     private let mode: AxisMode
+    private let driver: MotionDriver
     private var from: CGFloat = 0
     private var to: CGFloat = 0
     private var position: CGFloat = 0
-    init(root: NSView, web: WKWebView, mode: AxisMode) {
-        self.root = root; self.web = web; self.mode = mode
-        super.init(duration: 0.28, animationCurve: .easeInOut)
+    init(root: NSView, web: WKWebView, mode: AxisMode, driver: MotionDriver) {
+        self.root = root; self.web = web; self.mode = mode; self.driver = driver
+        super.init(duration: 0.28, animationCurve: .linear)
         animationBlockingMode = .nonblocking; frameRate = 60
         root.wantsLayer = true
         root.layer?.backgroundColor = NSColor(calibratedRed: 0.07, green: 0.05, blue: 0.12, alpha: 1).cgColor
@@ -160,7 +165,22 @@ private enum AxisMode: String { case coupled, translation, resize }
     func setPinned(_ pinned: Bool) {
         let target: CGFloat = pinned ? 0 : 1
         guard target != position else { return }
-        stop(); from = position; to = target; start()
+        stop()
+        if driver == .transaction {
+            let x: CGFloat = mode == .resize ? 8 : 268 - 260 * target
+            let width: CGFloat = mode == .translation ? 724 : 724 + 260 * target
+            let height = max(0, root.bounds.height - 40)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.28
+                context.timingFunction = CAMediaTimingFunction(name: .linear)
+                context.allowsImplicitAnimation = true
+                web.animator().frame = NSRect(x: x, y: 8, width: width, height: height)
+                header.animator().frame = NSRect(x: x, y: 8 + height, width: width, height: 24)
+            }
+            position = target
+        } else {
+            from = position; to = target; start()
+        }
     }
 }
 
@@ -179,6 +199,8 @@ private enum AxisMode: String { case coupled, translation, resize }
               let directory = ProcessInfo.processInfo.environment["ALCOVE_MOTION_OUTPUT"] else { throw MotionFailure.missingWindow }
         guard let modeName = ProcessInfo.processInfo.environment["ALCOVE_MOTION_AXIS"],
               let mode = AxisMode(rawValue: modeName) else { throw MotionFailure.oracle("Unknown axis mode") }
+        guard let driverName = ProcessInfo.processInfo.environment["ALCOVE_MOTION_DRIVER"],
+              let driver = MotionDriver(rawValue: driverName) else { throw MotionFailure.oracle("Unknown animation driver") }
         let output = URL(fileURLWithPath: directory, isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         var checks = 0, failures = 0
@@ -200,7 +222,7 @@ private enum AxisMode: String { case coupled, translation, resize }
         window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
         let nativeRoot = NSView(frame: NSRect(x: 0, y: 0, width: 1000, height: 650))
         window.contentView = nativeRoot
-        let nativeMotion = PlainPageMotion(root: nativeRoot, web: web, mode: mode)
+        let nativeMotion = PlainPageMotion(root: nativeRoot, web: web, mode: mode, driver: driver)
         window.setContentSize(NSSize(width: 1000, height: 650)); window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         web.loadHTMLString("""
@@ -215,7 +237,7 @@ private enum AxisMode: String { case coupled, translation, resize }
         _ = try await web.evaluateJavaScript("document.querySelector('#draft').value='Actual unsaved draft';true")
         let token = try await web.evaluateJavaScript("motionToken") as? String
         let marked = ProcessInfo.processInfo.environment["ALCOVE_MOTION_MARKERS"] == "1"
-        var markerRightInset = 12.0, markerBottomInset = 12.0
+        var markerRightInset = 12.0, markerBottomInset = 12.0, rulerInset = 160.0
         if marked {
             _ = try await web.evaluateJavaScript("""
             (() => {
@@ -225,7 +247,10 @@ private enum AxisMode: String { case coupled, translation, resize }
                 const bottom = document.createElement('div');
                 bottom.id = 'motionBottomMarker';
                 bottom.style.cssText = 'position:fixed;bottom:12px;left:35%;width:30%;height:8px;background:#ff9900;z-index:10;pointer-events:none';
-                document.body.append(right,bottom); return true;
+                const ruler = document.createElement('div');
+                ruler.id = 'motionHorizontalRuler';
+                ruler.style.cssText = 'position:fixed;right:160px;top:35%;height:30%;width:8px;background:#245bff;z-index:10;pointer-events:none';
+                document.body.append(right,bottom,ruler); return true;
             })()
             """)
             guard web.pageZoom == 1, web.magnification == 1,
@@ -234,25 +259,31 @@ private enum AxisMode: String { case coupled, translation, resize }
                       const c = document.documentElement;
                       const r = document.getElementById('motionRightMarker').getBoundingClientRect();
                       const b = document.getElementById('motionBottomMarker').getBoundingClientRect();
+                      const ruler = document.getElementById('motionHorizontalRuler').getBoundingClientRect();
                       return {innerWidth,innerHeight,clientWidth:c.clientWidth,clientHeight:c.clientHeight,
-                              scale:visualViewport.scale,right:r.right,rightWidth:r.width,bottom:b.bottom,bottomHeight:b.height};
+                              scale:visualViewport.scale,right:r.right,rightWidth:r.width,bottom:b.bottom,bottomHeight:b.height,
+                              rulerRight:ruler.right,rulerWidth:ruler.width};
                   })()
                   """) as? [String: Any],
                   let innerWidth = calibration["innerWidth"] as? Double, let clientWidth = calibration["clientWidth"] as? Double,
                   let innerHeight = calibration["innerHeight"] as? Double, let clientHeight = calibration["clientHeight"] as? Double,
                   let right = calibration["right"] as? Double, let bottom = calibration["bottom"] as? Double,
+                  let rulerRight = calibration["rulerRight"] as? Double,
                   calibration["scale"] as? Double == 1, calibration["rightWidth"] as? Double == 8,
-                  calibration["bottomHeight"] as? Double == 8,
+                  calibration["bottomHeight"] as? Double == 8, calibration["rulerWidth"] as? Double == 8,
+                  abs(clientWidth - rulerRight - 160) <= 0.5,
                   abs(clientWidth - right - 12) <= 0.5, abs(clientHeight - bottom - 12) <= 0.5,
                   (0...30).contains(innerWidth - clientWidth), (0...30).contains(innerHeight - clientHeight) else {
                 throw MotionFailure.oracle("Marked viewport needs unit zoom and valid literal CSS insets before capture")
             }
             markerRightInset += innerWidth - clientWidth
             markerBottomInset += innerHeight - clientHeight
+            rulerInset += innerWidth - clientWidth
             var record = calibration
             record["pageZoom"] = web.pageZoom; record["magnification"] = web.magnification
             record["expectedRightCSSInsetWithScrollbar"] = markerRightInset
             record["expectedBottomCSSInsetWithScrollbar"] = markerBottomInset
+            record["expectedHorizontalRulerCSSInsetWithScrollbar"] = rulerInset
             try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
                 .write(to: output.appendingPathComponent("marker-calibration.json"), options: .atomic)
         }
@@ -398,6 +429,10 @@ private enum AxisMode: String { case coupled, translation, resize }
                 }, "\(phase) keeps actual bottom-anchored document pixels aligned with the page boundary")
                 check(capturedFrames.last.map { rightAligned($0) && bottomAligned($0) } == true,
                       "\(phase) settles with both actual document markers at their independently calibrated boundaries")
+                check(!capturedFrames.isEmpty && capturedFrames.allSatisfy {
+                    $0.headerRight >= 0 && $0.rulerRight >= 0 &&
+                    abs(Double($0.rulerRight) - (Double($0.headerRight) - rulerInset * scale)) <= 2
+                }, "\(phase) keeps the independent horizontal ruler at its unscaled document offset")
             }
         }
         func animatedEdge(_ sample: MotionFrames.Sample) -> Int { mode == .resize ? sample.pageRight : sample.edge }
@@ -426,7 +461,7 @@ private enum AxisMode: String { case coupled, translation, resize }
             images.append(["file": name, "phase": sample.phase, "presentationTime": sample.time, "pageEdge": sample.edge,
                 "pageRight": sample.pageRight, "pageBottom": sample.pageBottom, "headerRight": sample.headerRight,
                 "rightGap": sample.rightGap, "bottomGap": sample.bottomGap,
-                "rightMarker": sample.rightMarker, "bottomMarker": sample.bottomMarker,
+                "rightMarker": sample.rightMarker, "bottomMarker": sample.bottomMarker, "rulerRight": sample.rulerRight,
                 "width": sample.width, "height": sample.height,
                 "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()])
         }
@@ -437,11 +472,11 @@ private enum AxisMode: String { case coupled, translation, resize }
         let paintFrames = samples.map { ["phase": $0.phase, "presentationTime": $0.time, "left": $0.edge,
             "right": $0.pageRight, "bottom": $0.pageBottom, "headerRight": $0.headerRight,
             "rightGap": $0.rightGap, "bottomGap": $0.bottomGap,
-            "rightMarker": $0.rightMarker, "bottomMarker": $0.bottomMarker,
+            "rightMarker": $0.rightMarker, "bottomMarker": $0.bottomMarker, "rulerRight": $0.rulerRight,
             "width": $0.width, "height": $0.height] as [String: Any] }
         try JSONSerialization.data(withJSONObject: paintFrames, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("paint-frames.json"), options: .atomic)
-        let record: [String: Any] = ["checks": checks, "failures": failures, "allRecordedFramesRetained": true, "retainedStreamFrames": measured.count, "mode": mode.rawValue, "webkitVersion": Bundle(for: WKWebView.self).infoDictionary?["CFBundleVersion"] as? String ?? "unknown", "geometrySamplingEnabled": geometrySamplingEnabled, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Minimal public AppKit/WKWebView axis control with a fresh nonpersistent store; no Alcove, SwiftUI, browser store or page-wrapper source. NSAnimation0.28s easeInOut, 600px owned compositor stream. Reports actual same-frame pixel alignment; not production qualification or a performance comparison."]
+        let record: [String: Any] = ["checks": checks, "failures": failures, "allRecordedFramesRetained": true, "retainedStreamFrames": measured.count, "mode": mode.rawValue, "driver": driver.rawValue, "curve": "linear", "duration": 0.28, "webkitVersion": Bundle(for: WKWebView.self).infoDictionary?["CFBundleVersion"] as? String ?? "unknown", "geometrySamplingEnabled": geometrySamplingEnabled, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Minimal public AppKit/WKWebView axis control with a fresh nonpersistent store; no Alcove, SwiftUI, browser store or page-wrapper source. Per-tick NSAnimation vs NSAnimationContext animator proxy, both0.28s linear, 600px owned compositor stream. Reports actual same-frame pixel alignment; not production qualification or a performance comparison."]
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("motion.json"), options: .atomic)
         print("SIDEBAR_MOTION_METRICS", String(data: try JSONSerialization.data(withJSONObject: metrics), encoding: .utf8)!)
         print("Sidebar compositor checks: \(checks) checked, \(failures) failed")
