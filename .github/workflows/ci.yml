@@ -1,20 +1,22 @@
-name: Owned fullscreen explicit frame API control
+name: Shown Quick adoption and replacement ownership
 on:
   push:
-    branches: ['diagnostic/page-paper-surfaces-025']
+    branches: ['diagnostic/quick-adoption-025']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   surfaces:
-    name: surfaces-${{ matrix.variant }}-macos26
+    name: quick-adoption-${{ matrix.variant }}-macos26
     runs-on: macos-26
     strategy:
       fail-fast: false
       matrix:
         include:
-          - variant: frame-api
-            source: 8836fc84eff8aa363ed3f4ec658820595badccef
+          - variant: no-context
+            source: d54ee854c2fe4584a537bf30e1a8bdefa402b80c
+          - variant: guarded
+            source: 3ed8c7d42d4d8ac4cf90b2936a590863c7a14dfe
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
@@ -29,18 +31,18 @@ jobs:
           test "$(uname -m)" = arm64
           test -d "$DEVELOPER_DIR"
           sw_vers
-      - name: Exercise actual owned page surfaces and fullscreen
-        run: python3 scripts/run-page-paper-surfaces.py
+      - name: Exercise shown compact adoption, replacement and native ownership
+        run: python3 scripts/run-quick-adoption-native.py
       - name: Preserve exact input hashes, native exits and original captures
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: page-paper-surfaces-macos26-${{ matrix.variant }}
+          name: quick-adoption-native-macos26-${{ matrix.variant }}
           retention-days: 14
           if-no-files-found: error
           include-hidden-files: true
           path: |
-            .build/page-paper-surfaces/*.json
-            .build/page-paper-surfaces/*.log
-            .build/page-paper-surfaces/capture/*.json
-            .build/page-paper-surfaces/capture/*.png
+            .build/quick-adoption-native/*.json
+            .build/quick-adoption-native/*.log
+            .build/quick-adoption-native/capture/*.json
+            .build/quick-adoption-native/capture/*.png
