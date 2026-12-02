@@ -98,7 +98,6 @@ private enum AdoptionFailure: Error { case environment, timeout(String) }
             let key = SymmetricKey(size:.bits256);var keyReads = 0
             startupTrace.enter(mode+":create-store")
             let store = BrowserStore(isPrivate:isPrivate,dataRoot:root,keyProvider:{ _ in keyReads += 1;return key })
-            startupTrace.observe(store,label:"BrowserStore")
             startupTrace.enter(mode+":configure-store")
             store.preferences.onboardingCompleted = true;store.onboardingVisible = false
             store.preferences.automaticUpdateChecks = false;store.preferences.suspendTabs = false;store.preferences.archiveAfterDays = 0
