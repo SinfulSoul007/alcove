@@ -220,6 +220,8 @@ jobs:
         run: |
           test "$(uname -m)" = arm64
           test -d "$DEVELOPER_DIR"
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          defaults read com.apple.universalaccess reduceMotion
       - name: Require all forty native motion and real content checks
         run: python3 scripts/run-sidebar-motion.py
       - name: Keep every retained original frame and native receipt
