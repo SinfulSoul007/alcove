@@ -1,156 +1,96 @@
-name: Installed fullscreen with complete startup observation
+name: Minimal public WebKit fullscreen reference
 on:
   workflow_dispatch:
-    inputs:
-      normal_motion:
-        description: Enable normal animations in this disposable runner only
-        required: false
-        type: boolean
-        default: true
 permissions:
   contents: read
-  actions: read
 jobs:
-  installed:
+  reference:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-26
-            arch: arm64
-            developer: /Applications/Xcode_26.5.app/Contents/Developer
-            variant: plain-space
-          - runner: macos-26
-            arch: arm64
-            developer: /Applications/Xcode_26.5.app/Contents/Developer
-            variant: media-space
-    runs-on: ${{ matrix.runner }}
+        variant: [plain-space, media-space]
+    runs-on: macos-26
+    timeout-minutes: 15
     env:
-      ALCOVE_FULLSCREEN_VARIANT: ${{ matrix.variant }}
-      ALCOVE_FULLSCREEN_ESCAPE_ROUTE: hid
-    timeout-minutes: 25
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
-      - name: Check out owned test helpers
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Verify actual runtime architecture and select SDK
-        env:
-          EXPECTED_ARCH: ${{ matrix.arch }}
-          OWNED_DEVELOPER_DIR: ${{ matrix.developer }}
+      - name: Record actual disposable runtime
         run: |
           set -euo pipefail
-          mkdir -p .build/fullscreen/installed
-          test "$(uname -m)" = "$EXPECTED_ARCH"
-          translated=$(sysctl -n sysctl.proc_translated 2>/dev/null || true)
-          test "$translated" != 1
-          test -d "$OWNED_DEVELOPER_DIR"
-          echo "DEVELOPER_DIR=$OWNED_DEVELOPER_DIR" >> "$GITHUB_ENV"
-          { uname -m; sw_vers; sysctl -n hw.cputype; sysctl -n machdep.cpu.brand_string 2>/dev/null || true; } > .build/fullscreen/installed/runtime.log
-      - name: Configure normal motion in the disposable runner
-        if: ${{ inputs.normal_motion }}
-        run: |
-          set -euo pipefail
+          test "$(uname -m)" = arm64
+          mkdir -p .build/wk-reference
+          { uname -m; sw_vers; sysctl -n hw.cputype; } > .build/wk-reference/runtime.log
           defaults write com.apple.universalaccess reduceMotion -bool false
           defaults read com.apple.universalaccess reduceMotion
-      - name: Compile external pointer helper without modifying the installed app
+      - name: Build the minimal app and exact reused observation utilities
         run: |
-          python3 - <<'PYUTILITY'
+          python3 - <<'PYBUILD'
           from pathlib import Path
-          source=Path('scripts/InstalledAlcoveBrowserChecks.swift').read_text()
-          before='@main struct InstalledAlcoveFreshBrowserChecks {'
-          after='struct InstalledAlcoveFreshBrowserChecks {'
-          assert source.count(before)==1
-          utility=source.replace(before,after)
-          assert utility.replace(after,before)==source
-          Path('.build/InstalledBrowserPointerUtilities.swift').write_text(utility)
-          PYUTILITY
-          xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -target "$(uname -m)-apple-macosx14.0" -module-cache-path .build/installed-cache -parse-as-library -warnings-as-errors .build/InstalledBrowserPointerUtilities.swift scripts/InstalledFullscreenPointerChecks.swift -o .build/installed-pointer
-      - name: Compile read-only owned icon-service readiness probe
-        if: ${{ matrix.arch == 'x86_64' }}
-        run: |
-          xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -target "$(uname -m)-apple-macosx14.0" -module-cache-path .build/installed-cache -parse-as-library -warnings-as-errors scripts/OwnedMacIconReadiness.swift -o .build/installed-icon-ready
-      - name: Verify candidate source and receipt rejection controls
-        run: python3 -m unittest discover -s scripts -p test_candidate_install_provenance.py -v
-      - name: Authenticate this exact diagnostic build and install its ordinary app
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/stage_candidate_install.py
-      - name: Observe icon-service readiness before starting the Intel app
-        if: ${{ matrix.arch == 'x86_64' }}
-        run: |
-          python3 - <<'PYREADY'
-          import subprocess,sys
-          from pathlib import Path
-          try:
-              result=subprocess.run(['.build/installed-icon-ready'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=45)
-          except subprocess.TimeoutExpired as error:
-              output=error.stdout or b''
-              if isinstance(output,bytes):output=output.decode(errors='replace')
-              print(output)
-              print('FAIL: Hosted macOS icon service did not become ready within45seconds; browser was not started')
-              sys.exit(1)
-          print(result.stdout)
-          Path('.build/fullscreen/installed/icon-service-readiness.log').write_text(result.stdout)
-          sys.exit(0 if result.returncode==0 and 'MACOS_ICON_SERVICE_READY' in result.stdout else 1)
-          PYREADY
-      - name: Verify owned fixture and result classification controls
+          import hashlib,json,plistlib
+          build=Path('.build/wk-reference')
+          contents=build/'WKReference.app/Contents'
+          (contents/'MacOS').mkdir(parents=True)
+          (contents/'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':'dev.alcove.wk-reference','CFBundleName':'Owned WebKit Reference','CFBundleExecutable':'WKReference','CFBundlePackageType':'APPL','CFBundleVersion':'1','LSMinimumSystemVersion':'14.0','NSPrincipalClass':'NSApplication','NSHighResolutionCapable':True}))
+          replacements=[('InstalledAlcoveBrowserChecks.swift','ReferenceBrowserUtilities.swift','@main struct InstalledAlcoveFreshBrowserChecks {','struct InstalledAlcoveFreshBrowserChecks {'),('InstalledFullscreenPointerChecks.swift','ReferencePointerUtilities.swift','@main @MainActor struct InstalledFullscreenPointerChecks {','@MainActor struct InstalledFullscreenPointerChecks {')]
+          proof={}
+          for name,out,before,after in replacements:
+              source=(Path('scripts')/name).read_text()
+              assert source.count(before)==1
+              derived=source.replace(before,after)
+              assert derived.replace(after,before)==source
+              path=Path('.build')/out
+              path.write_text(derived)
+              proof[name]={'sourceSHA256':hashlib.sha256(source.encode()).hexdigest(),'derivedSHA256':hashlib.sha256(derived.encode()).hexdigest(),'onlyMainAnnotationRemoved':True}
+          (build/'reuse-proof.json').write_text(json.dumps(proof,indent=2)+'\n')
+          PYBUILD
+          xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -target arm64-apple-macosx14.0 -module-cache-path .build/reference-cache -parse-as-library -warnings-as-errors scripts/ReferenceWKApp.swift -o .build/wk-reference/WKReference.app/Contents/MacOS/WKReference
+          codesign --force --sign - --timestamp=none .build/wk-reference/WKReference.app
+          codesign --verify --strict --verbose=2 .build/wk-reference/WKReference.app
+          xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -target arm64-apple-macosx14.0 -module-cache-path .build/reference-cache -parse-as-library -warnings-as-errors .build/ReferenceBrowserUtilities.swift .build/ReferencePointerUtilities.swift scripts/ReferenceWKController.swift -o .build/wk-reference/controller
+      - name: Verify inherited fixture protocol controls
         run: |
           python3 -m unittest discover -s scripts -p test_owned_fullscreen_site.py -v
-          python3 -m unittest discover -s scripts -p test_installed_pointer_result.py -v
           python3 scripts/check_owned_fullscreen_http.py
           python3 scripts/check_fullscreen_fresh_http.py
-          python3 - <<'PYVIDEO'
-          from pathlib import Path
-          import hashlib
-          from urllib.request import urlopen
-          with urlopen('https://raw.githubusercontent.com/WebKit/WebKit/26695efdefc6076049ec50713a2c4e54b90b4d47/LayoutTests/media/content/test-25fps.mp4',timeout=45) as response:
-              blob=response.read(2_000_001)
-          assert 0<len(blob)<=2_000_000 and hashlib.sha256(blob).hexdigest()=='c2f0f7007861ab196d31d6d9d62a01e4bd4a4158b2d6cd696105c09e9d8d61e6'
-          Path('.build/http-control-video.mp4').write_bytes(blob)
-          PYVIDEO
-          python3 scripts/check_fullscreen_entry_http.py --video .build/http-control-video.mp4
-      - name: Exercise real installed browser setup and native pointer fullscreen return
+      - name: Observe the original plain or media MAIN request
         env:
-          ALCOVE_REQUIRE_OPENING_ANIMATION: ${{ inputs.normal_motion }}
-        run: caffeinate -dis python3 -u scripts/run_installed_pointer.py --helper .build/installed-pointer --evidence .build/fullscreen/installed --variant "$ALCOVE_FULLSCREEN_VARIANT" --escape-route "$ALCOVE_FULLSCREEN_ESCAPE_ROUTE"
-      - name: Require complete independent native setup and return results
+          REFERENCE_VARIANT: ${{ matrix.variant }}
+        run: caffeinate -dis python3 -u scripts/run_reference_fullscreen.py --helper .build/wk-reference/controller --app .build/wk-reference/WKReference.app --evidence .build/wk-reference/evidence --variant "$REFERENCE_VARIANT"
+      - name: Verify complete diagnostic evidence without qualifying the browser
+        env:
+          REFERENCE_VARIANT: ${{ matrix.variant }}
         run: |
           python3 - <<'PYVERIFY'
-          import json,re,os
           from pathlib import Path
-          root=Path('.build/fullscreen/installed')
-          base=json.loads((root/'installed-result.json').read_text())
-          case=json.loads((root/'pointer/pointer-result.json').read_text())
-          native=json.loads((root/'pointer-native-exit.json').read_text())
-          assert base['checks']==33 and base['failed']==0
-          assert case['checks']==13 and case['expectedChecks']==13 and case['complete']
-          assert case['qualifiedFullscreenSetup'] and case['escapeReturnObserved'] and case['ownedAppsTerminated']
-          assert case['controllerSetsWindowSize'] is False
-          assert case['variant']==os.environ['ALCOVE_FULLSCREEN_VARIANT'] and case['fullscreenTarget']=='MAIN'
-          assert native['variant']==case['variant']
-          assert case['escapeRoute']==native['escapeRoute']==os.environ['ALCOVE_FULLSCREEN_ESCAPE_ROUTE']
-          assert case['nativePresenterReady'] and case['preEntryReady']
-          assert case['observations']['entryDispatch']['keyCode']==49
-          assert case['observations']['entryDispatch']['route']=='pid'
-          assert case['observations']['entryDispatch']['foregroundGuarded']
-          assert case['observations']['beforeFullscreenState']['reason']=='sample'
-          assert case['observations']['beforeFullscreenState']['sampleToken']
-          assert case['observations']['escapeDispatch']['route']==case['escapeRoute']
-          assert case['observations']['escapeDispatch']['foregroundGuarded']
-          assert case['observations']['beforeFullscreenState']['diagnostic']['targetNode']=='MAIN'
-          assert native['nativeExit']==0 and not native['timedOut'] and native['helperReaped']
-          assert native['inputsUnchanged'] and native['cleanupClean'] and native['classification']=='qualified'
-          assert all(server['reaped'] for server in native['servers'])
-          log=(root/'pointer-native.log').read_text()
-          assert len(re.findall(r'^PASS:',log,re.M))==33 and len(re.findall(r'^INPUT PASS:',log,re.M))==13
-          assert not re.search(r'^(?:INPUT )?FAIL:',log,re.M)
-          print('Matched fresh pre-entry and native return control:',case['variant'],'33browser+13pointer checks; generic MAIN and native Space unchanged')
+          import json,os
+          root=Path('.build/wk-reference/evidence')
+          r=json.loads((root/'reference-result.json').read_text())
+          d=json.loads((root/'reference-driver.json').read_text())
+          app=json.loads((root/'reference-app-state.json').read_text())
+          assert d['completeReferenceObservation'] and d['nativeExit']==0 and not d['timedOut']
+          assert d['inputsUnchanged'] and d['cleanupClean'] and d['helperReaped'] and d['serverReaped']
+          assert r['complete'] and r['variant']==os.environ['REFERENCE_VARIANT'] and r['preEntryReady']
+          assert r['consumerAppLaunched'] is False and r['consumerSourceChanged'] is False
+          assert r['ownedAppsTerminated']
+          assert app['elementFullscreenEnabled'] and app['dataPersistent'] is False
+          assert app['customFullscreenHandler'] is False and app['pageScriptsInjected'] is False and app['consumerSourceImported'] is False
+          request=r['observations']['referenceRequestResult'];detail=request['diagnostic']
+          assert request['trusted'] and request['activation'] and detail['lastKey']==' ' and detail['lastKeyTrusted']
+          assert detail['targetNode']=='MAIN' and detail['targetOwnDocument'] and detail['targetConnected']
+          assert r['outcome'] in ['rejected','entered-returned']
+          if r['outcome']=='rejected':
+              assert request['reason']=='error' and request['error'] and not request['fullscreen']
+          else:
+              assert r['nativePresenterReady'] and r['escapeReturnObserved']
+              assert any(s['state']=='inFullscreen' for s in app['states'])
+          print('Complete framework/context observation:',r['variant'],r['outcome'],'Original browser acceptance remains separate.')
           PYVERIFY
-      - name: Preserve owned observations
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: fullscreen-opening-${{ matrix.variant }}-${{ matrix.runner }}-${{ github.run_id }}
+          name: webkit-reference-${{ matrix.variant }}-${{ github.run_id }}
           retention-days: 14
-          path: .build/fullscreen/installed/
+          path: .build/wk-reference/
