@@ -231,12 +231,12 @@ private enum InstalledSmokeError: Error { case environment(String), launch, wron
         print("OWNED_INSTALLED_LAUNCH", initialPID, "finished", app.isFinishedLaunching, "terminated", app.isTerminated, "active", app.isActive, "hidden", app.isHidden)
         for _ in 0..<100 {
             let initialNodes = try nodes(app)
-            if !initialNodes.isEmpty {
-                // Observe the animation before unrelated captures and their
-                // fixed pause can consume its entire visible lifetime.
-                try await observeOpening(initialNodes, in: app, stage: "first-accessible-window")
-                break
-            }
+            // A native window can expose its controls before SwiftUI has
+            // populated the intro's accessibility subtree. Keep observing
+            // until an actual intro or usable setup milestone is available.
+            try await observeOpening(initialNodes, in: app, stage: "first-accessible-window")
+            let setupReady = initialNodes.contains { labels($0).contains("Continue") && attribute($0, kAXEnabledAttribute) as? Bool == true }
+            if openingObserved || setupReady { break }
             await pause()
         }
         let initialWindows = attribute(AXUIElementCreateApplication(initialPID), kAXWindowsAttribute) as? [AXUIElement] ?? []

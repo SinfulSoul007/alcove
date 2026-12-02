@@ -1,4 +1,4 @@
-name: Installed matched pre-entry fullscreen readiness
+name: Installed fullscreen with complete startup observation
 on:
   workflow_dispatch:
     inputs:
@@ -151,6 +151,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: fullscreen-preentry-${{ matrix.variant }}-${{ matrix.runner }}-${{ github.run_id }}
+          name: fullscreen-opening-${{ matrix.variant }}-${{ matrix.runner }}-${{ github.run_id }}
           retention-days: 14
           path: .build/fullscreen/installed/
