@@ -1,4 +1,4 @@
-name: Initial browser window publisher and chrome trace
+name: Initial window phase and early observation control
 on:
   push:
     branches: ['diagnostic/startup-publishers-025']
@@ -13,10 +13,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - variant: phase-only
+            source: 72c1fd753166ecdbd8f14983412687fe99368b8c
           - variant: store-phase
             source: 1a3231923acd14b13b88ddeb14bd232064b85136
-          - variant: chrome-reveal
-            source: c5ad6880589a3ebbd5b84269571992c981658d62
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
