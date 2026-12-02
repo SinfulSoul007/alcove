@@ -1,4 +1,4 @@
-name: Installed current source candidate qualification
+name: Installed browser native pointer fullscreen control
 on:
   workflow_dispatch:
     inputs:
@@ -19,9 +19,6 @@ jobs:
           - runner: macos-26
             arch: arm64
             developer: /Applications/Xcode_26.5.app/Contents/Developer
-          - runner: macos-15
-            arch: arm64
-            developer: /Applications/Xcode_26.3.app/Contents/Developer
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
     steps:
@@ -48,9 +45,19 @@ jobs:
           set -euo pipefail
           defaults write com.apple.universalaccess reduceMotion -bool false
           defaults read com.apple.universalaccess reduceMotion
-      - name: Compile owned UI helper before downloading the app
+      - name: Compile external pointer helper without modifying the installed app
         run: |
-          xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -target "$(uname -m)-apple-macosx14.0" -module-cache-path .build/installed-cache -parse-as-library -warnings-as-errors scripts/InstalledAlcoveBrowserChecks.swift -o .build/installed-smoke
+          python3 - <<'PYUTILITY'
+          from pathlib import Path
+          source=Path('scripts/InstalledAlcoveBrowserChecks.swift').read_text()
+          before='@main struct InstalledAlcoveFreshBrowserChecks {'
+          after='struct InstalledAlcoveFreshBrowserChecks {'
+          assert source.count(before)==1
+          utility=source.replace(before,after)
+          assert utility.replace(after,before)==source
+          Path('.build/InstalledBrowserPointerUtilities.swift').write_text(utility)
+          PYUTILITY
+          xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -target "$(uname -m)-apple-macosx14.0" -module-cache-path .build/installed-cache -parse-as-library -warnings-as-errors .build/InstalledBrowserPointerUtilities.swift scripts/InstalledFullscreenPointerChecks.swift -o .build/installed-pointer
       - name: Compile read-only owned icon-service readiness probe
         if: ${{ matrix.arch == 'x86_64' }}
         run: |
@@ -79,54 +86,40 @@ jobs:
           Path('.build/fullscreen/installed/icon-service-readiness.log').write_text(result.stdout)
           sys.exit(0 if result.returncode==0 and 'MACOS_ICON_SERVICE_READY' in result.stdout else 1)
           PYREADY
-      - name: Test actual default startup, browser controls, protected restore and private HTTP
+      - name: Verify owned fixture and result classification controls
+        run: |
+          python3 -m unittest discover -s scripts -p test_owned_fullscreen_site.py -v
+          python3 -m unittest discover -s scripts -p test_installed_pointer_result.py -v
+          python3 scripts/check_owned_fullscreen_http.py
+      - name: Exercise real installed browser setup and native pointer fullscreen return
         env:
           ALCOVE_REQUIRE_OPENING_ANIMATION: ${{ inputs.normal_motion }}
-        run: |
-          set -euo pipefail
-          python3 -u scripts/owned-browser-site.py --ready-file .build/fullscreen/installed/owned-site.json > .build/fullscreen/installed/owned-site.log 2>&1 &
-          owned_site_pid=$!
-          trap 'kill "$owned_site_pid" 2>/dev/null || true; wait "$owned_site_pid" 2>/dev/null || true' EXIT
-          for attempt in $(seq 1 600); do
-            test -s .build/fullscreen/installed/owned-site.json && break
-            kill -0 "$owned_site_pid" 2>/dev/null || { cat .build/fullscreen/installed/owned-site.log; exit 61; }
-            sleep 0.1
-          done
-          test -s .build/fullscreen/installed/owned-site.json || { cat .build/fullscreen/installed/owned-site.log; exit 62; }
-          ALCOVE_INSTALLED_TEST_SITE="$(python3 -c 'import json;print(json.load(open(".build/fullscreen/installed/owned-site.json"))["url"])')"
-          export ALCOVE_INSTALLED_TEST_SITE
-          python3 scripts/sample-owned-installed-phase.py &
-          owned_sampler_pid=$!
-          trap 'kill "$owned_site_pid" "$owned_sampler_pid" 2>/dev/null || true; wait "$owned_site_pid" 2>/dev/null || true; wait "$owned_sampler_pid" 2>/dev/null || true' EXIT
-          caffeinate -dis python3 -u scripts/run-installed-with-audio.py --helper .build/installed-smoke --fixture scripts/owned-installed-audio.py --evidence .build/fullscreen/installed
-      - name: Require complete ordinary-app results
+        run: caffeinate -dis python3 -u scripts/run_installed_pointer.py --helper .build/installed-pointer --evidence .build/fullscreen/installed
+      - name: Require complete independent native setup and return results
         run: |
           python3 - <<'PYVERIFY'
           import json,re
           from pathlib import Path
-          p=Path('.build/fullscreen/installed');text=(p/'native.log').read_text()
-          assert not re.search(r'^FAIL:',text,re.M)
-          base=json.loads((p/'installed-result.json').read_text());live=json.loads((p/'installed-live-result.json').read_text())
+          root=Path('.build/fullscreen/installed')
+          base=json.loads((root/'installed-result.json').read_text())
+          case=json.loads((root/'pointer/pointer-result.json').read_text())
+          native=json.loads((root/'pointer-native-exit.json').read_text())
           assert base['checks']==33 and base['failed']==0
-          assert live['checks']==19 and live['failed']==0
-          assert 'Installed Alcove smoke checks: 33 checked, 0 failed' in text
-          assert 'Installed Alcove live capture checks: 19 checked, 0 failed' in text
-          assert len(re.findall(r'^PASS:',text,re.M))==52
-          print('Complete ordinary installed app qualification: 52 checks, 0 failures')
-          audio=json.loads((p/'installed-audio-result.json').read_text())
-          native=json.loads((p/'installed-native-exit.json').read_text())
-          assert native['nativeExit']==0 and native['helperReaped'] and not native['timedOut']
-          assert native['serverReaped'] and native['inputsUnchanged']
-          assert audio['checks']==37 and audio['expectedChecks']==37 and audio['failed']==0 and audio['complete']
-          assert len(audio['scopes'])==2 and {r['scope'] for r in audio['scopes']}=={'normal','private'}
-          assert 'Installed Alcove audio checks: 37 checked, 0 failed' in text
-          assert len(re.findall(r'^AUDIO PASS:',text,re.M))==37
-          print('Complete installed audio extension: 37 checks, 0 failures; original 52 preserved')
+          assert case['checks']==13 and case['expectedChecks']==13 and case['complete']
+          assert case['qualifiedFullscreenSetup'] and case['escapeReturnObserved'] and case['ownedAppsTerminated']
+          assert case['controllerSetsWindowSize'] is False
+          assert native['nativeExit']==0 and not native['timedOut'] and native['helperReaped']
+          assert native['inputsUnchanged'] and native['cleanupClean'] and native['classification']=='qualified'
+          assert all(server['reaped'] for server in native['servers'])
+          log=(root/'pointer-native.log').read_text()
+          assert len(re.findall(r'^PASS:',log,re.M))==33 and len(re.findall(r'^INPUT PASS:',log,re.M))==13
+          assert not re.search(r'^(?:INPUT )?FAIL:',log,re.M)
+          print('Native pointer fullscreen control:33unchanged browser setup +13separate checks; no production/fullscreenpixel qualification')
           PYVERIFY
       - name: Preserve owned observations
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: installed-alcove-${{ matrix.runner }}-${{ matrix.arch }}-${{ github.run_id }}
+          name: installed-pointer-${{ matrix.runner }}-${{ github.run_id }}
           retention-days: 14
           path: .build/fullscreen/installed/
