@@ -10,6 +10,31 @@ def report(document_id, client_sequence, **change):
 
 
 class FullscreenFixtureChecks(unittest.TestCase):
+    def test_retains_an_escape_report_without_assuming_it_exits_fullscreen(self):
+        state = FixtureState(); document = state.new_document()
+        diagnostic = self.diagnostic(lastKey='Escape', lastKeyTrusted=True)
+        for sequence, reason in enumerate(['escape-key', 'escape-key-up'], 1):
+            try:
+                accepted = state.accept(report(document, sequence, reason=reason, fullscreen=True, diagnostic=diagnostic))
+            except ValueError:
+                self.fail('A bounded Escape report must be retained even when fullscreen remains active')
+            self.assertIs(accepted, True)
+        self.assertTrue(state.snapshot()['latest']['fullscreen'])
+        self.assertEqual(state.snapshot()['latest']['diagnostic']['lastKey'], 'Escape')
+
+    def test_retains_bounded_css_screen_and_visual_viewport_calibration(self):
+        state = FixtureState(); document = state.new_document()
+        diagnostic = self.diagnostic(screenWidth=1024, screenHeight=768, viewportScale=1.0)
+        try:
+            accepted = state.accept(report(document, 1, diagnostic=diagnostic))
+        except ValueError:
+            self.fail('Valid CSS screen and visual viewport calibration must be retained')
+        self.assertTrue(accepted)
+        for change in [dict(screenWidth=True), dict(screenHeight=9000), dict(viewportScale=float('nan')),
+                       dict(viewportScale=float('inf')), dict(viewportScale=True), dict(viewportScale=0)]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                state.accept(report(document, 2, diagnostic=dict(diagnostic, **change)))
+
     def diagnostic(self, **change):
         return dict({'fullscreenEnabled': True, 'documentHasFocus': True, 'visibility': 'visible',
                      'readyState': 'complete', 'targetConnected': True, 'targetOwnDocument': True,

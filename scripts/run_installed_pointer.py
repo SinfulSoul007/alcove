@@ -25,9 +25,14 @@ def classify_result(probe, setup, log, native_exit, timed_out, inputs_unchanged,
                    and setup.get('bundleID') == 'dev.openbrowser.mac')
     if not valid_setup or not isinstance(probe, dict):
         return 'setup-or-input-failure'
+    dispatch = probe.get('observations', {}).get('escapeDispatch', {})
+    ready_escape = (probe.get('nativePresenterReady') is True and probe.get('escapeRoute') in ('pid', 'hid')
+                    and dispatch.get('route') == probe.get('escapeRoute')
+                    and type(dispatch.get('nativePresenterID')) is int and 0 < dispatch['nativePresenterID'] <= 0xffffffff
+                    and dispatch.get('foregroundGuarded') is True)
     if (native_exit == 0 and probe.get('checks') == 13 and probe.get('expectedChecks') == 13
             and probe.get('complete') is True and probe.get('phase') == 'complete'
-            and probe.get('qualifiedFullscreenSetup') is True and probe.get('escapeReturnObserved') is True
+            and ready_escape and probe.get('qualifiedFullscreenSetup') is True and probe.get('escapeReturnObserved') is True
             and probe.get('ownedAppsTerminated') is True and probe.get('controllerSetsWindowSize') is False
             and len(re.findall(r'^PASS:', log, re.M)) == 33
             and len(re.findall(r'^INPUT PASS:', log, re.M)) == 13
@@ -35,7 +40,7 @@ def classify_result(probe, setup, log, native_exit, timed_out, inputs_unchanged,
         return 'qualified'
     domains = {'return-stability-timeout', 'return-state-changed-before-capture', 'return-state-changed-during-capture'}
     if (native_exit == 1 and probe.get('checks', 0) >= 10
-            and probe.get('qualifiedFullscreenSetup') is True and probe.get('escapeReturnObserved') is True
+            and ready_escape and probe.get('qualifiedFullscreenSetup') is True and probe.get('escapeReturnObserved') is True
             and probe.get('phase') in ('return-stability', 'return-capture')
             and probe.get('failureDomain') in domains):
         sample = probe.get('observations', {}).get('returnSample', {})
@@ -71,6 +76,7 @@ def main():
     parser.add_argument('--helper', type=Path, required=True)
     parser.add_argument('--evidence', type=Path, required=True)
     parser.add_argument('--variant', choices=['plain-space', 'plain-return', 'media-space'], default='plain-space')
+    parser.add_argument('--escape-route', choices=['pid', 'hid'], default='pid')
     args = parser.parse_args()
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         parser.error('Run only on the disposable hosted Mac')
@@ -125,6 +131,7 @@ def main():
                'expectedBrowserSetupChecks': 33, 'expectedPointerChecks': 13, 'classification': 'incomplete',
                'browserSourceInjected': False, 'keyProviderInjected': False}
     receipt['variant'] = args.variant
+    receipt['escapeRoute'] = args.escape_route
     receipt['generalPlainSpaceCase'] = args.variant == 'plain-space'
     system_info = Path('/System/Library/Frameworks/WebKit.framework/Resources/Info.plist')
     if system_info.is_file():
@@ -133,6 +140,7 @@ def main():
     servers = []; native = None
     environment = dict(os.environ)
     environment['ALCOVE_FULLSCREEN_VARIANT'] = args.variant
+    environment['ALCOVE_FULLSCREEN_ESCAPE_ROUTE'] = args.escape_route
     try:
         for filename, ready_name, extra in [('owned-browser-site.py', 'owned-site.json', []),
                                             ('owned_fullscreen_site.py', 'owned-window-site.json', ['--evidence', str(root / 'pointer/fixture'), '--variant', args.variant, *media_arguments])]:
@@ -218,7 +226,8 @@ def main():
         probe = read('pointer/pointer-result.json')
         receipt['classification'] = classify_result(probe, read('installed-result.json'), log,
             receipt['nativeExit'], receipt['timedOut'], receipt['inputsUnchanged'], receipt['cleanupClean'])
-        if isinstance(probe, dict) and (probe.get('variant') != args.variant or probe.get('fullscreenTarget') != 'MAIN'):
+        if isinstance(probe, dict) and (probe.get('variant') != args.variant or probe.get('fullscreenTarget') != 'MAIN'
+                                       or probe.get('escapeRoute') != args.escape_route):
             receipt['classification'] = 'invalid-evidence'
         (root / 'pointer-native-exit.json').write_text(json.dumps(receipt, indent=2) + '\n')
         print(log, flush=True)

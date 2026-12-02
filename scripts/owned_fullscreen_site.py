@@ -4,30 +4,39 @@ import copy
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import re
 from pathlib import Path
 from socketserver import TCPServer
 import threading
+import time
+from urllib.parse import parse_qs, urlsplit
 import uuid
 
 FIELDS = {'document', 'sequence', 'reason', 'draft', 'dirty', 'fullscreen', 'focused',
           'trusted', 'activation', 'width', 'height', 'error'}
-REASONS = {'ready', 'load', 'input', 'focus', 'enter-click', 'entered', 'fullscreenchange', 'fullscreenerror', 'resize', 'error', 'media'}
+REASONS = {'ready', 'load', 'input', 'focus', 'enter-click', 'entered', 'fullscreenchange', 'fullscreenerror', 'resize', 'error', 'media', 'escape-key', 'escape-key-up', 'sample'}
 VIDEO_SHA256 = 'c2f0f7007861ab196d31d6d9d62a01e4bd4a4158b2d6cd696105c09e9d8d61e6'
 DIAGNOSTIC_BOOL = {'fullscreenEnabled', 'documentHasFocus', 'targetConnected', 'targetOwnDocument',
                    'lastKeyTrusted', 'mediaPresent', 'activationNow'}
 DIAGNOSTIC_STRINGS = {'visibility', 'readyState', 'targetNode', 'requestType', 'errorName', 'errorMessage', 'lastKey'}
 DIAGNOSTIC_INTS = {'fullscreenErrors', 'mediaReadyState', 'mediaWidth', 'mediaHeight'}
+VIEWPORT_FIELDS = {'screenWidth', 'screenHeight', 'viewportScale'}
 
 
 def valid_diagnostic(value):
-    return (isinstance(value, dict) and set(value) == DIAGNOSTIC_BOOL | DIAGNOSTIC_STRINGS | DIAGNOSTIC_INTS
+    base = DIAGNOSTIC_BOOL | DIAGNOSTIC_STRINGS | DIAGNOSTIC_INTS
+    return (isinstance(value, dict) and set(value) in (base, base | VIEWPORT_FIELDS)
             and all(type(value[k]) is bool for k in DIAGNOSTIC_BOOL)
             and all(isinstance(value[k], str) and len(value[k]) <= (512 if k == 'errorMessage' else 128) for k in DIAGNOSTIC_STRINGS)
             and all(type(value[k]) is int and 0 <= value[k] <= 8192 for k in DIAGNOSTIC_INTS)
             and value['mediaReadyState'] <= 4 and value['fullscreenErrors'] <= 16
             and value['visibility'] in ('visible', 'hidden', 'prerender')
-            and value['readyState'] in ('loading', 'interactive', 'complete'))
+            and value['readyState'] in ('loading', 'interactive', 'complete')
+            and (not VIEWPORT_FIELDS <= set(value) or (
+                all(type(value[k]) is int and 0 < value[k] <= 8192 for k in ['screenWidth', 'screenHeight'])
+                and type(value['viewportScale']) in (int, float) and math.isfinite(value['viewportScale'])
+                and 0 < value['viewportScale'] <= 16)))
 
 
 class FixtureState:
@@ -37,6 +46,11 @@ class FixtureState:
         self.latest = {}
         self.history = []
         self.reports = 0
+        self.sample_condition = threading.Condition(self.lock)
+        self.issued_samples = set()
+        self.pending_samples = {}
+        self.sample_queue = []
+        self.sample_results = {}
 
     def new_document(self):
         with self.lock:
@@ -48,7 +62,7 @@ class FixtureState:
 
     def accept(self, report):
         with self.lock:
-            if (not isinstance(report, dict) or set(report) not in (FIELDS, FIELDS | {'diagnostic'})
+            if (not isinstance(report, dict) or set(report) not in (FIELDS, FIELDS | {'diagnostic'}, FIELDS | {'diagnostic', 'sampleToken'})
                     or ('diagnostic' in report and not valid_diagnostic(report['diagnostic']))
                     or report['document'] not in self.documents
                     or type(report['sequence']) is not int or report['sequence'] <= 0
@@ -58,11 +72,20 @@ class FixtureState:
                     or any(type(report[k]) is not int or not 0 <= report[k] <= 8192 for k in ['width', 'height'])
                     or self.reports >= 256):
                 raise ValueError('Invalid or unbounded owned report')
+            token = report.get('sampleToken')
+            if report['reason'] == 'sample' or token is not None:
+                if (report['reason'] != 'sample' or not isinstance(token, str)
+                        or self.pending_samples.get(token) != report['document']):
+                    raise ValueError('Unissued, replayed or wrong-document sample token')
             self.reports += 1
+            value = copy.deepcopy(report)
+            if token is not None:
+                self.sample_results[token] = value
+                del self.pending_samples[token]
+                self.sample_condition.notify_all()
             before = self.latest.get(report['document'])
             if before and report['sequence'] <= before['sequence']:
                 return False
-            value = copy.deepcopy(report)
             self.latest[report['document']] = value
             self.history.append(value)
             return True
@@ -73,6 +96,41 @@ class FixtureState:
             return copy.deepcopy({'documents': self.documents, 'latest': current,
                                   'reports': self.reports, 'history': self.history})
 
+    def next_sample(self, document):
+        with self.lock:
+            if document not in self.documents:
+                raise ValueError('Unissued sample document')
+            for token in list(self.sample_queue):
+                owner = self.pending_samples.get(token)
+                if owner is None:
+                    self.sample_queue.remove(token)
+                elif owner == document:
+                    self.sample_queue.remove(token)
+                    return token
+            return ''
+
+    def fresh_snapshot(self, token):
+        with self.sample_condition:
+            if (not isinstance(token, str) or re.fullmatch('[a-f0-9]{32}', token) is None
+                    or not self.documents or token in self.issued_samples
+                    or len(self.issued_samples) >= 128 or len(self.pending_samples) >= 8):
+                raise ValueError('Invalid or unbounded sample request')
+            self.issued_samples.add(token)
+            self.pending_samples[token] = self.documents[-1]
+            self.sample_queue.append(token)
+            deadline = time.monotonic()+1.5
+            try:
+                while token not in self.sample_results:
+                    remaining = deadline-time.monotonic()
+                    if remaining <= 0: raise TimeoutError('Owned page did not acknowledge the sample')
+                    self.sample_condition.wait(timeout=remaining)
+                value = self.snapshot()
+                value['freshSample'] = copy.deepcopy(self.sample_results.pop(token))
+                return value
+            finally:
+                self.pending_samples.pop(token, None)
+                if token in self.sample_queue: self.sample_queue.remove(token)
+
 
 PAGE = '''<!doctype html><meta charset="utf-8"><title>Owned fullscreen window</title>
 <style>html,body{margin:0;font:18px system-ui;background:#18313c;color:white}
@@ -82,21 +140,23 @@ input,button{display:block;font:18px system-ui;margin:18px 0;padding:10px}</styl
 <input id="draft" aria-label="Owned fullscreen draft" value="Initial">
 <button id="enter" type="button">Enter owned fullscreen</button></main>__MEDIA__
 <script>
-const documentID=__DOCUMENT__, reportPath=__REPORT__;
+const documentID=__DOCUMENT__, reportPath=__REPORT__, samplePath=__SAMPLE__;
 const panel=document.getElementById('panel'), draft=document.getElementById('draft');
 const video=document.getElementById('probe-media');
 let sequence=0, trusted=false, activation=false, lastError='', errorName='', errorMessage='', fullscreenErrors=0;
 let lastKey='',lastKeyTrusted=false;
-function send(reason){
+function send(reason,sampleToken){
  const diagnostic={fullscreenEnabled:document.fullscreenEnabled===true,documentHasFocus:document.hasFocus(),
  visibility:document.visibilityState,readyState:document.readyState,targetConnected:panel.isConnected,
  targetOwnDocument:panel.ownerDocument===document,targetNode:panel.nodeName,requestType:typeof panel.requestFullscreen,
  errorName,errorMessage,fullscreenErrors,lastKey,lastKeyTrusted,mediaPresent:video!==null,
  mediaReadyState:video?.readyState??0,mediaWidth:video?.videoWidth??0,mediaHeight:video?.videoHeight??0,
- activationNow:navigator.userActivation.isActive};
+ activationNow:navigator.userActivation.isActive,screenWidth:screen.width,screenHeight:screen.height,
+ viewportScale:visualViewport?.scale??0};
  const state={document:documentID,sequence:++sequence,reason,draft:draft.value,
  dirty:draft.value!==draft.defaultValue,fullscreen:document.fullscreenElement===panel,
  focused:document.activeElement?.id??'',trusted,activation,width:innerWidth,height:innerHeight,error:lastError,diagnostic};
+ if(sampleToken!==undefined)state.sampleToken=sampleToken;
  fetch(reportPath,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(state),
  cache:'no-store',keepalive:true}).catch(()=>{});
 }
@@ -104,9 +164,23 @@ draft.addEventListener('input',()=>send('input'));
 document.addEventListener('focusin',()=>send('focus'));
 document.addEventListener('fullscreenchange',()=>send('fullscreenchange'));
 document.addEventListener('fullscreenerror',()=>{fullscreenErrors++;send('fullscreenerror')});
-document.addEventListener('keydown',event=>{lastKey=event.key.slice(0,128);lastKeyTrusted=event.isTrusted});
+document.addEventListener('keydown',event=>{lastKey=event.key.slice(0,128);lastKeyTrusted=event.isTrusted;
+ if(event.key==='Escape')send('escape-key')});
+document.addEventListener('keyup',event=>{if(event.key==='Escape'){
+ lastKey=event.key;lastKeyTrusted=event.isTrusted;send('escape-key-up')}});
 window.addEventListener('resize',()=>send('resize'));
 window.addEventListener('load',()=>send('load'));
+window.addEventListener('focus',()=>send('focus'));
+window.addEventListener('blur',()=>send('focus'));
+document.addEventListener('visibilitychange',()=>send('focus'));
+const sampleDeadline=performance.now()+120000;
+async function checkSampleRequest(){
+ if(performance.now()>=sampleDeadline)return;
+ try{const response=await fetch(samplePath+'?document='+documentID,{cache:'no-store'});
+ if(response.ok){const request=await response.json();if(request.token)send('sample',request.token)}}catch(_){}
+ if(performance.now()<sampleDeadline)setTimeout(checkSampleRequest,50);
+}
+checkSampleRequest();
 if(video)for(const name of ['loadedmetadata','loadeddata','canplay','error'])video.addEventListener(name,()=>send('media'));
 document.getElementById('enter').addEventListener('click',async event=>{
  trusted=event.isTrusted;activation=navigator.userActivation.isActive;send('enter-click');
@@ -139,6 +213,7 @@ def main():
     state = FixtureState()
     nonce = uuid.uuid4().hex
     page_path, report_path, state_path = ['/owned/' + nonce, '/report/' + nonce, '/state/' + nonce]
+    sample_path = '/sample/' + nonce
     media_path = '/media/' + nonce
 
     class Handler(BaseHTTPRequestHandler):
@@ -159,7 +234,7 @@ def main():
         def do_GET(self):
             if self.path == page_path:
                 document = state.new_document()
-                body = PAGE.replace('__DOCUMENT__', json.dumps(document)).replace('__REPORT__', json.dumps(report_path)).encode()
+                body = PAGE.replace('__DOCUMENT__', json.dumps(document)).replace('__REPORT__', json.dumps(report_path)).replace('__SAMPLE__', json.dumps(sample_path)).encode()
                 media = ('<video id="probe-media" src="' + media_path + '" preload="auto" muted playsinline width="32" height="18"></video>') if video else ''
                 body = body.replace(b'__MEDIA__', media.encode())
                 self.reply(200, body, 'text/html; charset=utf-8')
@@ -184,8 +259,23 @@ def main():
                         'Content-Range': 'bytes '+str(start)+'-'+str(end)+'/'+str(len(video))})
                 else:
                     self.reply(200, video, 'video/mp4', {'Accept-Ranges': 'bytes'})
-            elif self.path == state_path:
-                self.reply(200, json.dumps(state.snapshot()).encode(), 'application/json')
+            elif urlsplit(self.path).path in (state_path, sample_path):
+                parsed = urlsplit(self.path)
+                query = parse_qs(parsed.query, keep_blank_values=True)
+                try:
+                    if parsed.path == state_path and not parsed.query:
+                        value = state.snapshot()
+                    elif parsed.path == state_path and set(query) == {'sample'} and len(query['sample']) == 1:
+                        value = state.fresh_snapshot(query['sample'][0])
+                    elif parsed.path == sample_path and set(query) == {'document'} and len(query['document']) == 1:
+                        value = {'token': state.next_sample(query['document'][0])}
+                    else:
+                        raise ValueError('Invalid sample query')
+                except ValueError:
+                    self.reply(400, b'Invalid owned sample request', 'text/plain'); return
+                except TimeoutError:
+                    self.reply(503, b'Owned sample not acknowledged', 'text/plain'); return
+                self.reply(200, json.dumps(value).encode(), 'application/json')
             else:
                 self.reply(404, b'Not found', 'text/plain')
 

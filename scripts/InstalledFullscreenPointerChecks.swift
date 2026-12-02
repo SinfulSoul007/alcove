@@ -21,10 +21,20 @@ private enum PointerProbeError: Error { case failed(String) }
     static var output: URL!
     static var stateURL: URL!
     static var variant = "plain-space"
+    static var escapeRoute = "pid"
+    static var nativePresenterReady = false
+    static var presenterSamples: [[String: Any]] = []
     struct NativeFrames {
         let ax: CGRect
         let cg: CGRect
         let screen: CGRect
+    }
+    struct NativePresenter {
+        let focusedWindow: AXUIElement
+        let id: CGWindowID
+        let frames: NativeFrames
+        let width: Int
+        let height: Int
     }
 
     static func require(_ value: Bool, _ message: String) throws {
@@ -198,17 +208,166 @@ private enum PointerProbeError: Error { case failed(String) }
         try await UI.focusOwnedWindow(window, app: app)
         return NativeFrames(ax: afterAX, cg: after, screen: afterScreen)
     }
-    static func state() async throws -> [String: Any] {
-        var request = URLRequest(url: stateURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
+    static func state(freshSample: Bool = false) async throws -> [String: Any] {
+        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        var components = URLComponents(url: stateURL, resolvingAgainstBaseURL: false)!
+        if freshSample { components.queryItems = [URLQueryItem(name: "sample", value: token)] }
+        let requestedAt = ProcessInfo.processInfo.systemUptime
+        var request = URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
         request.httpMethod = "GET"
         let (data, response) = try await URLSession.shared.data(for: request)
         try require((response as? HTTPURLResponse)?.statusCode == 200 && data.count <= 2*1024*1024, "Owned fixture must answer with bounded state")
         guard let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw PointerProbeError.failed("Invalid owned fixture state")
         }
+        if freshSample {
+            let fresh = value["freshSample"] as? [String: Any] ?? [:]
+            try require(fresh["sampleToken"] as? String == token && fresh["reason"] as? String == "sample",
+                        "The current page must acknowledge this exact single-use readiness sample")
+            observations["latestFreshSampleRequest"] = ["token": token, "requestedAtUptime": requestedAt,
+                "acknowledgedAtUptime": ProcessInfo.processInfo.systemUptime]
+        }
         return value
     }
     static func latest() async throws -> [String: Any] { try await state()["latest"] as? [String: Any] ?? [:] }
+    static func focusedWindow(_ app: NSRunningApplication) -> AXUIElement? {
+        guard let value = UI.attribute(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        let window = unsafeBitCast(value, to: AXUIElement.self)
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(window, &pid) == .success, pid == app.processIdentifier,
+              UI.text(window, kAXRoleAttribute) == kAXWindowRole else { return nil }
+        return window
+    }
+    static func frontmostPID() -> pid_t { NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1 }
+    static func presenter(_ original: AXUIElement, originalID: CGWindowID, app: NSRunningApplication,
+                          document: String, draft: String) async throws -> NativePresenter? {
+        var sample: [String: Any] = ["uptime": ProcessInfo.processInfo.systemUptime, "ready": false,
+            "frontmostBefore": frontmostPID(), "activeBefore": app.isActive]
+        defer {
+            if presenterSamples.count < 256 { presenterSamples.append(sample) }
+            observations["latestPresenterSample"] = sample
+        }
+        guard app.isActive, frontmostPID() == app.processIdentifier,
+              let focusBefore = focusedWindow(app), !CFEqual(focusBefore, original),
+              let axBefore = try? frame(focusBefore, app), axBefore.width > 0, axBefore.height > 0 else {
+            sample["reason"] = "owned-new-focused-window-not-ready"; return nil
+        }
+        sample["focusedAXBefore"] = record(axBefore)
+        sample["focusedTitle"] = String(UI.text(focusBefore, kAXTitleAttribute).prefix(128))
+        sample["originalAXDuringFullscreen"] = (try? frame(original, app)).map(record) ?? []
+        // Read only the naturally focused owned tree. This does not raise,
+        // focus or otherwise repair the presentation being measured.
+        let nodes = try UI.nodes(app, window: focusBefore)
+        let fields = nodes.filter { UI.text($0, kAXRoleAttribute) == kAXTextFieldRole &&
+            UI.labels($0).contains("Owned fullscreen draft") && UI.text($0, kAXValueAttribute) == draft }
+        let buttons = nodes.filter { UI.text($0, kAXRoleAttribute) == kAXButtonRole && UI.labels($0).contains("Enter owned fullscreen") }
+        let heading = nodes.contains { UI.labels($0).contains("Owned fullscreen window") }
+        sample["ownedDraftCount"] = fields.count; sample["ownedButtonCount"] = buttons.count; sample["ownedHeading"] = heading
+        guard fields.count == 1, buttons.count == 1, heading else {
+            sample["reason"] = "focused-tree-does-not-identify-owned-page"; return nil
+        }
+        let display = CGDisplayBounds(CGMainDisplayID())
+        // CG inventory is sampled before the asynchronous compositor query.
+        let cgCandidates = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        let priorCG = cgCandidates.filter {
+            ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier &&
+            ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value != originalID
+        }
+        var cgBefore: [CGWindowID: CGRect] = [:]
+        for row in priorCG {
+            if let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+               let raw = row[kCGWindowBounds as String] as? [String: Any],
+               let bounds = CGRect(dictionaryRepresentation: raw as CFDictionary) { cgBefore[id] = bounds }
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let owned = content.windows.filter { $0.owningApplication?.processID == app.processIdentifier && $0.windowID != originalID }
+        sample["ownedScreenWindows"] = owned.map { ["id": $0.windowID, "frame": record($0.frame)] as [String: Any] }
+        let candidates = owned.filter { same($0.frame, display) }
+        guard candidates.count == 1, let screen = candidates.first, let cgStart = cgBefore[screen.windowID],
+              let serverStart = cgFrame(screen.windowID, app) else {
+            sample["reason"] = "native-presenter-is-missing-or-ambiguous"; return nil
+        }
+        let snapshot = try await state(freshSample: true), value = snapshot["freshSample"] as? [String: Any] ?? [:]
+        let latest = snapshot["latest"] as? [String: Any] ?? [:], latestDetail = latest["diagnostic"] as? [String: Any] ?? [:]
+        let detail = value["diagnostic"] as? [String: Any] ?? [:]
+        let resolved = (snapshot["history"] as? [[String: Any]] ?? []).contains {
+            $0["document"] as? String == document && $0["reason"] as? String == "entered"
+        }
+        let focusAfter = focusedWindow(app), axAfter = focusAfter.flatMap { try? frame($0, app) }
+        let serverAfter = cgFrame(screen.windowID, app)
+        sample["nativePresenterID"] = screen.windowID; sample["screen"] = record(screen.frame)
+        sample["cgBeforeScreen"] = record(cgStart); sample["cgBeforeState"] = record(serverStart)
+        sample["cgAfterState"] = serverAfter.map(record) ?? []; sample["focusedAXAfter"] = axAfter.map(record) ?? []
+        sample["frontmostAfter"] = frontmostPID(); sample["activeAfter"] = app.isActive
+        sample["state"] = value; sample["requestPromiseResolved"] = resolved
+        sample["freshSampleRequest"] = observations["latestFreshSampleRequest"] ?? [:]
+        guard let focusAfter, CFEqual(focusBefore, focusAfter), let axAfter, same(axBefore, axAfter),
+              app.isActive, frontmostPID() == app.processIdentifier, let serverAfter,
+              same(cgStart, screen.frame), same(serverStart, screen.frame), same(serverAfter, screen.frame),
+              snapshot["documents"] as? [String] == [document], value["document"] as? String == document,
+              value["draft"] as? String == draft, value["dirty"] as? Bool == true, value["fullscreen"] as? Bool == true,
+              detail["documentHasFocus"] as? Bool == true, detail["visibility"] as? String == "visible", resolved,
+              (latest["sequence"] as? Int ?? -1) >= (value["sequence"] as? Int ?? 0),
+              latest["document"] as? String == document, latest["draft"] as? String == draft,
+              latest["dirty"] as? Bool == true, latest["fullscreen"] as? Bool == true,
+              latestDetail["documentHasFocus"] as? Bool == true, latestDetail["visibility"] as? String == "visible",
+              let width = value["width"] as? Int, let height = value["height"] as? Int,
+              latest["width"] as? Int == width, latest["height"] as? Int == height,
+              CGFloat(width) == screen.frame.width, CGFloat(height) == screen.frame.height,
+              let screenWidth = detail["screenWidth"] as? Int, let screenHeight = detail["screenHeight"] as? Int,
+              CGFloat(screenWidth) == display.width, CGFloat(screenHeight) == display.height,
+              detail["viewportScale"] as? Double == 1 else {
+            sample["reason"] = "presenter-or-calibrated-document-is-transitioning"; return nil
+        }
+        sample["ready"] = true; sample["reason"] = "observed-native-and-document-readiness"
+        return NativePresenter(focusedWindow: focusAfter, id: screen.windowID,
+            frames: NativeFrames(ax: axAfter, cg: serverAfter, screen: screen.frame), width: width, height: height)
+    }
+    static func same(_ a: NativePresenter, _ b: NativePresenter) -> Bool {
+        a.id == b.id && CFEqual(a.focusedWindow, b.focusedWindow) && same(a.frames.ax, b.frames.ax) &&
+        same(a.frames.cg, b.frames.cg) && same(a.frames.screen, b.frames.screen) && a.width == b.width && a.height == b.height
+    }
+    static func waitForPresenter(_ original: AXUIElement, originalID: CGWindowID, app: NSRunningApplication,
+                                 document: String, draft: String) async throws -> NativePresenter {
+        var baseline: NativePresenter?, accepted: NativePresenter?, stableSince: ContinuousClock.Instant?
+        try await eventually("owned native presenter and document settle together", failure: "native-presenter-not-ready") {
+            guard let current = try await presenter(original, originalID: originalID, app: app, document: document, draft: draft) else {
+                baseline = nil; stableSince = nil; return false
+            }
+            if let prior = baseline, same(prior, current) {
+                if stableSince.map({ $0.duration(to: .now) >= .milliseconds(250) }) == true { accepted = current; return true }
+            } else { baseline = current; stableSince = .now }
+            return false
+        }
+        guard let accepted else { throw PointerProbeError.failed("Native presenter readiness has no accepted sample") }
+        return accepted
+    }
+    static func postEscape(_ ready: NativePresenter, app: NSRunningApplication) throws {
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: false) else {
+            throw PointerProbeError.failed("Could not construct native Escape pair")
+        }
+        down.flags = []; up.flags = []
+        let focused = focusedWindow(app), ax = focused.flatMap { try? frame($0, app) }, cg = cgFrame(ready.id, app)
+        let foreground = frontmostPID()
+        guard app.isActive, foreground == app.processIdentifier, let focused, CFEqual(focused, ready.focusedWindow),
+              let ax, same(ax, ready.frames.ax), let cg, same(cg, ready.frames.cg), same(cg, ready.frames.screen) else {
+            failureDomain = "escape-foreground-or-presenter-changed"
+            throw PointerProbeError.failed("Native Escape ownership changed after readiness")
+        }
+        // Both events already exist. No await, focus mutation or capture may
+        // occur between this final guard and the paired native dispatch.
+        let guardedAt = ProcessInfo.processInfo.systemUptime
+        if escapeRoute == "pid" { down.postToPid(app.processIdentifier); up.postToPid(app.processIdentifier) }
+        else { down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap) }
+        nativePresenterReady = true; qualifiedFullscreenSetup = true
+        observations["escapeDispatch"] = ["route": escapeRoute, "nativePresenterID": ready.id,
+            "foregroundGuarded": true, "frontmostPID": foreground, "ownedPID": app.processIdentifier,
+            "focusedIdentityUnchanged": true, "ax": record(ax), "cg": record(cg), "screen": record(ready.frames.screen),
+            "guardedAtUptime": guardedAt, "pairPostedAtUptime": ProcessInfo.processInfo.systemUptime,
+            "outwardReadinessOnly": true]
+    }
     @discardableResult static func capture(_ id: CGWindowID?, _ app: NSRunningApplication, _ name: String, title: String? = nil, expectedFrame: CGRect? = nil) async throws -> CGWindowID {
         try require(CGPreflightScreenCaptureAccess(), "Owned capture requires preexisting access")
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -274,7 +433,9 @@ private enum PointerProbeError: Error { case failed(String) }
         phase = "native-resize-setup"
         let env = ProcessInfo.processInfo.environment
         variant = env["ALCOVE_FULLSCREEN_VARIANT"] ?? "plain-space"
+        escapeRoute = env["ALCOVE_FULLSCREEN_ESCAPE_ROUTE"] ?? "pid"
         try require(["plain-space", "plain-return", "media-space"].contains(variant), "Require a known isolated fullscreen entry control")
+        try require(["pid", "hid"].contains(escapeRoute), "Require a known native Escape route")
         guard let appPath = env["ALCOVE_INSTALLED_APP"], let readyPath = env["ALCOVE_WINDOW_READY"], let root = env["ALCOVE_INSTALLED_EVIDENCE"] else {
             throw PointerProbeError.failed("Missing staged app and owned fixture paths")
         }
@@ -378,9 +539,11 @@ private enum PointerProbeError: Error { case failed(String) }
         try await eventually("actual document fullscreen") { try await latest()["fullscreen"] as? Bool == true }
         let entered = try await latest()
         try check(entered["document"] as? String == document && entered["draft"] as? String == draft && entered["dirty"] as? Bool == true, "Actual element fullscreen retains the original document and unsaved draft") //9
-        qualifiedFullscreenSetup = true; phase = "escape-input"
         observations["enteredState"] = entered
-        try await UI.key(53, app: app)
+        phase = "native-presenter-readiness"
+        let readyPresenter = try await waitForPresenter(window, originalID: id, app: app, document: document, draft: draft)
+        phase = "escape-input"
+        try postEscape(readyPresenter, app: app)
         try await eventually("native Escape leaves fullscreen") { try await latest()["fullscreen"] as? Bool == false }
         let returned = try await latest()
         escapeReturnObserved = true; observations["escapedState"] = returned
@@ -419,12 +582,13 @@ private enum PointerProbeError: Error { case failed(String) }
         let record: [String: Any] = ["checks": checks, "expectedChecks": 13, "complete": good,
             "phase": phase, "qualifiedFullscreenSetup": qualifiedFullscreenSetup, "escapeReturnObserved": escapeReturnObserved,
             "variant": variant, "fullscreenTarget": "MAIN", "entryKey": variant == "plain-return" ? "Return" : "Space",
+            "escapeRoute": escapeRoute, "nativePresenterReady": nativePresenterReady, "presenterSamples": presenterSamples,
             "entryControlScope": "Separate fresh-process control. Media/Return success does not qualify the original plain-page Space case.",
             "returnFailureKind": returnFailureKind, "failureDomain": failureDomain.isEmpty ? (good ? "" : "transport-or-helper-error") : failureDomain,
             "returnSamples": returnSamples, "stableReturnMilliseconds": 250, "error": error,
             "observations": observations, "pointerEvents": events,
             "ownedAppsTerminated": UI.owned.allSatisfy(\.isTerminated), "controllerSetsWindowSize": false,
-            "scope": "Unmodified installed app; external global pointer resize and targeted native keyboard; hosted Mac only. Different from physical hardware and not fullscreen pixel, all-frame sidebar motion or release qualification."]
+            "scope": "Unmodified installed app; external global pointer resize; native Escape after bounded public presenter readiness. Separate PID/HID controls on hosted Mac only, not internal WK state, physical hardware, fullscreen pixels, all-frame motion or release qualification."]
         try? JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("pointer-result.json"), options: .atomic)
     }

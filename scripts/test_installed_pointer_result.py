@@ -11,7 +11,10 @@ def setup():
 def complete():
     return {'checks': 13, 'expectedChecks': 13, 'complete': True, 'phase': 'complete',
             'qualifiedFullscreenSetup': True, 'escapeReturnObserved': True,
-            'ownedAppsTerminated': True, 'controllerSetsWindowSize': False}
+            'ownedAppsTerminated': True, 'controllerSetsWindowSize': False,
+            'nativePresenterReady': True, 'escapeRoute': 'pid',
+            'observations': {'escapeDispatch': {'route': 'pid', 'nativePresenterID': 91,
+                                              'foregroundGuarded': True}}}
 
 
 LOG = '\n'.join(['PASS: setup'] * 33 + ['INPUT PASS: pointer'] * 13)
@@ -33,10 +36,23 @@ class InstalledPointerResultChecks(unittest.TestCase):
         self.assertNotEqual(self.classify(log=LOG.replace('INPUT PASS:', 'other:', 1)), 'qualified')
         self.assertNotEqual(self.classify(setup=dict(setup(), checks=32)), 'qualified')
 
+    def test_unready_native_presenter_cannot_qualify_even_if_dom_exited(self):
+        for change in [dict(nativePresenterReady=False), dict(nativePresenterReady=None)]:
+            with self.subTest(change=change):
+                self.assertNotEqual(self.classify(dict(complete(), **change)), 'qualified')
+
+    def test_escape_dispatch_requires_matching_route_owned_presenter_and_foreground_guard(self):
+        for change in [dict(route='hid'), dict(route='unknown'), dict(nativePresenterID=0),
+                       dict(nativePresenterID=True), dict(foregroundGuarded=False)]:
+            probe = complete()
+            probe['observations']['escapeDispatch'].update(change)
+            with self.subTest(change=change):
+                self.assertNotEqual(self.classify(probe), 'qualified')
+
     def test_detects_only_a_specific_observed_frame_failure_after_escape_return(self):
         probe = dict(complete(), checks=10, complete=False, phase='return-stability',
                      failureDomain='return-stability-timeout', returnFailureKind='window-frame',
-                     observations={'returnSample': {'framesAvailable': True, 'frameMatch': False}})
+                     observations=dict(complete()['observations'], returnSample={'framesAvailable': True, 'frameMatch': False}))
         self.assertEqual(self.classify(probe, native_exit=1), 'window-return-failure')
         for change in [dict(escapeReturnObserved=False), dict(checks=9), dict(phase='escape-input'),
                        dict(failureDomain='transport-or-helper-error'), dict(returnFailureKind='viewport')]:
@@ -46,7 +62,7 @@ class InstalledPointerResultChecks(unittest.TestCase):
     def test_missing_frame_observations_are_not_a_frame_contract_red(self):
         probe = dict(complete(), checks=10, complete=False, phase='return-stability',
                      failureDomain='return-stability-timeout', returnFailureKind='window-frame',
-                     observations={'returnSample': {'framesAvailable': False, 'frameMatch': False}})
+                     observations=dict(complete()['observations'], returnSample={'framesAvailable': False, 'frameMatch': False}))
         self.assertNotEqual(self.classify(probe, native_exit=1), 'window-return-failure')
 
     def test_timeout_changed_inputs_and_forced_cleanup_never_qualify(self):
