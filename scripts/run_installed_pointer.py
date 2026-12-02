@@ -26,7 +26,7 @@ def classify_result(probe, setup, log, native_exit, timed_out, inputs_unchanged,
     if not valid_setup or not isinstance(probe, dict):
         return 'setup-or-input-failure'
     dispatch = probe.get('observations', {}).get('escapeDispatch', {})
-    ready_escape = (probe.get('nativePresenterReady') is True and probe.get('escapeRoute') in ('pid', 'hid')
+    ready_escape = (probe.get('preEntryReady') is True and probe.get('nativePresenterReady') is True and probe.get('escapeRoute') in ('pid', 'hid')
                     and dispatch.get('route') == probe.get('escapeRoute')
                     and type(dispatch.get('nativePresenterID')) is int and 0 < dispatch['nativePresenterID'] <= 0xffffffff
                     and dispatch.get('foregroundGuarded') is True)

@@ -12,7 +12,7 @@ def complete():
     return {'checks': 13, 'expectedChecks': 13, 'complete': True, 'phase': 'complete',
             'qualifiedFullscreenSetup': True, 'escapeReturnObserved': True,
             'ownedAppsTerminated': True, 'controllerSetsWindowSize': False,
-            'nativePresenterReady': True, 'escapeRoute': 'pid',
+            'nativePresenterReady': True, 'preEntryReady': True, 'escapeRoute': 'pid',
             'observations': {'escapeDispatch': {'route': 'pid', 'nativePresenterID': 91,
                                               'foregroundGuarded': True}}}
 
@@ -40,6 +40,15 @@ class InstalledPointerResultChecks(unittest.TestCase):
         for change in [dict(nativePresenterReady=False), dict(nativePresenterReady=None)]:
             with self.subTest(change=change):
                 self.assertNotEqual(self.classify(dict(complete(), **change)), 'qualified')
+
+    def test_missing_fresh_preentry_readiness_cannot_qualify_or_create_a_frame_return_failure(self):
+        for ready in [False, None]:
+            with self.subTest(ready=ready):
+                self.assertNotEqual(self.classify(dict(complete(), preEntryReady=ready)), 'qualified')
+                probe = dict(complete(), preEntryReady=ready, checks=10, complete=False, phase='return-stability',
+                             failureDomain='return-stability-timeout', returnFailureKind='window-frame',
+                             observations=dict(complete()['observations'], returnSample={'framesAvailable': True, 'frameMatch': False}))
+                self.assertNotEqual(self.classify(probe, native_exit=1), 'window-return-failure')
 
     def test_escape_dispatch_requires_matching_route_owned_presenter_and_foreground_guard(self):
         for change in [dict(route='hid'), dict(route='unknown'), dict(nativePresenterID=0),

@@ -1,4 +1,4 @@
-name: Installed fullscreen Escape readiness controls
+name: Installed matched pre-entry fullscreen readiness
 on:
   workflow_dispatch:
     inputs:
@@ -19,15 +19,15 @@ jobs:
           - runner: macos-26
             arch: arm64
             developer: /Applications/Xcode_26.5.app/Contents/Developer
-            escape_route: pid
+            variant: plain-space
           - runner: macos-26
             arch: arm64
             developer: /Applications/Xcode_26.5.app/Contents/Developer
-            escape_route: hid
+            variant: media-space
     runs-on: ${{ matrix.runner }}
     env:
-      ALCOVE_FULLSCREEN_VARIANT: media-space
-      ALCOVE_FULLSCREEN_ESCAPE_ROUTE: ${{ matrix.escape_route }}
+      ALCOVE_FULLSCREEN_VARIANT: ${{ matrix.variant }}
+      ALCOVE_FULLSCREEN_ESCAPE_ROUTE: hid
     timeout-minutes: 25
     steps:
       - name: Check out owned test helpers
@@ -130,7 +130,12 @@ jobs:
           assert case['variant']==os.environ['ALCOVE_FULLSCREEN_VARIANT'] and case['fullscreenTarget']=='MAIN'
           assert native['variant']==case['variant']
           assert case['escapeRoute']==native['escapeRoute']==os.environ['ALCOVE_FULLSCREEN_ESCAPE_ROUTE']
-          assert case['nativePresenterReady']
+          assert case['nativePresenterReady'] and case['preEntryReady']
+          assert case['observations']['entryDispatch']['keyCode']==49
+          assert case['observations']['entryDispatch']['route']=='pid'
+          assert case['observations']['entryDispatch']['foregroundGuarded']
+          assert case['observations']['beforeFullscreenState']['reason']=='sample'
+          assert case['observations']['beforeFullscreenState']['sampleToken']
           assert case['observations']['escapeDispatch']['route']==case['escapeRoute']
           assert case['observations']['escapeDispatch']['foregroundGuarded']
           assert case['observations']['beforeFullscreenState']['diagnostic']['targetNode']=='MAIN'
@@ -140,12 +145,12 @@ jobs:
           log=(root/'pointer-native.log').read_text()
           assert len(re.findall(r'^PASS:',log,re.M))==33 and len(re.findall(r'^INPUT PASS:',log,re.M))==13
           assert not re.search(r'^(?:INPUT )?FAIL:',log,re.M)
-          print('Separate ready-presenter native Escape control:',case['escapeRoute'],'33browser+13pointer checks; no substitution for original plain-space acceptance')
+          print('Matched fresh pre-entry and native return control:',case['variant'],'33browser+13pointer checks; generic MAIN and native Space unchanged')
           PYVERIFY
       - name: Preserve owned observations
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: fullscreen-escape-${{ matrix.escape_route }}-${{ matrix.runner }}-${{ github.run_id }}
+          name: fullscreen-preentry-${{ matrix.variant }}-${{ matrix.runner }}-${{ github.run_id }}
           retention-days: 14
           path: .build/fullscreen/installed/

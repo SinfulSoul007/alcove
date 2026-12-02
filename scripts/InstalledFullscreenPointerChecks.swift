@@ -24,6 +24,8 @@ private enum PointerProbeError: Error { case failed(String) }
     static var escapeRoute = "pid"
     static var nativePresenterReady = false
     static var presenterSamples: [[String: Any]] = []
+    static var preEntryReady = false
+    static var preEntrySamples: [[String: Any]] = []
     struct NativeFrames {
         let ax: CGRect
         let cg: CGRect
@@ -35,6 +37,10 @@ private enum PointerProbeError: Error { case failed(String) }
         let frames: NativeFrames
         let width: Int
         let height: Int
+    }
+    struct EntryReady {
+        let frames: NativeFrames
+        let page: [String: Any]
     }
 
     static func require(_ value: Bool, _ message: String) throws {
@@ -240,6 +246,90 @@ private enum PointerProbeError: Error { case failed(String) }
         return window
     }
     static func frontmostPID() -> pid_t { NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1 }
+    static func entryPageEligible(_ value: [String: Any], document: String, draft: String) -> Bool {
+        let detail = value["diagnostic"] as? [String: Any] ?? [:], display = CGDisplayBounds(CGMainDisplayID())
+        return value["document"] as? String == document && value["draft"] as? String == draft &&
+            value["dirty"] as? Bool == true && value["fullscreen"] as? Bool == false && value["focused"] as? String == "enter" &&
+            (value["width"] as? Int ?? 0) > 0 && (value["height"] as? Int ?? 0) > 0 &&
+            detail["documentHasFocus"] as? Bool == true && detail["visibility"] as? String == "visible" &&
+            detail["readyState"] as? String == "complete" && detail["fullscreenEnabled"] as? Bool == true &&
+            detail["targetConnected"] as? Bool == true && detail["targetOwnDocument"] as? Bool == true &&
+            detail["targetNode"] as? String == "MAIN" && detail["requestType"] as? String == "function" &&
+            detail["viewportScale"] as? Double == 1 &&
+            (detail["screenWidth"] as? Double) == Double(display.width) &&
+            (detail["screenHeight"] as? Double) == Double(display.height)
+    }
+    static func entrySample(_ window: AXUIElement, id: CGWindowID, app: NSRunningApplication,
+                            expected: NativeFrames, document: String, draft: String) async throws -> EntryReady? {
+        var sample: [String: Any] = ["uptime": ProcessInfo.processInfo.systemUptime, "ready": false,
+            "frontmostBefore": frontmostPID(), "activeBefore": app.isActive]
+        defer {
+            if preEntrySamples.count < 128 { preEntrySamples.append(sample) }
+            observations["latestPreEntrySample"] = sample
+        }
+        let focusStart = focusedWindow(app), axStart = try? frame(window, app), cgStart = cgFrame(id, app)
+        guard app.isActive, frontmostPID() == app.processIdentifier, let focusStart, CFEqual(focusStart, window),
+              let axStart, let cgStart else { sample["reason"] = "original-owned-window-not-ready"; return nil }
+        sample["axBefore"] = record(axStart); sample["cgBefore"] = record(cgStart)
+        let screen = try await screenFrame(id, app)
+        let snapshot = try await state(freshSample: true), fresh = snapshot["freshSample"] as? [String: Any] ?? [:]
+        let latest = snapshot["latest"] as? [String: Any] ?? [:]
+        let focusEnd = focusedWindow(app), axEnd = try? frame(window, app), cgEnd = cgFrame(id, app)
+        sample["axAfter"] = axEnd.map(record) ?? []; sample["cgAfter"] = cgEnd.map(record) ?? []
+        sample["screen"] = record(screen); sample["state"] = fresh
+        sample["freshSampleRequest"] = observations["latestFreshSampleRequest"] ?? [:]
+        sample["frontmostAfter"] = frontmostPID(); sample["activeAfter"] = app.isActive
+        guard app.isActive, frontmostPID() == app.processIdentifier, let focusEnd, CFEqual(focusEnd, window),
+              let axEnd, let cgEnd, same(axStart, expected.ax), same(axEnd, expected.ax),
+              same(cgStart, expected.cg), same(cgEnd, expected.cg), same(screen, expected.screen),
+              same(cgStart, screen), same(cgEnd, screen), snapshot["documents"] as? [String] == [document],
+              entryPageEligible(fresh, document: document, draft: draft), entryPageEligible(latest, document: document, draft: draft),
+              (latest["sequence"] as? Int ?? -1) >= (fresh["sequence"] as? Int ?? 0),
+              latest["width"] as? Int == fresh["width"] as? Int, latest["height"] as? Int == fresh["height"] as? Int else {
+            sample["reason"] = "original-page-or-native-frame-is-transitioning"; return nil
+        }
+        sample["ready"] = true; sample["reason"] = "fresh-page-and-original-native-window-ready"
+        return EntryReady(frames: NativeFrames(ax: axEnd, cg: cgEnd, screen: screen), page: fresh)
+    }
+    static func waitForEntry(_ window: AXUIElement, id: CGWindowID, app: NSRunningApplication,
+                             expected: NativeFrames, document: String, draft: String) async throws -> EntryReady {
+        var baseline: EntryReady?, accepted: EntryReady?, stableSince: ContinuousClock.Instant?
+        try await eventually("fresh page and original native window become ready", failure: "preentry-not-ready") {
+            guard let current = try await entrySample(window, id: id, app: app, expected: expected, document: document, draft: draft) else {
+                baseline = nil; stableSince = nil; return false
+            }
+            if let baseline, same(baseline.frames.ax, current.frames.ax), same(baseline.frames.cg, current.frames.cg),
+               same(baseline.frames.screen, current.frames.screen),
+               baseline.page["width"] as? Int == current.page["width"] as? Int,
+               baseline.page["height"] as? Int == current.page["height"] as? Int {
+                if stableSince.map({ $0.duration(to: .now) >= .milliseconds(250) }) == true { accepted = current; return true }
+            } else { baseline = current; stableSince = .now }
+            return false
+        }
+        guard let accepted else { throw PointerProbeError.failed("Entry readiness has no accepted sample") }
+        return accepted
+    }
+    static func postEntry(_ ready: EntryReady, window: AXUIElement, id: CGWindowID, app: NSRunningApplication) throws {
+        let code: CGKeyCode = variant == "plain-return" ? 36 : 49
+        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else {
+            throw PointerProbeError.failed("Could not construct native fullscreen entry pair")
+        }
+        down.flags = []; up.flags = []
+        let focus = focusedWindow(app), ax = try? frame(window, app), cg = cgFrame(id, app), foreground = frontmostPID()
+        guard app.isActive, foreground == app.processIdentifier, let focus, CFEqual(focus, window),
+              let ax, let cg, same(ax, ready.frames.ax), same(cg, ready.frames.cg), same(cg, ready.frames.screen) else {
+            failureDomain = "preentry-ownership-changed"
+            throw PointerProbeError.failed("Original native entry ownership changed after readiness")
+        }
+        let guardedAt = ProcessInfo.processInfo.systemUptime
+        down.postToPid(app.processIdentifier); up.postToPid(app.processIdentifier)
+        preEntryReady = true
+        observations["entryDispatch"] = ["route": "pid", "keyCode": code, "ownedWindowID": id,
+            "foregroundGuarded": true, "frontmostPID": foreground, "ownedPID": app.processIdentifier,
+            "ax": record(ax), "cg": record(cg), "guardedAtUptime": guardedAt,
+            "pairPostedAtUptime": ProcessInfo.processInfo.systemUptime]
+    }
     static func presenter(_ original: AXUIElement, originalID: CGWindowID, app: NSRunningApplication,
                           document: String, draft: String) async throws -> NativePresenter? {
         var sample: [String: Any] = ["uptime": ProcessInfo.processInfo.systemUptime, "ready": false,
@@ -509,25 +599,14 @@ private enum PointerProbeError: Error { case failed(String) }
         try require(AXUIElementSetAttributeValue(button, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success, "Owned fullscreen button must accept native focus")
         try await eventually("actual document button focus") { try await latest()["focused"] as? String == "enter" }
         try check(true, "The real document button owns focus before native Space input") //7
-        // Authoritative baseline follows all screenshot/focus/readiness work.
-        // No mutation or capture occurs between this observation and Space.
-        let baselineReadStart = try frame(window, app), beforeState = try await latest()
-        let serverReadStart = cgFrame(id, app), screenBefore = try await screenFrame(id, app)
-        let axBefore = try frame(window, app)
-        guard let serverReadStart, let serverBefore = cgFrame(id, app) else {
-            throw PointerProbeError.failed("Original WindowServer frame must be available immediately before fullscreen")
-        }
-        let before = NativeFrames(ax: axBefore, cg: serverBefore, screen: screenBefore)
-        try require(same(axBefore, baselineReadStart) && same(serverBefore, serverReadStart) && same(serverBefore, screenBefore) &&
-                    same(axBefore, nativeResizedFrame.ax) && same(serverBefore, nativeResizedFrame.cg) && same(screenBefore, nativeResizedFrame.screen) && beforeState["document"] as? String == document &&
-                    beforeState["draft"] as? String == draft && beforeState["dirty"] as? Bool == true &&
-                    beforeState["focused"] as? String == "enter" && beforeState["fullscreen"] as? Bool == false &&
-                    (beforeState["width"] as? Int ?? 0) > 0 && (beforeState["height"] as? Int ?? 0) > 0,
-                    "Focused original document and native resize frame must remain ready immediately before fullscreen")
+        phase = "entry-readiness"
+        let readyEntry = try await waitForEntry(window, id: id, app: app, expected: nativeResizedFrame, document: document, draft: draft)
+        let before = readyEntry.frames, beforeState = readyEntry.page
         observations["beforeFullscreenFrame"] = record(before); observations["beforeFullscreenState"] = beforeState
-        observations["beforeFullscreenBracket"] = ["axBeforeState": record(baselineReadStart), "axAfterState": record(axBefore),
-            "cgBeforeScreen": record(serverReadStart), "cgAfterScreen": record(serverBefore), "screen": record(screenBefore)]
-        try await UI.key(variant == "plain-return" ? 36 : 49, app: app)
+        observations["beforeFullscreenBracket"] = observations["latestPreEntrySample"]
+        phase = "fullscreen-entry"
+        try postEntry(readyEntry, window: window, id: id, app: app)
+        await UI.pause(250) // Preserve the legacy post-key delivery yield, after both events.
         try await eventually("trusted native fullscreen activation") {
             let value = try await latest(), detail = value["diagnostic"] as? [String: Any] ?? [:]
             observations["fullscreenEntryAttempt"] = value
@@ -583,6 +662,7 @@ private enum PointerProbeError: Error { case failed(String) }
             "phase": phase, "qualifiedFullscreenSetup": qualifiedFullscreenSetup, "escapeReturnObserved": escapeReturnObserved,
             "variant": variant, "fullscreenTarget": "MAIN", "entryKey": variant == "plain-return" ? "Return" : "Space",
             "escapeRoute": escapeRoute, "nativePresenterReady": nativePresenterReady, "presenterSamples": presenterSamples,
+            "preEntryReady": preEntryReady, "preEntrySamples": preEntrySamples,
             "entryControlScope": "Separate fresh-process control. Media/Return success does not qualify the original plain-page Space case.",
             "returnFailureKind": returnFailureKind, "failureDomain": failureDomain.isEmpty ? (good ? "" : "transport-or-helper-error") : failureDomain,
             "returnSamples": returnSamples, "stableReturnMilliseconds": 250, "error": error,
