@@ -48,12 +48,32 @@ private enum PointerProbeError: Error { case failed(String) }
         return CGRect(origin: point, size: size)
     }
     static func cgFrame(_ id: CGWindowID, _ app: NSRunningApplication) -> CGRect? {
-        guard let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
-              let row = rows.first(where: {
+        // IncludingWindow must be combined with an above/below list option.
+        let options: CGWindowListOption = [.optionOnScreenAboveWindow, .optionIncludingWindow]
+        var query: [String: Any] = ["flags": options.rawValue, "relativeWindowID": id,
+            "ownedPID": app.processIdentifier, "uptime": ProcessInfo.processInfo.systemUptime]
+        defer { observations["lastCGWindowQuery"] = query }
+        guard let raw = CGWindowListCopyWindowInfo(options, id) else {
+            query["failure"] = "no-window-list"; return nil
+        }
+        guard let rows = raw as? [[String: Any]] else {
+            query["failure"] = "window-list-bridge"; return nil
+        }
+        query["returnedRowCount"] = rows.count
+        guard let row = rows.first(where: {
                   ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value == id &&
                   ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier
-              }), let bounds = row[kCGWindowBounds as String] as? [String: Any] else { return nil }
-        return CGRect(dictionaryRepresentation: bounds as CFDictionary)
+              }) else { query["failure"] = "owned-window-not-found"; return nil }
+        query["matchedWindowID"] = id; query["matchedOwnerPID"] = app.processIdentifier
+        guard let bounds = row[kCGWindowBounds as String] as? [String: Any] else {
+            query["failure"] = "missing-owned-bounds"; return nil
+        }
+        query["ownedBounds"] = bounds.mapValues { String(describing: $0).prefix(128).description }
+        guard let value = CGRect(dictionaryRepresentation: bounds as CFDictionary) else {
+            query["failure"] = "owned-bounds-decode"; return nil
+        }
+        query["frame"] = record(value); query["failure"] = ""
+        return value
     }
     static func eventually(_ name: String, failure: String = "condition-timeout", _ condition: () async throws -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(12))
@@ -100,7 +120,12 @@ private enum PointerProbeError: Error { case failed(String) }
     static func drag(_ window: AXUIElement, id: CGWindowID, app: NSRunningApplication, horizontal: Bool, target: CGFloat) async throws -> CGRect {
         try await UI.focusOwnedWindow(window, app: app)
         let before = try frame(window, app)
-        guard let serverBefore = cgFrame(id, app), same(before, serverBefore) else {
+        let serverBefore = cgFrame(id, app), afterQuery = try frame(window, app)
+        observations[horizontal ? "horizontalResizePreflight" : "verticalResizePreflight"] = [
+            "axBeforeQuery": record(before), "axAfterQuery": record(afterQuery),
+            "cg": serverBefore.map(record) ?? [], "query": observations["lastCGWindowQuery"] ?? [:],
+            "uptime": ProcessInfo.processInfo.systemUptime]
+        guard let serverBefore, same(before, serverBefore), same(before, afterQuery) else {
             throw PointerProbeError.failed("AX and WindowServer geometry must match before pointer input")
         }
         let start = horizontal ? CGPoint(x: before.maxX-1, y: before.midY) : CGPoint(x: before.midX, y: before.maxY-1)
@@ -144,12 +169,17 @@ private enum PointerProbeError: Error { case failed(String) }
         return value
     }
     static func latest() async throws -> [String: Any] { try await state()["latest"] as? [String: Any] ?? [:] }
-    static func capture(_ id: CGWindowID, _ app: NSRunningApplication, _ name: String) async throws {
+    @discardableResult static func capture(_ id: CGWindowID?, _ app: NSRunningApplication, _ name: String, title: String? = nil) async throws -> CGWindowID {
         try require(CGPreflightScreenCaptureAccess(), "Owned capture requires preexisting access")
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let window = content.windows.first(where: { $0.windowID == id && $0.owningApplication?.processID == app.processIdentifier }) else {
+        let matches = content.windows.filter { window in
+            window.owningApplication?.processID == app.processIdentifier &&
+            (id.map { window.windowID == $0 } ?? (title != nil && window.title == title))
+        }
+        guard matches.count == 1, let window = matches.first else {
             throw PointerProbeError.failed("Original owned window is not available for capture")
         }
+        let observedAt = ProcessInfo.processInfo.systemUptime
         let configuration = SCStreamConfiguration()
         configuration.width = Int(window.frame.width.rounded(.up)); configuration.height = Int(window.frame.height.rounded(.up)); configuration.showsCursor = false
         let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: configuration)
@@ -157,11 +187,14 @@ private enum PointerProbeError: Error { case failed(String) }
             throw PointerProbeError.failed("Original owned window did not produce a PNG")
         }
         try png.write(to: output.appendingPathComponent(name+".png"), options: .atomic)
-        let record: [String: Any] = ["case": name, "ownedProcessID": app.processIdentifier, "ownedWindowID": id,
+        let record: [String: Any] = ["case": name, "ownedProcessID": app.processIdentifier, "ownedWindowID": window.windowID,
             "width": image.width, "height": image.height, "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined(),
+            "screenFrame": record(window.frame), "frameObservedAtUptime": observedAt,
+            "captureCompletedAtUptime": ProcessInfo.processInfo.systemUptime,
             "method": "SCScreenshotManager.exactOwnedWindow", "preexistingCaptureAccess": true]
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent(name+".json"), options: .atomic)
+        return window.windowID
     }
     static func returnMatches(_ window: AXUIElement, id: CGWindowID, app: NSRunningApplication,
                               before: CGRect, document: String, draft: String, viewport: [String: Any]) async throws -> Bool {
@@ -225,9 +258,7 @@ private enum PointerProbeError: Error { case failed(String) }
             initial = try frame(window, app); observations["nativeZoomUsed"] = true
         }
         try require(CGDisplayBounds(CGMainDisplayID()).contains(initial), "Native borders must be reachable after native Zoom setup")
-        try await UI.capture(app, "pointer-before-input", windowTitle: "Alcove — Private")
-        let captureReceipt = try JSONSerialization.jsonObject(with: Data(contentsOf: output.appendingPathComponent("pointer-before-input.json"))) as? [String: Any]
-        guard let id = (captureReceipt?["ownedWindowID"] as? NSNumber)?.uint32Value else { throw PointerProbeError.failed("Missing original owned window ID") }
+        let id = try await capture(nil, app, "pointer-before-input", title: "Alcove — Private")
         observations["windowID"] = id
         let width = max(850, min(930, floor(initial.width-80)))
         let height = max(570, min(620, floor(initial.height-48)))
