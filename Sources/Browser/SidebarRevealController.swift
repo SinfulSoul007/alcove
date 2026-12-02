@@ -23,7 +23,7 @@ import BrowserCore
     private var sources = Set<ObjectIdentifier>()
     var hasTrackingMenu: Bool { !menus.isEmpty }
 
-    init(enabled: Bool = false) { self.enabled = enabled }
+    init(enabled: Bool = false) { self.enabled = enabled; StartupTrace.current?.observe(self,label:"SidebarRevealController") }
 
     func setEnabled(_ value: Bool) {
         guard enabled != value else { return }

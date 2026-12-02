@@ -21,6 +21,8 @@ import SwiftUI
 
     func attach(to window: NSWindow) {
         guard self.window !== window else { scheduleMeasurement(); return }
+        StartupTrace.current?.mark("chrome.attach.begin",stack:true)
+        defer { StartupTrace.current?.mark("chrome.attach.end") }
         observations.forEach(NotificationCenter.default.removeObserver)
         observations.removeAll()
         self.window = window
@@ -31,9 +33,13 @@ import SwiftUI
                 toolbar.allowsUserCustomization = false
                 toolbar.autosavesConfiguration = false
                 ownedToolbars.add(toolbar)
+                StartupTrace.current?.mark("chrome.toolbar.before",stack:true)
                 window.toolbar = toolbar
+                StartupTrace.current?.mark("chrome.toolbar.after")
             }
+            StartupTrace.current?.mark("chrome.style.before")
             window.toolbarStyle = .unifiedCompact
+            StartupTrace.current?.mark("chrome.style.after")
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.titlebarSeparatorStyle = .none
@@ -80,7 +86,9 @@ import SwiftUI
             let visible = !window.styleMask.contains(.fullScreen)
             if toolbar.isVisible != visible { toolbar.isVisible = visible }
         }
+        StartupTrace.current?.mark("chrome.layout.before",stack:true)
         content.superview?.layoutSubtreeIfNeeded()
+        StartupTrace.current?.mark("chrome.layout.after")
         var next = layout
         let usable = content.convert(window.contentLayoutRect, from: nil)
         let inset = content.isFlipped ? usable.minY - content.bounds.minY : content.bounds.maxY - usable.maxY
@@ -97,7 +105,7 @@ import SwiftUI
                 next.leadingEdge = right + 16
             }
         }
-        if layout != next { layout = next }
+        if layout != next { StartupTrace.current?.mark("chrome.publish.before",stack:true); layout = next; StartupTrace.current?.mark("chrome.publish.after") }
     }
 
     deinit { observations.forEach(NotificationCenter.default.removeObserver) }
@@ -108,7 +116,7 @@ struct NativeChromeReader: NSViewRepresentable {
     let chrome: NativeWindowChrome
     final class Host: NSView {
         let chrome: NativeWindowChrome
-        init(chrome: NativeWindowChrome) { self.chrome = chrome; super.init(frame: .zero) }
+        init(chrome: NativeWindowChrome) { self.chrome = chrome; super.init(frame: .zero); StartupTrace.current?.observe(chrome,label:"NativeWindowChrome") }
         required init?(coder: NSCoder) { fatalError("Use init(chrome:)") }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
