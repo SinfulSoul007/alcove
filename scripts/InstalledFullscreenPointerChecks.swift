@@ -20,6 +20,11 @@ private enum PointerProbeError: Error { case failed(String) }
     static var lastPointer = CGPoint.zero
     static var output: URL!
     static var stateURL: URL!
+    struct NativeFrames {
+        let ax: CGRect
+        let cg: CGRect
+        let screen: CGRect
+    }
 
     static func require(_ value: Bool, _ message: String) throws {
         guard value else { throw PointerProbeError.failed(message) }
@@ -30,6 +35,9 @@ private enum PointerProbeError: Error { case failed(String) }
     }
     static func record(_ value: CGRect) -> [Double] {
         [value.origin.x, value.origin.y, value.width, value.height].map(Double.init)
+    }
+    static func record(_ value: NativeFrames) -> [String: [Double]] {
+        ["ax": record(value.ax), "cg": record(value.cg), "screen": record(value.screen)]
     }
     static func same(_ a: CGRect, _ b: CGRect, tolerance: CGFloat = 1) -> Bool {
         abs(a.minX-b.minX) <= tolerance && abs(a.minY-b.minY) <= tolerance &&
@@ -117,16 +125,25 @@ private enum PointerProbeError: Error { case failed(String) }
         try JSONSerialization.data(withJSONObject: ["down": false, "x": x, "y": y])
             .write(to: file, options: .atomic)
     }
-    static func drag(_ window: AXUIElement, id: CGWindowID, app: NSRunningApplication, horizontal: Bool, target: CGFloat) async throws -> CGRect {
+    static func screenFrame(_ id: CGWindowID, _ app: NSRunningApplication) async throws -> CGRect {
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let matches = content.windows.filter { $0.windowID == id && $0.owningApplication?.processID == app.processIdentifier }
+        try require(matches.count == 1, "The exact owned window must have one current compositor frame")
+        return matches[0].frame
+    }
+    static func drag(_ window: AXUIElement, id: CGWindowID, app: NSRunningApplication, horizontal: Bool, target: CGFloat) async throws -> NativeFrames {
         try await UI.focusOwnedWindow(window, app: app)
-        let before = try frame(window, app)
-        let serverBefore = cgFrame(id, app), afterQuery = try frame(window, app)
+        let axBefore = try frame(window, app), cgBeforeRead = cgFrame(id, app)
+        let screenBefore = try await screenFrame(id, app)
+        let axAfterQuery = try frame(window, app), cgAfterQuery = cgFrame(id, app)
         observations[horizontal ? "horizontalResizePreflight" : "verticalResizePreflight"] = [
-            "axBeforeQuery": record(before), "axAfterQuery": record(afterQuery),
-            "cg": serverBefore.map(record) ?? [], "query": observations["lastCGWindowQuery"] ?? [:],
+            "axBeforeQuery": record(axBefore), "axAfterQuery": record(axAfterQuery),
+            "cgBeforeQuery": cgBeforeRead.map(record) ?? [], "cgAfterQuery": cgAfterQuery.map(record) ?? [],
+            "screen": record(screenBefore), "query": observations["lastCGWindowQuery"] ?? [:],
             "uptime": ProcessInfo.processInfo.systemUptime]
-        guard let serverBefore, same(before, serverBefore), same(before, afterQuery) else {
-            throw PointerProbeError.failed("AX and WindowServer geometry must match before pointer input")
+        guard let before = cgBeforeRead, let cgAfterQuery, same(before, cgAfterQuery),
+              same(before, screenBefore), same(axBefore, axAfterQuery) else {
+            throw PointerProbeError.failed("Each owned geometry observation must remain stable before pointer input")
         }
         let start = horizontal ? CGPoint(x: before.maxX-1, y: before.midY) : CGPoint(x: before.midX, y: before.maxY-1)
         let end = horizontal ? CGPoint(x: before.minX+target-1, y: start.y) : CGPoint(x: start.x, y: before.minY+target-1)
@@ -134,29 +151,51 @@ private enum PointerProbeError: Error { case failed(String) }
         try require(display.contains(start) && display.contains(end), "Both native pointer endpoints must be on the test display")
         try postMouse(.mouseMoved, start); await UI.pause(80)
         try postMouse(.leftMouseDown, start)
-        var during: [CGRect] = []
+        var during: [CGRect] = [], samples: [[String: Any]] = []
         for step in 1...12 {
             let fraction = CGFloat(step)/12
             let point = CGPoint(x: start.x+(end.x-start.x)*fraction, y: start.y+(end.y-start.y)*fraction)
             try postMouse(.leftMouseDragged, point); await UI.pause(24)
-            if let value = cgFrame(id, app) { during.append(value) }
+            let value = cgFrame(id, app)
+            samples.append(["attempt": step, "frame": value.map(record) ?? [], "query": observations["lastCGWindowQuery"] ?? [:]])
+            observations[horizontal ? "horizontalSamplingAttempts" : "verticalSamplingAttempts"] = samples
+            if let value { during.append(value) }
         }
         try postMouse(.leftMouseUp, end)
         let expected = CGRect(origin: before.origin, size: horizontal ? CGSize(width: target, height: before.height) : CGSize(width: before.width, height: target))
-        var after = before
+        let expectedAX = CGRect(origin: axBefore.origin, size: CGSize(
+            width: axBefore.width + expected.width - before.width,
+            height: axBefore.height + expected.height - before.height))
+        let expectedScreen = CGRect(origin: screenBefore.origin, size: CGSize(
+            width: screenBefore.width + expected.width - before.width,
+            height: screenBefore.height + expected.height - before.height))
+        var after = before, afterAX = axBefore, afterScreen = screenBefore
         try await eventually("native pointer resize endpoint") {
-            if let value = try? frame(window, app) { after = value }
-            return same(after, expected, tolerance: 2)
+            let axStart = try? frame(window, app), cgStart = cgFrame(id, app)
+            let screen = try? await screenFrame(id, app)
+            let axEnd = try? frame(window, app), cgEnd = cgFrame(id, app)
+            observations[horizontal ? "horizontalEndpointSample" : "verticalEndpointSample"] = [
+                "axBeforeScreen": axStart.map(record) ?? [], "axAfterScreen": axEnd.map(record) ?? [],
+                "cgBeforeScreen": cgStart.map(record) ?? [], "cgAfterScreen": cgEnd.map(record) ?? [],
+                "screen": screen.map(record) ?? [], "uptime": ProcessInfo.processInfo.systemUptime]
+            guard let axStart, let cgStart, let screen, let axEnd, let cgEnd else { return false }
+            let accepted = [axStart, axEnd].allSatisfy { same($0, expectedAX, tolerance: 2) } &&
+                [cgStart, cgEnd].allSatisfy { same($0, expected, tolerance: 2) } &&
+                same(screen, expectedScreen, tolerance: 2) && same(axStart, axEnd) && same(cgStart, cgEnd)
+            if accepted { afterAX = axEnd; after = cgEnd; afterScreen = screen }
+            return accepted
         }
         let movedDuringDrag = during.contains { value in
             let size = horizontal ? value.width : value.height
             let initial = horizontal ? before.width : before.height
             return size > target+2 && size < initial-2
         }
-        observations[horizontal ? "horizontalResize" : "verticalResize"] = ["before": record(before), "after": record(after), "target": record(expected), "whileMouseDown": during.map(record)]
+        observations[horizontal ? "horizontalResize" : "verticalResize"] = ["before": record(before), "after": record(after),
+            "axBefore": record(axBefore), "axAfter": record(afterAX), "axTarget": record(expectedAX),
+            "screenAfter": record(afterScreen), "screenTarget": record(expectedScreen), "target": record(expected), "whileMouseDown": during.map(record), "samplingAttempts": samples]
         try require(movedDuringDrag, "The actual window must change size while the global pointer is dragging")
         try await UI.focusOwnedWindow(window, app: app)
-        return after
+        return NativeFrames(ax: afterAX, cg: after, screen: afterScreen)
     }
     static func state() async throws -> [String: Any] {
         var request = URLRequest(url: stateURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
@@ -169,7 +208,7 @@ private enum PointerProbeError: Error { case failed(String) }
         return value
     }
     static func latest() async throws -> [String: Any] { try await state()["latest"] as? [String: Any] ?? [:] }
-    @discardableResult static func capture(_ id: CGWindowID?, _ app: NSRunningApplication, _ name: String, title: String? = nil) async throws -> CGWindowID {
+    @discardableResult static func capture(_ id: CGWindowID?, _ app: NSRunningApplication, _ name: String, title: String? = nil, expectedFrame: CGRect? = nil) async throws -> CGWindowID {
         try require(CGPreflightScreenCaptureAccess(), "Owned capture requires preexisting access")
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let matches = content.windows.filter { window in
@@ -180,6 +219,9 @@ private enum PointerProbeError: Error { case failed(String) }
             throw PointerProbeError.failed("Original owned window is not available for capture")
         }
         let observedAt = ProcessInfo.processInfo.systemUptime
+        observations["capturePreflight-" + name] = ["ownedWindowID": window.windowID, "ownedPID": app.processIdentifier,
+            "actualFrame": record(window.frame), "expectedFrame": expectedFrame.map(record) ?? [], "uptime": observedAt]
+        if let expectedFrame { try require(same(window.frame, expectedFrame), "The captured owned window must retain its own pre-entry compositor frame") }
         let configuration = SCStreamConfiguration()
         configuration.width = Int(window.frame.width.rounded(.up)); configuration.height = Int(window.frame.height.rounded(.up)); configuration.showsCursor = false
         let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: window), configuration: configuration)
@@ -197,26 +239,31 @@ private enum PointerProbeError: Error { case failed(String) }
         return window.windowID
     }
     static func returnMatches(_ window: AXUIElement, id: CGWindowID, app: NSRunningApplication,
-                              before: CGRect, document: String, draft: String, viewport: [String: Any]) async throws -> Bool {
+                              before: NativeFrames, document: String, draft: String, viewport: [String: Any]) async throws -> Bool {
         let axBefore = try? frame(window, app), cgBefore = cgFrame(id, app)
+        let screen = try? await screenFrame(id, app)
         let snapshot = try await state(), value = snapshot["latest"] as? [String: Any] ?? [:]
         let axAfter = try? frame(window, app), cgAfter = cgFrame(id, app)
         let application = AXUIElementCreateApplication(app.processIdentifier)
         let focused = UI.attribute(application, kAXFocusedWindowAttribute)
         let focusMatch = app.isActive && focused.map { CFGetTypeID($0) == AXUIElementGetTypeID() &&
             CFEqual(unsafeBitCast($0, to: AXUIElement.self), window) } == true
-        let frames = [axBefore, cgBefore, axAfter, cgAfter]
-        let available = frames.allSatisfy { $0 != nil }
-        let frameMatch = frames.allSatisfy { $0.map { same($0, before) } == true }
+        let available = [axBefore, cgBefore, axAfter, cgAfter, screen].allSatisfy { $0 != nil }
+        let axFrameMatch = [axBefore, axAfter].allSatisfy { $0.map { same($0, before.ax) } == true }
+        let cgFrameMatch = [cgBefore, cgAfter].allSatisfy { $0.map { same($0, before.cg) } == true }
+        let captureSCFrameMatch = screen.map { same($0, before.screen) } == true
+        let frameMatch = axFrameMatch && cgFrameMatch && captureSCFrameMatch
         let documentMatch = snapshot["documents"] as? [String] == [document] && value["document"] as? String == document &&
             value["draft"] as? String == draft && value["dirty"] as? Bool == true && value["fullscreen"] as? Bool == false
         let viewportMatch = value["width"] as? Int == viewport["width"] as? Int && value["height"] as? Int == viewport["height"] as? Int
         observations["returnSample"] = ["axBefore": axBefore.map(record) ?? [], "cgBefore": cgBefore.map(record) ?? [],
             "axAfter": axAfter.map(record) ?? [], "cgAfter": cgAfter.map(record) ?? [], "state": snapshot,
+            "screen": screen.map(record) ?? [], "axFrameMatch": axFrameMatch, "cgFrameMatch": cgFrameMatch, "captureSCFrameMatch": captureSCFrameMatch,
             "framesAvailable": available, "frameMatch": frameMatch, "focusMatch": focusMatch, "documentMatch": documentMatch, "viewportMatch": viewportMatch]
         if returnSamples.count < 512 {
             returnSamples.append(["uptime": ProcessInfo.processInfo.systemUptime, "ax": axAfter.map(record) ?? [],
                 "cg": cgAfter.map(record) ?? [], "framesAvailable": available, "frameMatch": frameMatch, "focusMatch": focusMatch,
+                "screen": screen.map(record) ?? [], "axFrameMatch": axFrameMatch, "cgFrameMatch": cgFrameMatch, "captureSCFrameMatch": captureSCFrameMatch,
                 "documentMatch": documentMatch, "viewportMatch": viewportMatch])
         }
         returnFailureKind = !available ? "observation" : (!frameMatch ? "window-frame" : (!focusMatch ? "focus" : (!documentMatch ? "document" : (!viewportMatch ? "viewport" : ""))))
@@ -260,9 +307,10 @@ private enum PointerProbeError: Error { case failed(String) }
         try require(CGDisplayBounds(CGMainDisplayID()).contains(initial), "Native borders must be reachable after native Zoom setup")
         let id = try await capture(nil, app, "pointer-before-input", title: "Alcove — Private")
         observations["windowID"] = id
-        let width = max(850, min(930, floor(initial.width-80)))
-        let height = max(570, min(620, floor(initial.height-48)))
-        try require(initial.width-width >= 40 && initial.height-height >= 30, "Initial window must permit two distinct native resize gestures")
+        guard let initialOuter = cgFrame(id, app) else { throw PointerProbeError.failed("Initial owned outer frame must be available") }
+        let width = max(850, min(930, floor(initialOuter.width-80)))
+        let height = max(570, min(620, floor(initialOuter.height-48)))
+        try require(initialOuter.width-width >= 40 && initialOuter.height-height >= 30, "Initial window must permit two distinct native resize gestures")
         _ = try await drag(window, id: id, app: app, horizontal: true, target: width)
         try check(true, "A global border drag resizes the actual private window horizontally") //3
         let nativeResizedFrame = try await drag(window, id: id, app: app, horizontal: false, target: height)
@@ -289,17 +337,21 @@ private enum PointerProbeError: Error { case failed(String) }
         // Authoritative baseline follows all screenshot/focus/readiness work.
         // No mutation or capture occurs between this observation and Space.
         let baselineReadStart = try frame(window, app), beforeState = try await latest()
-        let before = try frame(window, app)
-        guard let serverBefore = cgFrame(id, app) else {
+        let serverReadStart = cgFrame(id, app), screenBefore = try await screenFrame(id, app)
+        let axBefore = try frame(window, app)
+        guard let serverReadStart, let serverBefore = cgFrame(id, app) else {
             throw PointerProbeError.failed("Original WindowServer frame must be available immediately before fullscreen")
         }
-        try require(same(before, baselineReadStart) && same(before, serverBefore) && same(before, nativeResizedFrame) && beforeState["document"] as? String == document &&
+        let before = NativeFrames(ax: axBefore, cg: serverBefore, screen: screenBefore)
+        try require(same(axBefore, baselineReadStart) && same(serverBefore, serverReadStart) && same(serverBefore, screenBefore) &&
+                    same(axBefore, nativeResizedFrame.ax) && same(serverBefore, nativeResizedFrame.cg) && same(screenBefore, nativeResizedFrame.screen) && beforeState["document"] as? String == document &&
                     beforeState["draft"] as? String == draft && beforeState["dirty"] as? Bool == true &&
                     beforeState["focused"] as? String == "enter" && beforeState["fullscreen"] as? Bool == false &&
                     (beforeState["width"] as? Int ?? 0) > 0 && (beforeState["height"] as? Int ?? 0) > 0,
                     "Focused original document and native resize frame must remain ready immediately before fullscreen")
         observations["beforeFullscreenFrame"] = record(before); observations["beforeFullscreenState"] = beforeState
-        observations["beforeFullscreenBracket"] = ["axBeforeState": record(baselineReadStart), "axAfterState": record(before), "cgAfterState": record(serverBefore)]
+        observations["beforeFullscreenBracket"] = ["axBeforeState": record(baselineReadStart), "axAfterState": record(axBefore),
+            "cgBeforeScreen": record(serverReadStart), "cgAfterScreen": record(serverBefore), "screen": record(screenBefore)]
         try await UI.key(49, app: app)
         try await eventually("trusted native fullscreen activation") {
             let value = try await latest(); return value["trusted"] as? Bool == true && value["activation"] as? Bool == true
@@ -334,7 +386,7 @@ private enum PointerProbeError: Error { case failed(String) }
         try check(true, "The original document viewport returns without a replacement page load") //12
         observations["returnedState"] = try await state()
         phase = "return-capture"
-        try await capture(id, app, "pointer-returned")
+        try await capture(id, app, "pointer-returned", expectedFrame: before.screen)
         if !(try await returnMatches(window, id: id, app: app, before: before, document: document, draft: draft, viewport: beforeState)) {
             failureDomain = "return-state-changed-during-capture"
             throw PointerProbeError.failed("Original window and document changed during return capture")
