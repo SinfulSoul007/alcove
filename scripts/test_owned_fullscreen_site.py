@@ -10,6 +10,33 @@ def report(document_id, client_sequence, **change):
 
 
 class FullscreenFixtureChecks(unittest.TestCase):
+    def diagnostic(self, **change):
+        return dict({'fullscreenEnabled': True, 'documentHasFocus': True, 'visibility': 'visible',
+                     'readyState': 'complete', 'targetConnected': True, 'targetOwnDocument': True,
+                     'targetNode': 'MAIN', 'requestType': 'function', 'errorName': 'InvalidStateError',
+                     'errorMessage': 'The object is in an invalid state.', 'fullscreenErrors': 1,
+                     'lastKey': ' ', 'lastKeyTrusted': True, 'mediaPresent': False,
+                     'mediaReadyState': 0, 'mediaWidth': 0, 'mediaHeight': 0,
+                     'activationNow': False}, **change)
+
+    def test_retains_effective_fullscreen_eligibility_and_structured_rejection(self):
+        state = FixtureState(); document = state.new_document()
+        diagnostic = self.diagnostic()
+        try:
+            accepted = state.accept(report(document, 1, reason='fullscreenerror', diagnostic=diagnostic))
+        except ValueError:
+            self.fail('Valid owned fullscreen eligibility and structured rejection were rejected')
+        self.assertIs(accepted, True)
+        self.assertEqual(state.snapshot()['latest']['diagnostic'], diagnostic)
+
+    def test_rejects_invalid_or_unbounded_diagnostic_state(self):
+        state = FixtureState(); document = state.new_document()
+        for change in [{'fullscreenEnabled': 1}, {'mediaReadyState': 5}, {'mediaWidth': -1},
+                       {'errorMessage': 'x'*513}, {'visibility': 'unknown'}, {'readyState': 'unknown'},
+                       {'lastKeyTrusted': 'true'}, {'fullscreenErrors': -1}, {'extra': True}]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                state.accept(report(document, 1, diagnostic=self.diagnostic(**change)))
+
     def test_assigns_a_new_document_identity_to_each_page_response(self):
         state = FixtureState(); first = state.new_document()
         self.assertIsInstance(first, str)

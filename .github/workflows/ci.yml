@@ -1,4 +1,4 @@
-name: Installed browser native pointer fullscreen control
+name: Installed generic fullscreen entry controls
 on:
   workflow_dispatch:
     inputs:
@@ -19,7 +19,18 @@ jobs:
           - runner: macos-26
             arch: arm64
             developer: /Applications/Xcode_26.5.app/Contents/Developer
+            variant: plain-space
+          - runner: macos-26
+            arch: arm64
+            developer: /Applications/Xcode_26.5.app/Contents/Developer
+            variant: plain-return
+          - runner: macos-26
+            arch: arm64
+            developer: /Applications/Xcode_26.5.app/Contents/Developer
+            variant: media-space
     runs-on: ${{ matrix.runner }}
+    env:
+      ALCOVE_FULLSCREEN_VARIANT: ${{ matrix.variant }}
     timeout-minutes: 25
     steps:
       - name: Check out owned test helpers
@@ -91,14 +102,24 @@ jobs:
           python3 -m unittest discover -s scripts -p test_owned_fullscreen_site.py -v
           python3 -m unittest discover -s scripts -p test_installed_pointer_result.py -v
           python3 scripts/check_owned_fullscreen_http.py
+          python3 - <<'PYVIDEO'
+          from pathlib import Path
+          import hashlib
+          from urllib.request import urlopen
+          with urlopen('https://raw.githubusercontent.com/WebKit/WebKit/26695efdefc6076049ec50713a2c4e54b90b4d47/LayoutTests/media/content/test-25fps.mp4',timeout=45) as response:
+              blob=response.read(2_000_001)
+          assert 0<len(blob)<=2_000_000 and hashlib.sha256(blob).hexdigest()=='c2f0f7007861ab196d31d6d9d62a01e4bd4a4158b2d6cd696105c09e9d8d61e6'
+          Path('.build/http-control-video.mp4').write_bytes(blob)
+          PYVIDEO
+          python3 scripts/check_fullscreen_entry_http.py --video .build/http-control-video.mp4
       - name: Exercise real installed browser setup and native pointer fullscreen return
         env:
           ALCOVE_REQUIRE_OPENING_ANIMATION: ${{ inputs.normal_motion }}
-        run: caffeinate -dis python3 -u scripts/run_installed_pointer.py --helper .build/installed-pointer --evidence .build/fullscreen/installed
+        run: caffeinate -dis python3 -u scripts/run_installed_pointer.py --helper .build/installed-pointer --evidence .build/fullscreen/installed --variant "$ALCOVE_FULLSCREEN_VARIANT"
       - name: Require complete independent native setup and return results
         run: |
           python3 - <<'PYVERIFY'
-          import json,re
+          import json,re,os
           from pathlib import Path
           root=Path('.build/fullscreen/installed')
           base=json.loads((root/'installed-result.json').read_text())
@@ -108,18 +129,21 @@ jobs:
           assert case['checks']==13 and case['expectedChecks']==13 and case['complete']
           assert case['qualifiedFullscreenSetup'] and case['escapeReturnObserved'] and case['ownedAppsTerminated']
           assert case['controllerSetsWindowSize'] is False
+          assert case['variant']==os.environ['ALCOVE_FULLSCREEN_VARIANT'] and case['fullscreenTarget']=='MAIN'
+          assert native['variant']==case['variant']
+          assert case['observations']['beforeFullscreenState']['diagnostic']['targetNode']=='MAIN'
           assert native['nativeExit']==0 and not native['timedOut'] and native['helperReaped']
           assert native['inputsUnchanged'] and native['cleanupClean'] and native['classification']=='qualified'
           assert all(server['reaped'] for server in native['servers'])
           log=(root/'pointer-native.log').read_text()
           assert len(re.findall(r'^PASS:',log,re.M))==33 and len(re.findall(r'^INPUT PASS:',log,re.M))==13
           assert not re.search(r'^(?:INPUT )?FAIL:',log,re.M)
-          print('Native pointer fullscreen control:33unchanged browser setup +13separate checks; no production/fullscreenpixel qualification')
+          print('Separate generic-MAIN entry control:',case['variant'],'33browser+13pointer checks; no substitution for original plain-space acceptance')
           PYVERIFY
       - name: Preserve owned observations
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: installed-pointer-${{ matrix.runner }}-${{ github.run_id }}
+          name: fullscreen-entry-${{ matrix.variant }}-${{ matrix.runner }}-${{ github.run_id }}
           retention-days: 14
           path: .build/fullscreen/installed/

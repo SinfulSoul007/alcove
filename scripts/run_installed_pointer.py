@@ -4,12 +4,14 @@ import ctypes
 import hashlib
 import json
 import os
+import plistlib
 from pathlib import Path
 import re
 import signal
 import subprocess
 import sys
 import time
+from urllib.request import urlopen
 
 
 def classify_result(probe, setup, log, native_exit, timed_out, inputs_unchanged, cleanup_clean):
@@ -68,6 +70,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--helper', type=Path, required=True)
     parser.add_argument('--evidence', type=Path, required=True)
+    parser.add_argument('--variant', choices=['plain-space', 'plain-return', 'media-space'], default='plain-space')
     args = parser.parse_args()
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         parser.error('Run only on the disposable hosted Mac')
@@ -106,16 +109,33 @@ def main():
     paths = [helper, executable, Path(__file__).resolve(), sources / 'owned-browser-site.py',
              sources / 'owned_fullscreen_site.py', sources / 'InstalledAlcoveBrowserChecks.swift',
              sources / 'InstalledFullscreenPointerChecks.swift', helper.parent / 'InstalledBrowserPointerUtilities.swift']
+    media_arguments = []
+    if args.variant == 'media-space':
+        media = root / 'pinned-control-video.mp4'
+        with urlopen('https://raw.githubusercontent.com/WebKit/WebKit/26695efdefc6076049ec50713a2c4e54b90b4d47/LayoutTests/media/content/test-25fps.mp4', timeout=45) as response:
+            video = response.read(2_000_001)
+        if not 0 < len(video) <= 2_000_000 or hashlib.sha256(video).hexdigest() != 'c2f0f7007861ab196d31d6d9d62a01e4bd4a4158b2d6cd696105c09e9d8d61e6':
+            raise ValueError('The pinned video control failed authentication')
+        with media.open('xb') as output:
+            output.write(video)
+        media_arguments = ['--video', str(media)]; paths.append(media)
     inputs = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     receipt = {'inputs': inputs, 'nativeExit': None, 'helperReaped': False, 'timedOut': False,
                'servers': [], 'inputsUnchanged': False, 'cleanupClean': False,
                'expectedBrowserSetupChecks': 33, 'expectedPointerChecks': 13, 'classification': 'incomplete',
                'browserSourceInjected': False, 'keyProviderInjected': False}
+    receipt['variant'] = args.variant
+    receipt['generalPlainSpaceCase'] = args.variant == 'plain-space'
+    system_info = Path('/System/Library/Frameworks/WebKit.framework/Resources/Info.plist')
+    if system_info.is_file():
+        info = plistlib.loads(system_info.read_bytes())
+        receipt['systemWebKit'] = {key: info.get(key, '') for key in ['CFBundleShortVersionString', 'CFBundleVersion']}
     servers = []; native = None
     environment = dict(os.environ)
+    environment['ALCOVE_FULLSCREEN_VARIANT'] = args.variant
     try:
         for filename, ready_name, extra in [('owned-browser-site.py', 'owned-site.json', []),
-                                            ('owned_fullscreen_site.py', 'owned-window-site.json', ['--evidence', str(root / 'pointer/fixture')])]:
+                                            ('owned_fullscreen_site.py', 'owned-window-site.json', ['--evidence', str(root / 'pointer/fixture'), '--variant', args.variant, *media_arguments])]:
             ready = root / ready_name
             with (root / (ready_name + '.log')).open('wb') as output:
                 server = subprocess.Popen([sys.executable, '-u', str(sources / filename), '--ready-file', str(ready), *extra], stdout=output, stderr=subprocess.STDOUT)
@@ -195,8 +215,11 @@ def main():
         receipt['legacyForcedCleanup'] = 'OWNED_INSTALLED_CLEANUP_FORCE' in log
         receipt['cleanupClean'] = (receipt.get('pointerReleaseExit') == 0 and app_cleanup_ok
                                    and not receipt['legacyForcedCleanup'] and all(s['reaped'] for s in receipt['servers']))
-        receipt['classification'] = classify_result(read('pointer/pointer-result.json'), read('installed-result.json'), log,
+        probe = read('pointer/pointer-result.json')
+        receipt['classification'] = classify_result(probe, read('installed-result.json'), log,
             receipt['nativeExit'], receipt['timedOut'], receipt['inputsUnchanged'], receipt['cleanupClean'])
+        if isinstance(probe, dict) and (probe.get('variant') != args.variant or probe.get('fullscreenTarget') != 'MAIN'):
+            receipt['classification'] = 'invalid-evidence'
         (root / 'pointer-native-exit.json').write_text(json.dumps(receipt, indent=2) + '\n')
         print(log, flush=True)
         print('INSTALLED_POINTER_DRIVER', json.dumps({k:receipt[k] for k in ['nativeExit','timedOut','helperReaped','inputsUnchanged','cleanupClean','classification']}), flush=True)

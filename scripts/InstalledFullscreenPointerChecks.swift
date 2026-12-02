@@ -20,6 +20,7 @@ private enum PointerProbeError: Error { case failed(String) }
     static var lastPointer = CGPoint.zero
     static var output: URL!
     static var stateURL: URL!
+    static var variant = "plain-space"
     struct NativeFrames {
         let ax: CGRect
         let cg: CGRect
@@ -272,6 +273,8 @@ private enum PointerProbeError: Error { case failed(String) }
     static func runProbe() async throws {
         phase = "native-resize-setup"
         let env = ProcessInfo.processInfo.environment
+        variant = env["ALCOVE_FULLSCREEN_VARIANT"] ?? "plain-space"
+        try require(["plain-space", "plain-return", "media-space"].contains(variant), "Require a known isolated fullscreen entry control")
         guard let appPath = env["ALCOVE_INSTALLED_APP"], let readyPath = env["ALCOVE_WINDOW_READY"], let root = env["ALCOVE_INSTALLED_EVIDENCE"] else {
             throw PointerProbeError.failed("Missing staged app and owned fixture paths")
         }
@@ -283,6 +286,7 @@ private enum PointerProbeError: Error { case failed(String) }
               page.scheme == "http", page.host == "127.0.0.1", status.scheme == "http", status.host == page.host,
               page.port != nil, status.port == page.port else { throw PointerProbeError.failed("Fixture must be same-origin loopback") }
         stateURL = status
+        try require(ready?["variant"] == variant, "Owned fixture and native entry control must match")
         try require(NSRunningApplication.runningApplications(withBundleIdentifier: "dev.openbrowser.mac").isEmpty, "Previous owned setup app must be closed")
         let app = try await UI.launch(URL(fileURLWithPath: appPath, isDirectory: true))
         observations["appPID"] = app.processIdentifier
@@ -320,6 +324,16 @@ private enum PointerProbeError: Error { case failed(String) }
         let loaded = try await latest()
         guard let document = loaded["document"] as? String else { throw PointerProbeError.failed("Missing original document identity") }
         try check(loaded["draft"] as? String == "Initial" && loaded["dirty"] as? Bool == false, "The actual private browser loads the independently identified HTTP document") //5
+        if variant == "media-space" {
+            try require(ready?["videoSHA256"] == "c2f0f7007861ab196d31d6d9d62a01e4bd4a4158b2d6cd696105c09e9d8d61e6", "Media control requires the original pinned video")
+            try await eventually("authenticated video sibling has decoded media") {
+                let value = try await latest(), detail = value["diagnostic"] as? [String: Any] ?? [:]
+                observations["mediaReadiness"] = value
+                return value["document"] as? String == document && detail["mediaPresent"] as? Bool == true &&
+                    (detail["mediaReadyState"] as? Int ?? 0) >= 2 &&
+                    (detail["mediaWidth"] as? Int ?? 0) > 0 && (detail["mediaHeight"] as? Int ?? 0) > 0
+            }
+        }
         let field = try await UI.find("Owned fullscreen draft", in: app, window: window, role: kAXTextFieldRole)
         try require(AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success, "Owned input must accept native focus")
         let draft = "Native fullscreen draft — 🌿"
@@ -352,9 +366,13 @@ private enum PointerProbeError: Error { case failed(String) }
         observations["beforeFullscreenFrame"] = record(before); observations["beforeFullscreenState"] = beforeState
         observations["beforeFullscreenBracket"] = ["axBeforeState": record(baselineReadStart), "axAfterState": record(axBefore),
             "cgBeforeScreen": record(serverReadStart), "cgAfterScreen": record(serverBefore), "screen": record(screenBefore)]
-        try await UI.key(49, app: app)
+        try await UI.key(variant == "plain-return" ? 36 : 49, app: app)
         try await eventually("trusted native fullscreen activation") {
-            let value = try await latest(); return value["trusted"] as? Bool == true && value["activation"] as? Bool == true
+            let value = try await latest(), detail = value["diagnostic"] as? [String: Any] ?? [:]
+            observations["fullscreenEntryAttempt"] = value
+            return value["trusted"] as? Bool == true && value["activation"] as? Bool == true &&
+                detail["lastKeyTrusted"] as? Bool == true &&
+                detail["lastKey"] as? String == (variant == "plain-return" ? "Enter" : " ")
         }
         try check(true, "The fullscreen request receives trusted native keyboard activation") //8
         try await eventually("actual document fullscreen") { try await latest()["fullscreen"] as? Bool == true }
@@ -400,6 +418,8 @@ private enum PointerProbeError: Error { case failed(String) }
         guard let output else { return }
         let record: [String: Any] = ["checks": checks, "expectedChecks": 13, "complete": good,
             "phase": phase, "qualifiedFullscreenSetup": qualifiedFullscreenSetup, "escapeReturnObserved": escapeReturnObserved,
+            "variant": variant, "fullscreenTarget": "MAIN", "entryKey": variant == "plain-return" ? "Return" : "Space",
+            "entryControlScope": "Separate fresh-process control. Media/Return success does not qualify the original plain-page Space case.",
             "returnFailureKind": returnFailureKind, "failureDomain": failureDomain.isEmpty ? (good ? "" : "transport-or-helper-error") : failureDomain,
             "returnSamples": returnSamples, "stableReturnMilliseconds": 250, "error": error,
             "observations": observations, "pointerEvents": events,
