@@ -269,21 +269,22 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         var axHit:[String:Any] = [:]
         func hitOwnedWindow() -> Bool {
             guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return false }
+            var candidates:[ReferenceWindowCandidate] = []
             for info in windows {
-                guard let alpha=info[kCGWindowAlpha as String] as? NSNumber,alpha.doubleValue>0,
+                guard let alpha=info[kCGWindowAlpha as String] as? NSNumber,
+                      let layer=info[kCGWindowLayer as String] as? NSNumber,
                       let b=info[kCGWindowBounds as String] as? [String:NSNumber],let x=b["X"],let y=b["Y"],let width=b["Width"],let height=b["Height"] else { continue }
-                let frame=CGRect(x:x.doubleValue,y:y.doubleValue,width:width.doubleValue,height:height.doubleValue)
-                if frame.contains(point) {
-                    cgHit=["pid":(info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1,
-                           "windowID":(info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0,
-                           "layer":(info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1,
-                           "expectedWindowID":expectedWindowID,"expectedPID":app.processIdentifier,
-                           "frame":["x":frame.origin.x,"y":frame.origin.y,"width":frame.size.width,"height":frame.size.height]]
-                    return (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier &&
-                        (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value == expectedWindowID
-                }
+                candidates.append(ReferenceWindowCandidate(layer:layer.intValue,
+                    pid:(info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1,
+                    windowID:(info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0,
+                    frame:CGRect(x:x.doubleValue,y:y.doubleValue,width:width.doubleValue,height:height.doubleValue),alpha:alpha.doubleValue))
             }
-            return false
+            let higher = candidates.filter { $0.layer > 0 && $0.alpha > 0 && $0.frame.contains(point) }
+            cgHit=["higherLayersAtPoint":higher.prefix(8).map { ["pid":Int64($0.pid),"windowID":Int64($0.windowID),"layer":Int64($0.layer)] },
+                   "expectedWindowID":expectedWindowID,"expectedPID":app.processIdentifier]
+            guard let selected=referenceNormalWindowAtPoint(candidates,point:point) else { return false }
+            cgHit["normalPID"]=selected.pid;cgHit["normalWindowID"]=selected.windowID;cgHit["normalLayer"]=selected.layer
+            return selected.pid == app.processIdentifier && selected.windowID == expectedWindowID
         }
         var hitEvidence:[[String:Any]] = []
         func hitOwnedControl(_ element:AXUIElement) -> Bool {
@@ -320,7 +321,7 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
                 "actionQuerySuccess":supported["status"] as? Int32 == AXError.success.rawValue,
                 "actionsActuallyEmpty":(supported["names"] as? [String])?.isEmpty == true,
                 "buttonFrameStable":currentButton == buttonFrame,"windowFrameStable":currentWindow == windowFrame,
-                "topmostWindowMatches":windowHit,"AXHitMatchesMore":controlHit]
+                "topmostNormalWindowMatches":windowHit,"AXHitMatchesMore":controlHit]
             actions.append(["name":"More input readiness observation","pid":app.processIdentifier,"point":["x":point.x,"y":point.y],
                             "conditions":conditions,"CGHit":cgHit,"AXHit":axHit,"enabled":state,"supported":supported])
             return conditions.values.allSatisfy({$0})

@@ -19,3 +19,17 @@ func referenceOwnedButtonCenter(button: CGRect, window: CGRect) -> CGPoint? {
           window.insetBy(dx:2,dy:2).contains(button) else { return nil }
     return CGPoint(x:button.midX,y:button.midY)
 }
+
+struct ReferenceWindowCandidate {
+    let layer: Int
+    let pid: Int32
+    let windowID: UInt32
+    let frame: CGRect
+    let alpha: Double
+}
+func referenceNormalWindowAtPoint(_ windows: [ReferenceWindowCandidate], point: CGPoint) -> ReferenceWindowCandidate? {
+    for window in windows where window.layer == 0 && window.alpha > 0 && window.frame.size.width > 0 && window.frame.size.height > 0 && window.frame.contains(point) {
+        return window
+    }
+    return nil
+}

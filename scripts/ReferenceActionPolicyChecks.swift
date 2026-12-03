@@ -50,7 +50,28 @@ import CoreGraphics
             let good = referenceOwnedButtonCenter(button:button,window:window) == wanted
             print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
         }
-        print("Reference action/row/geometry checks:", cases.count + rows.count + geometry.count + 1 - failures, "pass;", failures, "fail")
+        let expected = ReferenceWindowCandidate(layer:0,pid:1696,windowID:41,frame:win,alpha:1)
+        let foreign = ReferenceWindowCandidate(layer:0,pid:2000,windowID:90,frame:win,alpha:1)
+        let full = ReferenceWindowCandidate(layer:20,pid:360,windowID:6,frame:CGRect(x:0,y:0,width:1024,height:768),alpha:1)
+        let clear = ReferenceWindowCandidate(layer:0,pid:2000,windowID:90,frame:win,alpha:0)
+        let away = ReferenceWindowCandidate(layer:0,pid:2000,windowID:90,frame:CGRect(x:0,y:0,width:100,height:100),alpha:1)
+        let wrong = ReferenceWindowCandidate(layer:0,pid:1696,windowID:99,frame:win,alpha:1)
+        let stacks:[(String,[ReferenceWindowCandidate],Bool)] = [
+            ("observed-layer20-does-not-replace-normal-window",[full,expected],true),
+            ("covering-foreign-normal-window-rejected",[foreign,expected],false),
+            ("foreign-normal-behind-owned-window-allowed",[expected,foreign],true),
+            ("same-pid-wrong-window-rejected",[wrong,expected],false),
+            ("off-point-window-ignored",[away,expected],true),
+            ("transparent-window-ignored",[clear,expected],true),
+            ("no-normal-window-rejected",[full],false),
+        ]
+        for (name,windows,wanted) in stacks {
+            let selected = referenceNormalWindowAtPoint(windows,point:CGPoint(x:863,y:269))
+            let matches = selected?.pid == 1696 && selected?.windowID == 41
+            let good = matches == wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        print("Reference action/row/geometry/window checks:", cases.count + rows.count + geometry.count + stacks.count + 1 - failures, "pass;", failures, "fail")
         exit(failures == 0 ? 0 : 1)
     }
 }
