@@ -166,7 +166,7 @@ with (ROOT/'fixture.log').open('wb') as fixture_log:
         with (ROOT/'native.log').open('wb') as log:
             child = subprocess.Popen([str(observer)],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
             try:
-                code = child.wait(timeout=240)
+                code = child.wait(timeout=300)
             except subprocess.TimeoutExpired:
                 timed_out = True
                 child.terminate()
@@ -195,9 +195,9 @@ images = data.get('images',[])
 images_good = observation['imagesAuthenticated']
 extension_images = data.get('extensionImages',[])
 extension_checks = data.get('extensionChecks',[])
-required_extension_checks = ['restored-original-row-visible','original-details-open','original-options-control-visible','reference-welcome-completed','normal-application-role-query','original-options-open','original-my-filters-open','original-filter-editor-focused','fixture-baseline-observed','original-rules-entered','original-rules-applied','fixture-filtered-observed','original-disabled','fixture-disabled-observed','original-enabled','original-rules-restored','fixture-reenabled-observed']
+required_extension_checks = ['restored-original-row-visible', 'original-details-open', 'original-options-control-visible', 'reference-welcome-completed', 'normal-application-role-query', 'original-options-open', 'original-my-filters-open', 'original-filter-editor-focused', 'fixture-baseline-observed', 'original-rules-entered', 'original-rules-applied', 'fixture-filtered-observed', 'original-disabled', 'fixture-disabled-observed', 'original-enabled', 'original-rules-restored', 'fixture-reenabled-observed', 'original-rules-normal-quit', 'original-rules-normal-relaunch', 'cold-restored-original-row-visible', 'original-cold-details-open', 'original-cold-options-control-visible', 'normal-cold-application-role-query', 'original-cold-options-open', 'original-cold-my-filters-open', 'original-cold-filter-editor-focused', 'original-cold-rules-restored', 'fixture-restarted-observed']
 extension_good = (extension_checks == required_extension_checks and observation['extensionImagesAuthenticated']
-    and isinstance(extension_images,list) and [x.get('file') for x in extension_images] == ['original-details.png','reference-welcome-outro.png','original-options.png','original-my-filters.png','fixture-baseline.png','original-editor-before-rules.png','original-rules-entered.png','original-rules-applied.png','fixture-filtered.png','original-before-disable.png','original-disabled.png','fixture-disabled.png','original-before-enable.png','original-enabled.png','original-editor-after-enable.png','original-rules-restored.png','fixture-reenabled.png'])
+    and isinstance(extension_images,list) and [x.get('file') for x in extension_images] == ['original-details.png', 'reference-welcome-outro.png', 'original-options.png', 'original-my-filters.png', 'fixture-baseline.png', 'original-editor-before-rules.png', 'original-rules-entered.png', 'original-rules-applied.png', 'fixture-filtered.png', 'original-before-disable.png', 'original-disabled.png', 'fixture-disabled.png', 'original-before-enable.png', 'original-enabled.png', 'original-editor-after-enable.png', 'original-rules-restored.png', 'fixture-reenabled.png', 'original-cold-restored.png', 'original-cold-details.png', 'original-cold-options.png', 'original-cold-my-filters.png', 'original-cold-rules-restored.png', 'fixture-restarted.png'])
 observation_errors = cleanup['errors'] + observation['errors'] + fixture_observation['errors']
 required = {'preexisting-access','normal-motion','fresh-process-context','matching-app','first-run-source-screen',
             'settings-menu-actionable','normal-settings-open','settings-capture','permission-unchanged','normal-shutdown','extensions-menu-actionable','extension-manager-open',
@@ -222,11 +222,11 @@ receipt = dict(source=source,upstreamAppSource='2763e843ef099bfe511a3278ace3142f
                checks=data.get('checks',[]),error=data.get('error'),images=images,imagesAuthenticated=images_good,diagnosticImages=data.get('diagnosticImages',[]),
                extensionChecks=extension_checks,extensionImages=extension_images,extensionImagesAuthenticated=observation['extensionImagesAuthenticated'],
                extensionIdentity=data.get('extensionIdentity',{}),originalOptionsQualified=good,
-               originalBlockingQualified=good,fixtureState=fixture_after,fixtureStateSHA256=fixture_observation['sha256'],fixtureObservationErrors=fixture_observation['errors'],
+               originalBlockingQualified=good,originalRulesColdRestartQualified=good,fixtureState=fixture_after,fixtureStateSHA256=fixture_observation['sha256'],fixtureObservationErrors=fixture_observation['errors'],
                fixturePhaseQualification=fixture_phase_qualification,fixtureReaped=fixture_reaped,fixtureExit=fixture_exit,fixtureReadinessSeconds=fixture_readiness,
                good=good,alcoveRuntimeQualified=False,originalUBOQualified=False,introFlowQualified=False,ordinaryOriginalUBOInstalled='original-install-completed' in native_checks,
                originalPackageSHA256=original_digest,originalMemberCount=len(original_inputs),originalFilesUnchanged=original_unchanged,originalArchiveAfterSHA256=original_after['archiveAfterSHA256'],
-               scope='Signed reference original installation/restart/options and controlled baseline-filtered-disabled-reenabled request/cosmetic protocol only; general marketplace, private permissions, updates and Alcove host remain pending')
+               scope='Signed reference original installation/restart/options and controlled baseline-filtered-disabled-reenabled-restarted request/cosmetic protocol and saved-filter normal cold restart only; general marketplace, private permissions, updates and Alcove host remain pending')
 (ROOT/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
 print((ROOT/'native.log').read_text(errors='replace'),flush=True)
 print('REFERENCE_DISCOVERY',json.dumps({k:receipt[k] for k in ['good','nativeExit','timedOut','checks','error']}),flush=True)

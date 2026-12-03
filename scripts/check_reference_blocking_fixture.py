@@ -8,7 +8,7 @@ from reference_blocking_fixture import qualify_phase, qualify_sequence, observe_
 NONCE='a1'*16
 
 def evidence(phase):
-    blocked=phase in ('filtered','reenabled')
+    blocked=phase in ('filtered','reenabled','restarted')
     report=dict(nonce=NONCE,phase=phase,ready=True,allowedLoaded=True,allowedEvent='load',
         targetLoaded=not blocked,targetEvent='error' if blocked else 'load',
         cosmeticDisplay='none' if blocked else 'block',cosmeticVisibility='visible',cosmeticHeight=0 if blocked else 40)
@@ -65,11 +65,22 @@ class FilteringEvidence(unittest.TestCase):
         self.assertFalse(qualify_phase(s,'filtered'))
     def sequence(self):
         s=dict(nonce=NONCE,phases={})
-        for i,p in enumerate(('baseline','filtered','disabled','reenabled'),1):
+        for i,p in enumerate(('baseline','filtered','disabled','reenabled','restarted'),1):
             s['phases'][p]=evidence(p)['phases'][p];s['phases'][p]['reportSequence']=i
         return s
     def test_enable_disable_reenable_comparison(self):
         self.assertTrue(qualify_sequence(self.sequence()))
+    def test_restarted_case_requires_network_and_cosmetic_filtering(self):
+        self.assertTrue(qualify_phase(evidence('restarted'),'restarted'))
+    def test_four_cases_do_not_qualify_cold_restart(self):
+        s=self.sequence();del s['phases']['restarted']
+        self.assertFalse(qualify_sequence(s))
+    def test_restarted_target_request_rejects_blocking(self):
+        s=self.sequence();s['phases']['restarted']['targetRequests']=1
+        self.assertFalse(qualify_sequence(s))
+    def test_restarted_report_must_follow_reenable(self):
+        s=self.sequence();s['phases']['restarted']['reportSequence']=2
+        self.assertFalse(qualify_sequence(s))
     def test_partial_sequence_cannot_qualify_original_blocking(self):
         s=self.sequence();del s['phases']['disabled']
         self.assertFalse(qualify_sequence(s))

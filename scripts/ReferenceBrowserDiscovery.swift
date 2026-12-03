@@ -1121,7 +1121,7 @@ private struct OriginalPrompt {
               let baseString=state["baseURL"] as? String,let base=URL(string:baseString),let c=URLComponents(url:base,resolvingAgainstBaseURL:false),
               c.scheme=="http",c.host=="127.0.0.1",let port=c.port,port>0,port<=65535,c.user==nil,c.password==nil,c.query==nil,c.fragment==nil,c.path.isEmpty,
               let rawURLs=state["urls"] as? [String:String] else { throw DiscoveryError.refused("owned loopback fixture configuration") }
-        let phases=["baseline","filtered","disabled","reenabled"]
+        let phases=["baseline","filtered","disabled","reenabled","restarted"]
         var urls:[String:URL]=[:]
         for phase in phases {
             let expected=baseString+"/case/"+nonce+"/"+phase
@@ -1207,7 +1207,7 @@ private struct OriginalPrompt {
                                         "serverTargetRequests":row["targetRequests"] ?? NSNull()])
                         try extensionCheck(true,"fixture-"+phase+"-observed")
                         guard try visibleArea(app,window:window,area:area,expected:page.absoluteString,url:url,hash:hash,windowID:identifier) else { throw DiscoveryError.refused("owned fixture before normal close") }
-                        guard let primaryID=extensionIdentity["optionsOwnedWindowID"] as? CGWindowID,identifier != primaryID else {
+                        guard let primaryID=extensionIdentity[phase=="restarted" ? "coldOptionsOwnedWindowID" : "optionsOwnedWindowID"] as? CGWindowID,identifier != primaryID else {
                             throw DiscoveryError.refused("fixture must be the separate owned external window before close")
                         }
                         try keyboard(13,flags:.maskCommand,app:app,url:url,hash:hash,window:window)
@@ -1434,7 +1434,8 @@ private struct OriginalPrompt {
         try extensionCheck(true,"original-rules-restored")
         try await observeFixture("reenabled",fixture:fixture,app:app,url:url,hash:hash,installedID:installedID)
     }
-    @MainActor static func originalFilterControls(_ app:NSRunningApplication,window:AXUIElement,dashboard:AXUIElement,installedID:String,url:URL,hash:String) async throws {
+    @MainActor static func originalFilterControls(_ app:NSRunningApplication,window:AXUIElement,dashboard:AXUIElement,installedID:String,url:URL,hash:String,coldRestart:Bool=false) async throws {
+        let prefix=coldRestart ? "original-cold" : "original"
         func button() throws -> AXUIElement? {
             guard ownerReady(app,window:window,url:url,hash:hash),referenceOriginalDashboardURL(urlText(dashboard),installedID:installedID),
                   (try windowTree(app,window)).contains(where:{CFEqual($0,dashboard)}) else { return nil }
@@ -1442,10 +1443,32 @@ private struct OriginalPrompt {
             let matches=tree.filter{text($0,kAXRoleAttribute)==kAXButtonRole && labels($0).contains("My filters")}
             return matches.count==1 ? matches[0] : nil
         }
-        guard let target=try button(),let bf=rect(target) else { throw DiscoveryError.refused("actual original My filters button") }
-        try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Open original My filters",captureName:"original-options",
-                                     point:CGPoint(x:bf.midX,y:bf.midY),pageButton:true,resolve:button)
         let expected="chrome-extension://"+installedID+"/1p-filters.html"
+        var needsClick=true
+        if coldRestart {
+            let paneDeadline=ContinuousClock.now.advanced(by:.seconds(15));var ready=false
+            let settingsURL="chrome-extension://"+installedID+"/settings.html"
+            while ContinuousClock.now<paneDeadline {
+                guard ownerReady(app,window:window,url:url,hash:hash),referenceOriginalDashboardURL(urlText(dashboard),installedID:installedID) else { throw DiscoveryError.refused("fresh cold dashboard before pane selection") }
+                let tree=try windowTree(app,dashboard)
+                let filters=tree.filter{text($0,kAXRoleAttribute)=="AXWebArea" && urlText($0)==expected}
+                if filters.count==1 {
+                    // The original dashboard restores its last pane. Clicking an already
+                    // selected navigation button does not reload or focus CodeMirror.
+                    if editorField(app,window:window,iframe:filters[0],url:url,hash:hash) != nil { needsClick=false;ready=true;break }
+                } else if filters.isEmpty,tree.filter({text($0,kAXRoleAttribute)=="AXWebArea" && urlText($0)==settingsURL}).count==1 {
+                    ready=true;break
+                }
+                await pause(100)
+            }
+            guard ready else { throw DiscoveryError.timeout("cold original dashboard pane and editor focus") }
+            actions.append(["name":"Cold My filters pane selection","clicked":needsClick,"pid":app.processIdentifier,"readOnly":!needsClick])
+        }
+        if needsClick {
+            guard let target=try button(),let bf=rect(target) else { throw DiscoveryError.refused("actual original My filters button") }
+            try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Open original My filters",captureName:prefix+"-options",
+                                         point:CGPoint(x:bf.midX,y:bf.midY),pageButton:true,resolve:button)
+        }
         let deadline=ContinuousClock.now.advanced(by:.seconds(15));var filterArea:AXUIElement?
         while ContinuousClock.now<deadline {
             guard ownerReady(app,window:window,url:url,hash:hash) else { throw DiscoveryError.refused("fresh My filters owner") }
@@ -1460,8 +1483,8 @@ private struct OriginalPrompt {
         }
         guard let filterArea else { throw DiscoveryError.timeout("actual original My filters iframe") }
         extensionIdentity["myFiltersURL"]=urlText(filterArea)
-        try extensionCheck(true,"original-my-filters-open")
-        try snapshot(app,"original-my-filters");try await capture(app,"original-my-filters",target:window,extensionImage:true)
+        try extensionCheck(true,prefix+"-my-filters-open")
+        try snapshot(app,prefix+"-my-filters");try await capture(app,prefix+"-my-filters",target:window,extensionImage:true)
         let ax=AXUIElementCreateApplication(app.processIdentifier)
         guard let raw=attribute(ax,kAXFocusedUIElementAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { throw DiscoveryError.refused("focused original filter editor") }
         let field=unsafeBitCast(raw,to:AXUIElement.self)
@@ -1487,18 +1510,19 @@ private struct OriginalPrompt {
             throw DiscoveryError.refused("original My filters focused editable control")
         }
         extensionIdentity["filterEditorFocused"]=true;extensionIdentity["filterEditorRole"]=role
-        try extensionCheck(true,"original-filter-editor-focused")
+        try extensionCheck(true,prefix+"-filter-editor-focused")
     }
-    @MainActor static func originalOptions(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String) async throws {
+    @MainActor static func originalOptions(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String,coldRestart:Bool=false) async throws {
+        let prefix=coldRestart ? "original-cold" : "original",restoredCapture=coldRestart ? "original-cold-restored" : "original-restored"
         let scroll=try await reveal(app,window:window,url:url,hash:hash,name:"original installed row") { try originalRow(app,window:window)?.root }
         guard let row=try originalRow(app,window:window),let rf=rect(row.root),let lf=rect(row.label),let tf=rect(row.toggle),
               let vf=rect(scroll),let wf=rect(window),let point=referenceOriginalRowPoint(row:rf,label:lf,toggle:tf,viewport:vf,window:wf) else {
             throw DiscoveryError.refused("visible exact original row away from toggle")
         }
-        try extensionCheck(true,"restored-original-row-visible")
-        try snapshot(app,"original-restored");try await capture(app,"original-restored",target:window)
-        try check(true,"original-install-restored")
-        try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Open original extension details",captureName:"original-restored",point:point) {
+        try extensionCheck(true,coldRestart ? "cold-restored-original-row-visible" : "restored-original-row-visible")
+        try snapshot(app,restoredCapture);try await capture(app,restoredCapture,target:window,extensionImage:coldRestart)
+        if !coldRestart { try check(true,"original-install-restored") }
+        try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Open original extension details",captureName:restoredCapture,point:point) {
             guard let fresh=try originalRow(app,window:window),CFEqual(fresh.label,row.label),CFEqual(fresh.toggle,row.toggle),
                   let r=rect(fresh.root),let l=rect(fresh.label),let t=rect(fresh.toggle),let v=rect(scroll),let w=rect(window),
                   referenceOriginalRowPoint(row:r,label:l,toggle:t,viewport:v,window:w)==point else { return nil }
@@ -1514,8 +1538,10 @@ private struct OriginalPrompt {
         let deadline=ContinuousClock.now.advanced(by:.seconds(15));var installedID:String?
         while ContinuousClock.now<deadline { installedID=try detailsID();if installedID != nil { break };await pause() }
         guard let installedID else { throw DiscoveryError.timeout("actual original details and installed ID") }
-        extensionIdentity=["installedID":installedID,"version":"1.77.4","package":"Unpacked","detailsSource":"normal native extension detail view"]
-        try extensionCheck(true,"original-details-open")
+        if coldRestart {
+            guard extensionIdentity["installedID"] as? String==installedID,extensionIdentity["version"] as? String=="1.77.4" else { throw DiscoveryError.refused("same original identity after cold restart") }
+        } else { extensionIdentity=["installedID":installedID,"version":"1.77.4","package":"Unpacked","detailsSource":"normal native extension detail view"] }
+        try extensionCheck(true,prefix+"-details-open")
         func optionButton() throws -> AXUIElement? {
             guard try detailsID()==installedID else { return nil }
             let tree=try windowTree(app,window)
@@ -1536,11 +1562,11 @@ private struct OriginalPrompt {
         guard let button=try optionButton(),let bf=rect(button),let viewport=rect(optionsViewport),viewport.insetBy(dx:1,dy:1).contains(bf) else {
             throw DiscoveryError.refused("visible original options button")
         }
-        try snapshot(app,"original-details");try await capture(app,"original-details",target:window,extensionImage:true)
-        try extensionCheck(true,"original-options-control-visible")
-        try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Open original extension options",captureName:"original-details",
+        try snapshot(app,prefix+"-details");try await capture(app,prefix+"-details",target:window,extensionImage:true)
+        try extensionCheck(true,prefix+"-options-control-visible")
+        try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Open original extension options",captureName:prefix+"-details",
                                      point:CGPoint(x:bf.midX,y:bf.midY),resolve:optionButton)
-        try await completeReferenceWelcome(app,url:url,hash:hash)
+        if !coldRestart { try await completeReferenceWelcome(app,url:url,hash:hash) }
         let applicationAX=AXUIElementCreateApplication(app.processIdentifier)
         guard let focusedRaw=attribute(applicationAX,kAXFocusedWindowAttribute),CFGetTypeID(focusedRaw)==AXUIElementGetTypeID() else {
             throw DiscoveryError.refused("focused owned window before normal application role read")
@@ -1552,10 +1578,10 @@ private struct OriginalPrompt {
         var applicationRole:CFTypeRef?
         let roleStatus=AXUIElementCopyAttributeValue(applicationAX,kAXRoleAttribute as CFString,&applicationRole)
         let roleValue=applicationRole as? String ?? ""
-        actions.append(["name":"Normal application accessibility role query","method":"AXUIElementCopyAttributeValue",
+        actions.append(["name":coldRestart ? "Cold application accessibility role query" : "Normal application accessibility role query","method":"AXUIElementCopyAttributeValue",
                         "attribute":kAXRoleAttribute,"status":roleStatus.rawValue,"value":roleValue,"pid":applicationPID,
                         "readOnly":true,"permissionRequested":false])
-        try extensionCheck(roleStatus == .success && roleValue==kAXApplicationRole,"normal-application-role-query")
+        try extensionCheck(roleStatus == .success && roleValue==kAXApplicationRole,coldRestart ? "normal-cold-application-role-query" : "normal-application-role-query")
         let optionsDeadline=ContinuousClock.now.advanced(by:.seconds(20));var optionsWindow:AXUIElement?,webArea:AXUIElement?
         let wanted=["Filter lists","My filters","Trusted sites"]
         func dashboardVisible(_ area:AXUIElement,window:AXUIElement,windowID:CGWindowID? = nil) throws -> Bool {
@@ -1603,15 +1629,29 @@ private struct OriginalPrompt {
             await pause(200)
         }
         guard let optionsWindow,let webArea else { throw DiscoveryError.timeout("focused visible original dashboard WebArea") }
-        try snapshot(app,"original-options");try await capture(app,"original-options",target:optionsWindow,extensionImage:true)
-        guard let capture=extensionImages.last,let windowID=capture["ownedWindowID"] as? CGWindowID,
+        try snapshot(app,prefix+"-options");try await capture(app,prefix+"-options",target:optionsWindow,extensionImage:true)
+        guard let optionsCapture=extensionImages.last,let windowID=optionsCapture["ownedWindowID"] as? CGWindowID,
               try dashboardVisible(webArea,window:optionsWindow,windowID:windowID) else { throw DiscoveryError.refused("original dashboard changed during capture") }
-        extensionIdentity["optionsURL"]=urlText(webArea);extensionIdentity["webAreaFrame"]=frameEvidence(webArea)
-        extensionIdentity["dashboardControls"]=wanted;extensionIdentity["webAreaHitMatched"]=true
-        extensionIdentity["optionsOwnedWindowID"]=windowID
-        try extensionCheck(true,"original-options-open")
-        try await originalFilterControls(app,window:optionsWindow,dashboard:webArea,installedID:installedID,url:url,hash:hash)
-        try await causalFiltering(app,settings:window,installedID:installedID,url:url,hash:hash)
+        if coldRestart { extensionIdentity["coldOptionsOwnedWindowID"]=windowID;extensionIdentity["coldOptionsURL"]=urlText(webArea) }
+        else {
+            extensionIdentity["optionsURL"]=urlText(webArea);extensionIdentity["webAreaFrame"]=frameEvidence(webArea)
+            extensionIdentity["dashboardControls"]=wanted;extensionIdentity["webAreaHitMatched"]=true
+            extensionIdentity["optionsOwnedWindowID"]=windowID
+        }
+        try extensionCheck(true,prefix+"-options-open")
+        try await originalFilterControls(app,window:optionsWindow,dashboard:webArea,installedID:installedID,url:url,hash:hash,coldRestart:coldRestart)
+        if coldRestart {
+            let fixture=try controlledFixture(),expected="chrome-extension://"+installedID+"/1p-filters.html"
+            let areas=try windowTree(app,webArea).filter{text($0,kAXRoleAttribute)=="AXWebArea" && urlText($0)==expected}
+            guard areas.count==1,try applyButton(app,iframe:areas[0],enabled:false) != nil,
+                  try await copiedEditor(app,window:optionsWindow,iframe:areas[0],url:url,hash:hash)==fixture.rules.trimmingCharacters(in:.whitespacesAndNewlines) else {
+                throw DiscoveryError.refused("saved original rules after full normal restart")
+            }
+            extensionIdentity["coldRulesSHA256"]=extensionIdentity["controlledRulesSHA256"]
+            try snapshot(app,"original-cold-rules-restored");try await capture(app,"original-cold-rules-restored",target:optionsWindow,extensionImage:true)
+            try extensionCheck(true,"original-cold-rules-restored")
+            try await observeFixture("restarted",fixture:fixture,app:app,url:url,hash:hash,installedID:installedID)
+        } else { try await causalFiltering(app,settings:window,installedID:installedID,url:url,hash:hash) }
     }
     @MainActor static func installUIAbsent(_ app:NSRunningApplication,window:AXUIElement) throws -> Bool {
         let tree = try windowTree(app,window)
@@ -1813,6 +1853,31 @@ private struct OriginalPrompt {
         }
         guard restoredOriginal else { throw DiscoveryError.timeout("original restored model") }
         try await originalOptions(app,window:restored,url:url,hash:expectedHash)
+        let rulesPID=app.processIdentifier
+        try extensionCheck(await shutdown(app) && app.isTerminated,"original-rules-normal-quit")
+        guard NSRunningApplication.runningApplications(withBundleIdentifier:"com.ardia.browser").isEmpty else { throw DiscoveryError.refused("previous original-rules process remains") }
+        app = try await withCheckedThrowingContinuation { continuation in
+            NSWorkspace.shared.openApplication(at:url,configuration:configuration) { running,error in
+                if let running { continuation.resume(returning:running) }
+                else { continuation.resume(throwing:error ?? DiscoveryError.refused("original rules cold relaunch")) }
+            }
+        }
+        application=app
+        guard let coldExecutable=app.executableURL else { throw DiscoveryError.refused("cold relaunch executable") }
+        try extensionCheck(app.processIdentifier>0 && app.processIdentifier != rulesPID &&
+            app.bundleURL?.standardizedFileURL==url.standardizedFileURL && app.bundleIdentifier=="com.ardia.browser" &&
+            (try hash(coldExecutable))==expectedHash,"original-rules-normal-relaunch")
+        extensionIdentity["rulesProcessID"]=rulesPID;extensionIdentity["coldProcessID"]=app.processIdentifier
+        actions.append(["name":"Normal original rules cold relaunch","oldPID":rulesPID,"newPID":app.processIdentifier,"oldTerminated":true,
+                        "method":"NSWorkspace.openApplication","launchArguments":[],"executableSHA256":expectedHash])
+        let coldSettings=try await manager(app,url:url,hash:expectedHash)
+        let coldRestoreDeadline=ContinuousClock.now.advanced(by:.seconds(20));var coldOriginal=false
+        while ContinuousClock.now<coldRestoreDeadline {
+            coldOriginal=try originalInstalled(app,window:coldSettings)
+            if coldOriginal { break };await pause()
+        }
+        guard coldOriginal else { throw DiscoveryError.timeout("cold original restored model") }
+        try await originalOptions(app,window:coldSettings,url:url,hash:expectedHash,coldRestart:true)
         try check(AXIsProcessTrusted() == beforeAX && CGPreflightScreenCaptureAccess() == beforeScreen, "permission-unchanged")
         let normal = await shutdown(app)
         try check(normal && app.isTerminated, "normal-shutdown")
@@ -1862,7 +1927,7 @@ private struct OriginalPrompt {
                 "snapshots": snapshots, "actions": actions, "diagnosticImages": diagnosticImages,
                 "extensionChecks":extensionChecks,"extensionImages":extensionImages,"extensionIdentity":extensionIdentity, "permissionTexts": permissionTexts, "introFlowQualified": false, "originalUBOQualified": false, "ownedPID": application?.processIdentifier ?? -1,
                 "cleanupTerminated": cleanupTerminated, "success": errorText == nil && cleanupTerminated,
-                "scope": "Normally signed upstream reference ordinary original-uBlock installation and restart only; no intro, blocking, update delivery or Alcove host qualification"]
+                "scope": "Normally signed upstream reference ordinary original-uBlock installation, causal filtering and saved-rule cold restart; no general marketplace, private, update delivery or Alcove host qualification"]
             do { try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
                     .write(to: evidence.appendingPathComponent("discovery.json"), options: .atomic) }
             catch { print("FAIL: evidence write", error); exit(2) }

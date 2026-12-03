@@ -2,8 +2,8 @@
 import math
 import re
 
-PHASES=('baseline','filtered','disabled','reenabled')
-BLOCKED_PHASES=('filtered','reenabled')
+PHASES=('baseline','filtered','disabled','reenabled','restarted')
+BLOCKED_PHASES=('filtered','reenabled','restarted')
 
 
 def qualify_phase(state,phase):
