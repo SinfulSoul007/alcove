@@ -14,7 +14,7 @@ from reference_provenance import snapshot
 from reference_observation import observations, run_cleanup
 from reference_original_provenance import observe_original
 
-if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_OS') != 'macOS' or os.uname().machine != 'arm64':
+if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_OS') != 'macOS' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or os.uname().machine != 'arm64':
     raise SystemExit('This native discovery runs only on the disposable ARM64 macOS CI runner')
 ROOT = Path('.build/chromium-reference-host').resolve()
 ROOT.mkdir(parents=True,exist_ok=False)
@@ -185,7 +185,7 @@ receipt = dict(source=source,upstreamAppSource='2763e843ef099bfe511a3278ace3142f
                entitlements=entitlements,ownerSHA256=owner_hash,observerSHA256=sha(observer),
                infoSHA256=plist_hash,inputs=inputs,inputsUnchanged=unchanged,postlaunchProvenance=provenance,
                nativeExit=code,nativeReaped=True,timedOut=timed_out,cleanupExit=cleanup['exit'],cleanupDetails=cleanup_details,observationErrors=observation_errors,
-               checks=data.get('checks',[]),error=data.get('error'),images=images,imagesAuthenticated=images_good,
+               checks=data.get('checks',[]),error=data.get('error'),images=images,imagesAuthenticated=images_good,diagnosticImages=data.get('diagnosticImages',[]),
                good=good,alcoveRuntimeQualified=False,originalUBOQualified=False,introFlowQualified=False,ordinaryOriginalUBOInstalled=good,
                originalPackageSHA256=original_digest,originalMemberCount=len(original_inputs),originalFilesUnchanged=original_unchanged,originalArchiveAfterSHA256=original_after['archiveAfterSHA256'],
                scope='Normal signed reference-app ordinary original-uBlock installation and restart only; blocking, update delivery, intro and Alcove runtime remain pending')

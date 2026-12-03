@@ -1,4 +1,4 @@
-name: Signed reference single-click delivery
+name: Signed reference physical display observation
 on:
   workflow_dispatch:
 permissions:
@@ -18,6 +18,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
+          test "$RUNNER_ENVIRONMENT" = github-hosted
           test -d "$DEVELOPER_DIR"
           defaults write com.apple.universalaccess reduceMotion -bool false
           defaults read com.apple.universalaccess reduceMotion
@@ -28,11 +29,11 @@ jobs:
           python3 scripts/check-reference-observation.py
           python3 scripts/check-reference-original-provenance.py
           python3 scripts/run-reference-browser-discovery.py
-      - name: Retain only verification records and owned extension installation observations
+      - name: Retain browser observations and disposable GitHub-hosted display diagnostics
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: signed-reference-click-delivery-${{ github.run_id }}-${{ github.run_attempt }}
+          name: signed-reference-physical-display-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14

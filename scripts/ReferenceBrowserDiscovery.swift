@@ -10,6 +10,7 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
     @MainActor static var evidence: URL!
     @MainActor static var checks: [String] = []
     @MainActor static var images: [[String: Any]] = []
+    @MainActor static var diagnosticImages: [[String:Any]] = []
     @MainActor static var snapshots: [[String: Any]] = []
     @MainActor static var actions: [[String: Any]] = []
     @MainActor static var originalFolder: URL!
@@ -160,6 +161,28 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
                        "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined(),
                        "method": "SCScreenshotManager.desktopIndependentWindow", "permissionRequested": false])
     }
+    @MainActor static func captureDisposableDisplay(_ name:String) async {
+        let env=ProcessInfo.processInfo.environment
+        guard env["GITHUB_ACTIONS"] == "true",env["RUNNER_OS"] == "macOS",env["RUNNER_ENVIRONMENT"] == "github-hosted",CGPreflightScreenCaptureAccess() else {
+            actions.append(["name":"CI display diagnostic unavailable","phase":name,"reason":"GitHub-hosted CI-only existing capture access required"]);return
+        }
+        do {
+            let content=try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
+            guard content.displays.count == 1,let display=content.displays.first,display.width>0,display.height>0,
+                  display.width<=4096,display.height<=4096 else { throw DiscoveryError.refused("one bounded disposable display") }
+            let configuration=SCStreamConfiguration()
+            configuration.width=display.width;configuration.height=display.height;configuration.showsCursor=true
+            let image=try await SCScreenshotManager.captureImage(contentFilter:SCContentFilter(display:display,excludingWindows:[]),configuration:configuration)
+            guard image.width == display.width,image.height == display.height,
+                  let png=NSBitmapImageRep(cgImage:image).representation(using:.png,properties:[:]) else { throw DiscoveryError.capture }
+            let file="ci-physical-"+name+".png"
+            try png.write(to:evidence.appendingPathComponent(file),options:.atomic)
+            diagnosticImages.append(["file":file,"displayID":display.displayID,"width":image.width,"height":image.height,
+                "sha256":SHA256.hash(data:png).map{String(format:"%02x",$0)}.joined(),"permissionRequested":false,
+                "method":"SCScreenshotManager.display","scope":"Single disposable GitHub Actions Mac display; never host or personal desktop",
+                "countsTowardBrowserAcceptance":false])
+        } catch { actions.append(["name":"CI display diagnostic unavailable","phase":name,"error":String(describing:error)]) }
+    }
     @MainActor static func ownedWindow(_ app: NSRunningApplication, title: String) throws -> AXUIElement {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         let windows = attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
@@ -270,20 +293,25 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         func hitOwnedWindow() -> Bool {
             guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return false }
             var candidates:[ReferenceWindowCandidate] = []
+            var applicationNames:[UInt32:String] = [:]
             for info in windows {
                 guard let alpha=info[kCGWindowAlpha as String] as? NSNumber,
                       let layer=info[kCGWindowLayer as String] as? NSNumber,
                       let b=info[kCGWindowBounds as String] as? [String:NSNumber],let x=b["X"],let y=b["Y"],let width=b["Width"],let height=b["Height"] else { continue }
+                if let identifier=info[kCGWindowNumber as String] as? NSNumber {
+                    applicationNames[identifier.uint32Value]=info[kCGWindowOwnerName as String] as? String ?? ""
+                }
                 candidates.append(ReferenceWindowCandidate(layer:layer.intValue,
                     pid:(info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1,
                     windowID:(info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0,
                     frame:CGRect(x:x.doubleValue,y:y.doubleValue,width:width.doubleValue,height:height.doubleValue),alpha:alpha.doubleValue))
             }
             let higher = candidates.filter { $0.layer > 0 && $0.alpha > 0 && $0.frame.contains(point) }
-            cgHit=["higherLayersAtPoint":higher.prefix(8).map { ["pid":Int64($0.pid),"windowID":Int64($0.windowID),"layer":Int64($0.layer)] },
+            cgHit=["higherLayersAtPoint":higher.prefix(8).map { value -> [String:Any] in ["pid":Int64(value.pid),"windowID":Int64(value.windowID),"layer":Int64(value.layer),"ownerApplication":applicationNames[value.windowID] ?? ""] },
                    "expectedWindowID":expectedWindowID,"expectedPID":app.processIdentifier]
             guard let selected=referenceNormalWindowAtPoint(candidates,point:point) else { return false }
             cgHit["normalPID"]=selected.pid;cgHit["normalWindowID"]=selected.windowID;cgHit["normalLayer"]=selected.layer
+            cgHit["normalFrame"]=["x":Double(selected.frame.origin.x),"y":Double(selected.frame.origin.y),"width":Double(selected.frame.size.width),"height":Double(selected.frame.size.height)]
             return selected.pid == app.processIdentifier && selected.windowID == expectedWindowID
         }
         var hitEvidence:[[String:Any]] = []
@@ -323,9 +351,10 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
                 "buttonFrameStable":currentButton == buttonFrame,"windowFrameStable":currentWindow == windowFrame,
                 "topmostNormalWindowMatches":windowHit,"AXHitMatchesMore":controlHit]
             actions.append(["name":"More input readiness observation","pid":app.processIdentifier,"point":["x":point.x,"y":point.y],
-                            "conditions":conditions,"CGHit":cgHit,"AXHit":axHit,"enabled":state,"supported":supported])
+                            "conditions":conditions,"CGHit":cgHit,"AXHit":axHit,"AXWindowFrame":frameEvidence(window),"enabled":state,"supported":supported])
             return conditions.values.allSatisfy({$0})
         }
+        await captureDisposableDisplay("before-input")
         guard try ready(more),let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
               let down=referenceSingleClickEvent(type:.leftMouseDown,point:point),
               let up=referenceSingleClickEvent(type:.leftMouseUp,point:point) else { throw DiscoveryError.refused("owned More mouse readiness") }
@@ -362,6 +391,7 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
                         "windowID":expectedWindowID,"point":["x":point.x,"y":point.y],"frame":frameEvidence(fresh),
                         "enabled":enabledEvidence(fresh),"supported":actionEvidence(fresh),"sent":true,
                         "windowUnderPointVerified":true,"controlUnderPointVerified":true,"hitLineage":hitEvidence,"supportedAXPressClaimed":false])
+        await captureDisposableDisplay("after-input")
     }
     @MainActor static func popupMenu(_ app: NSRunningApplication) -> AXUIElement? {
         let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -645,7 +675,7 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
     }
     @MainActor static func main() {
         let environment = ProcessInfo.processInfo.environment
-        guard environment["GITHUB_ACTIONS"] == "true", environment["RUNNER_OS"] == "macOS",
+        guard environment["GITHUB_ACTIONS"] == "true", environment["RUNNER_OS"] == "macOS", environment["RUNNER_ENVIRONMENT"] == "github-hosted",
               let path = environment["ALCOVE_REFERENCE_APP"], let output = environment["ALCOVE_REFERENCE_OUTPUT"],
               let expectedHash = environment["ALCOVE_REFERENCE_EXEC_SHA256"], let folder = environment["ALCOVE_REFERENCE_ORIGINAL_FOLDER"] else { exit(64) }
         let appURL = URL(fileURLWithPath: path).standardizedFileURL
@@ -678,7 +708,7 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
             var cleanupTerminated = true
             if let app = application, !app.isTerminated { _ = await shutdown(app); cleanupTerminated = app.isTerminated }
             let result: [String: Any] = ["checks": checks, "error": errorText as Any? ?? NSNull(), "images": images,
-                "snapshots": snapshots, "actions": actions, "permissionTexts": permissionTexts, "introFlowQualified": false, "originalUBOQualified": false, "ownedPID": application?.processIdentifier ?? -1,
+                "snapshots": snapshots, "actions": actions, "diagnosticImages": diagnosticImages, "permissionTexts": permissionTexts, "introFlowQualified": false, "originalUBOQualified": false, "ownedPID": application?.processIdentifier ?? -1,
                 "cleanupTerminated": cleanupTerminated, "success": errorText == nil && cleanupTerminated,
                 "scope": "Normally signed upstream reference ordinary original-uBlock installation and restart only; no intro, blocking, update delivery or Alcove host qualification"]
             do { try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
