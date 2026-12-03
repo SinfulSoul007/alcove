@@ -265,6 +265,8 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         guard let point = referenceOwnedButtonCenter(button:buttonFrame,window:windowFrame),
               let captured = images.last(where:{$0["file"] as? String == "extensions-before.png"}),
               let expectedWindowID = captured["ownedWindowID"] as? CGWindowID else { throw DiscoveryError.refused("captured owned More geometry") }
+        var cgHit:[String:Any] = [:]
+        var axHit:[String:Any] = [:]
         func hitOwnedWindow() -> Bool {
             guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return false }
             for info in windows {
@@ -272,6 +274,11 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
                       let b=info[kCGWindowBounds as String] as? [String:NSNumber],let x=b["X"],let y=b["Y"],let width=b["Width"],let height=b["Height"] else { continue }
                 let frame=CGRect(x:x.doubleValue,y:y.doubleValue,width:width.doubleValue,height:height.doubleValue)
                 if frame.contains(point) {
+                    cgHit=["pid":(info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1,
+                           "windowID":(info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0,
+                           "layer":(info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1,
+                           "expectedWindowID":expectedWindowID,"expectedPID":app.processIdentifier,
+                           "frame":["x":frame.origin.x,"y":frame.origin.y,"width":frame.size.width,"height":frame.size.height]]
                     return (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier &&
                         (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value == expectedWindowID
                 }
@@ -281,14 +288,18 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         var hitEvidence:[[String:Any]] = []
         func hitOwnedControl(_ element:AXUIElement) -> Bool {
             var raw:AXUIElement?
-            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&raw) == .success,
-                  var current=raw else { return false }
+            let copyStatus=AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&raw)
+            axHit=["copyStatus":copyStatus.rawValue,"returned":raw != nil]
+            guard copyStatus == .success,var current=raw else { return false }
             var lineage:[[String:Any]] = []
             for _ in 0..<16 {
                 var pid:pid_t = 0
-                guard AXUIElementGetPid(current,&pid) == .success,pid == app.processIdentifier else { return false }
+                let pidStatus=AXUIElementGetPid(current,&pid)
+                axHit["lastPIDStatus"]=pidStatus.rawValue;axHit["lastPID"]=pid
+                guard pidStatus == .success,pid == app.processIdentifier else { return false }
                 lineage.append(["pid":pid,"role":text(current,kAXRoleAttribute),"labels":labels(current)])
-                if CFEqual(current,element) { hitEvidence=lineage;return true }
+                axHit["lineage"]=lineage
+                if CFEqual(current,element) { hitEvidence=lineage;axHit["matchedMore"]=true;return true }
                 if text(current,kAXRoleAttribute) == kAXWindowRole { return false }
                 guard let parent=attribute(current,kAXParentAttribute),CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
                 current=unsafeBitCast(parent,to:AXUIElement.self)
@@ -298,11 +309,21 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         func ready(_ element:AXUIElement) throws -> Bool {
             let state=enabledEvidence(element),supported=actionEvidence(element)
             let currentButton=try rect(element),currentWindow=try rect(window)
-            return app.bundleURL?.standardizedFileURL == url.standardizedFileURL && app.bundleIdentifier == "com.ardia.browser" &&
-                app.executableURL.map({(try? self.hash($0)) == hash}) == true && focusMatches(app,window) &&
-                state["hasRawValue"] as? Bool == false && [-25200,-25205].contains(state["status"] as? Int32 ?? Int32.min) &&
-                supported["status"] as? Int32 == AXError.success.rawValue && (supported["names"] as? [String])?.isEmpty == true &&
-                currentButton == buttonFrame && currentWindow == windowFrame && hitOwnedWindow() && hitOwnedControl(element)
+            let ownerHash=app.executableURL.flatMap { try? self.hash($0) }
+            let windowHit=hitOwnedWindow(),controlHit=hitOwnedControl(element)
+            let conditions:[String:Bool]=[
+                "bundleURL":app.bundleURL?.standardizedFileURL == url.standardizedFileURL,
+                "bundleID":app.bundleIdentifier == "com.ardia.browser",
+                "ownerHash":ownerHash == hash,"focusedOwnedWindow":focusMatches(app,window),
+                "rawEnabledAbsent":state["hasRawValue"] as? Bool == false,
+                "permittedUnavailableStatus":[-25200,-25205].contains(state["status"] as? Int32 ?? Int32.min),
+                "actionQuerySuccess":supported["status"] as? Int32 == AXError.success.rawValue,
+                "actionsActuallyEmpty":(supported["names"] as? [String])?.isEmpty == true,
+                "buttonFrameStable":currentButton == buttonFrame,"windowFrameStable":currentWindow == windowFrame,
+                "topmostWindowMatches":windowHit,"AXHitMatchesMore":controlHit]
+            actions.append(["name":"More input readiness observation","pid":app.processIdentifier,"point":["x":point.x,"y":point.y],
+                            "conditions":conditions,"CGHit":cgHit,"AXHit":axHit,"enabled":state,"supported":supported])
+            return conditions.values.allSatisfy({$0})
         }
         guard try ready(more),let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
               let down=CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
