@@ -251,7 +251,24 @@ import CoreGraphics
             let good=referencePageButtonFallback(role:role,enabledStatus:enabledStatus,isBoolean:isBoolean,enabled:enabled,actionsStatus:actionStatus,names:names)==wanted
             print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
         }
-        print("Reference action/row/geometry/window/event/popup/folder/prompt checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + promptCases.count + addGeometry.count + rowPoints.count + dashboardCases.count + wheelCases.count + scrollStatuses.count + welcomeCases.count + welcomeSelections.count + pageButtons.count + 1 - failures, "pass;", failures, "fail")
+        let headerTitle=CGRect(x:416,y:138,width:413,height:21),headerVersion=CGRect(x:416,y:160,width:413,height:15),headerToggle=CGRect(x:841,y:150,width:26,height:15)
+        let headerCases:[(String,CGRect,CGRect,CGRect,CGPoint?)]=[
+            ("observed-native-original-header-toggle",headerTitle,headerVersion,headerToggle,CGPoint(x:854,y:157.5)),
+            ("pin-control-not-header",headerTitle,headerVersion,headerToggle.offsetBy(dx:0,dy:290),nil),
+            ("incognito-control-not-header",headerTitle,headerVersion,headerToggle.offsetBy(dx:0,dy:336),nil),
+            ("text-overlap-toggle-rejected",headerTitle,headerVersion,headerToggle.offsetBy(dx:-300,dy:0),nil),
+            ("offwindow-header-toggle-rejected",headerTitle,headerVersion,headerToggle.offsetBy(dx:200,dy:0),nil),
+            ("different-column-version-rejected",headerTitle,headerVersion.offsetBy(dx:14,dy:0),headerToggle,nil),
+            ("unrelated-lower-version-rejected",headerTitle,headerVersion.offsetBy(dx:0,dy:40),headerToggle,nil),
+            ("nonfinite-header-toggle-rejected",headerTitle,headerVersion,CGRect(x:Double.nan,y:150,width:26,height:15),nil),
+            ("oversized-header-control-rejected",headerTitle,headerVersion,CGRect(x:841,y:150,width:80,height:15),nil),
+            ("foreign-header-title-rejected",headerTitle.offsetBy(dx:-500,dy:0),headerVersion,headerToggle,nil),
+        ]
+        for (name,title,version,toggle,wanted) in headerCases {
+            let good=referenceOriginalHeaderPoint(title:title,version:version,toggle:toggle,window:win)==wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        print("Reference action/row/geometry/window/event/popup/folder/prompt checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + promptCases.count + addGeometry.count + rowPoints.count + dashboardCases.count + wheelCases.count + scrollStatuses.count + welcomeCases.count + welcomeSelections.count + pageButtons.count + headerCases.count + 1 - failures, "pass;", failures, "fail")
         exit(failures == 0 ? 0 : 1)
     }
 }

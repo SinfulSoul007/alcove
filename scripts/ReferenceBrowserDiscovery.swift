@@ -1251,20 +1251,21 @@ private struct OriginalPrompt {
                                                         captureName:String,url:URL,hash:String,installedID:String) async throws -> (AXUIElement,AXUIElement) {
         try await raiseOwnedWindow(app,window:settings,url:url,hash:hash,requiredTitle:"Settings")
         func optionsButton() throws -> AXUIElement? {
-            guard ownerReady(app,window:settings,url:url,hash:hash),try originalHeaderToggle(app,window:settings,installedID:installedID,value:1) != nil else { return nil }
+            guard ownerReady(app,window:settings,url:url,hash:hash),let wf=rect(settings) else { return nil }
             let tree=try windowTree(app,settings)
+            let values=tree.filter{[kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute))}.map{text($0,kAXValueAttribute)}
+            guard values.filter({$0=="ID "+installedID}).count==1,values.filter({$0=="uBlock Origin"}).count==1,
+                  values.filter({$0=="Version 1.77.4 · Unpacked"}).count==1 else { return nil }
             let headings=tree.filter{[kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) && text($0,kAXValueAttribute)=="Extension options"}
-            guard headings.count==1 else { return nil }
-            var current=headings[0]
-            for _ in 0..<7 {
-                let part=nodes(app,roots:[current]);guard lastTraversalComplete else { return nil }
-                if part.count>60 || CFEqual(current,settings) { return nil }
-                let buttons=part.filter{text($0,kAXRoleAttribute)==kAXButtonRole && labels($0).contains("Open")}
-                if buttons.count==1,let bf=rect(buttons[0]),let hf=rect(headings[0]),abs(bf.midY-hf.midY)<24 { return buttons[0] }
-                guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { return nil }
-                current=unsafeBitCast(raw,to:AXUIElement.self)
+            guard headings.count==1,let hf=rect(headings[0]),wf.contains(hf) else { return nil }
+            let buttons=tree.filter { element in
+                guard text(element,kAXRoleAttribute)==kAXButtonRole,labels(element).contains("Open"),let bf=rect(element) else { return false }
+                return wf.insetBy(dx:2,dy:2).contains(bf) && bf.width>=44 && bf.width<=160 && bf.height>=20 && bf.height<=48 &&
+                    bf.minX>=hf.maxX+4 && abs(bf.midY-hf.midY)<24
             }
-            return nil
+            actions.append(["name":"Actual original Options row match","matches":buttons.count,"labelFrame":frameEvidence(headings[0]),
+                            "buttonFrames":buttons.map(frameEvidence),"installedID":installedID])
+            return buttons.count==1 ? buttons[0] : nil
         }
         guard let open=try optionsButton() else { throw DiscoveryError.refused("actual original Options for editor return") }
         try press(open,app:app,name:"Return original editor through Options",expectedURL:url,expectedHash:hash,sourceButton:true,contextWindow:settings)
@@ -1351,24 +1352,31 @@ private struct OriginalPrompt {
         throw DiscoveryError.timeout("focused owned window")
     }
     @MainActor static func originalHeaderToggle(_ app:NSRunningApplication,window:AXUIElement,installedID:String,value:Int) throws -> AXUIElement? {
-        let tree=try windowTree(app,window),values=tree.flatMap(labels)
-        guard values.contains("ID "+installedID),values.contains("Version 1.77.4 · Unpacked") else { return nil }
-        let headings=tree.filter{[kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) && text($0,kAXValueAttribute)=="uBlock Origin"}
-        var matches:[AXUIElement]=[]
-        for heading in headings {
-            var current=heading
-            for _ in 0..<8 {
-                let part=nodes(app,roots:[current]);guard lastTraversalComplete else { throw DiscoveryError.refused("complete original toggle row") }
-                if part.count>80 || CFEqual(current,window) { break }
-                let texts=part.flatMap(labels),toggles=part.filter{text($0,kAXRoleAttribute)==kAXCheckBoxRole}
-                if texts.contains("uBlock Origin"),texts.contains("Version 1.77.4 · Unpacked"),toggles.count==1,
-                   (attribute(toggles[0],kAXValueAttribute) as? NSNumber)?.intValue==value {
-                    if !matches.contains(where:{CFEqual($0,toggles[0])}) { matches.append(toggles[0]) };break
-                }
-                guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { break }
-                current=unsafeBitCast(raw,to:AXUIElement.self)
-            }
+        guard [0,1].contains(value),let wf=rect(window) else { return nil }
+        let tree=try windowTree(app,window)
+        func markers(_ wanted:String) -> [AXUIElement] {
+            tree.filter{[kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) && text($0,kAXValueAttribute)==wanted}
         }
+        let titles=markers("uBlock Origin"),versions=markers("Version 1.77.4 · Unpacked"),ids=markers("ID "+installedID)
+        guard titles.count==1,versions.count==1,ids.count==1,let title=rect(titles[0]),let version=rect(versions[0]) else { return nil }
+        let candidates=tree.filter{text($0,kAXRoleAttribute)==kAXCheckBoxRole}
+        var matches:[AXUIElement]=[],diagnostics:[[String:Any]]=[]
+        for toggle in candidates {
+            var raw:CFTypeRef?
+            let status=AXUIElementCopyAttributeValue(toggle,kAXValueAttribute as CFString,&raw)
+            var checked:Int?,typed=false
+            if status == .success,let raw,[CFNumberGetTypeID(),CFBooleanGetTypeID()].contains(CFGetTypeID(raw)),let number=raw as? NSNumber,
+               number.doubleValue==0 || number.doubleValue==1 { checked=number.intValue;typed=true }
+            let state=enabledEvidence(toggle),frame=rect(toggle)
+            let point=frame.flatMap{referenceOriginalHeaderPoint(title:title,version:version,toggle:$0,window:wf)}
+            if diagnostics.count<8 {
+                diagnostics.append(["frame":frameEvidence(toggle),"checkedStatus":status.rawValue,"checkedTypeValid":typed,
+                                    "checked":checked as Any? ?? NSNull(),"headerGeometryMatched":point != nil,"enabled":state])
+            }
+            if point != nil,typed,checked==value,state["isBoolean"] as? Bool==true,state["boolean"] as? Bool==true { matches.append(toggle) }
+        }
+        actions.append(["name":"Original header toggle match","installedID":installedID,"expectedValue":value,"matches":matches.count,
+                        "titleFrame":frameEvidence(titles[0]),"versionFrame":frameEvidence(versions[0]),"candidates":diagnostics])
         return matches.count==1 ? matches[0] : nil
     }
     @MainActor static func setOriginalEnabled(_ enabled:Bool,app:NSRunningApplication,settings:AXUIElement,installedID:String,url:URL,hash:String) async throws {

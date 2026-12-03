@@ -133,3 +133,14 @@ func referenceWelcomeHeadingIndex(_ values:[(Int,CGFloat)]) -> Int? {
 func referencePageButtonFallback(role:String,enabledStatus:Int32,isBoolean:Bool,enabled:Bool?,actionsStatus:Int32,names:[String]) -> Bool {
     role=="AXButton" && enabledStatus==0 && isBoolean && enabled==true && actionsStatus==0 && Set(names).count==names.count && Set(names).isSubset(of:["AXShowMenu","AXScrollToVisible"])
 }
+
+func referenceOriginalHeaderPoint(title:CGRect,version:CGRect,toggle:CGRect,window:CGRect) -> CGPoint? {
+    let frames=[title,version,toggle,window]
+    guard frames.allSatisfy({f in [f.origin.x,f.origin.y,f.size.width,f.size.height].allSatisfy({$0.isFinite}) && f.width>0 && f.height>0}),
+          window.width>=400,window.height>=300,frames.dropLast().allSatisfy({window.insetBy(dx:2,dy:2).contains($0)}),
+          title.width>=100,title.height>=16,title.height<=32,version.width>=100,version.height>=12,version.height<=24,
+          abs(title.minX-version.minX)<=2,version.minY>=title.maxY-1,version.minY-title.maxY<=12,
+          toggle.width>=20,toggle.width<=40,toggle.height>=12,toggle.height<=24,
+          toggle.minX>=max(title.maxX,version.maxX)+4,toggle.midY>=title.minY,toggle.midY<=version.maxY else { return nil }
+    return CGPoint(x:toggle.midX,y:toggle.midY)
+}
