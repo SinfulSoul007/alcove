@@ -101,3 +101,12 @@ func referenceOriginalDashboardURL(_ value:String,installedID:String) -> Bool {
           url.percentEncodedQuery==nil else { return false }
     return ["","settings.html","3p-filters.html","1p-filters.html","dyna-rules.html","whitelist.html","support.html","about.html","no-dashboard.html"].contains(url.percentEncodedFragment ?? "")
 }
+
+func referencePixelScrollEvent(point:CGPoint,delta:Int32) -> CGEvent? {
+    guard point.x.isFinite,point.y.isFinite,delta != 0,delta>=(-500),delta<=500,
+          let event=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,wheel1:delta,wheel2:0,wheel3:0) else { return nil }
+    event.location=point
+    return event
+}
+
+func referenceWheelFallback(status:Int32,advertised:Bool) -> Bool { advertised && [-25205,-25206].contains(status) }

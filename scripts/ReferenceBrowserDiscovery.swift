@@ -893,8 +893,62 @@ private struct OriginalPrompt {
         }
         throw DiscoveryError.refused("owned scroll ancestor")
     }
+    @MainActor static func wheelViewport(_ app:NSRunningApplication,window:AXUIElement,scroll:AXUIElement,target:AXUIElement,
+                                         url:URL,hash:String,name:String,resolve:() throws -> AXUIElement?) async throws {
+        guard ownerReady(app,window:window,url:url,hash:hash),let viewport=rect(scroll),let wf=rect(window),let tf=rect(target),
+              wf.contains(viewport),viewport.width>=200,viewport.height>=200,tf.height<viewport.height,
+              tf.minX>=viewport.minX,tf.maxX<=viewport.maxX,!viewport.insetBy(dx:1,dy:1).contains(tf) else {
+            throw DiscoveryError.refused("owned wheel viewport "+name)
+        }
+        let point=CGPoint(x:viewport.midX,y:viewport.midY)
+        let distance=Int32(min(440,(viewport.height*0.75).rounded(.down))),delta=tf.midY<viewport.midY ? distance : -distance
+        guard CGPreflightScreenCaptureAccess() else { throw DiscoveryError.refused("existing screen access for wheel ownership") }
+        let content=try await SCShareableContent.excludingDesktopWindows(false,onScreenWindowsOnly:true)
+        let candidates=content.windows.filter { $0.owningApplication?.processID==app.processIdentifier && $0.windowLayer==0 &&
+            $0.title==text(window,kAXTitleAttribute) && abs($0.frame.minX-wf.minX)<=1 && abs($0.frame.minY-wf.minY)<=1 &&
+            abs($0.frame.width-wf.width)<=1 && abs($0.frame.height-wf.height)<=1 }
+        guard candidates.count==1,let owned=candidates.first else { throw DiscoveryError.refused("unique native wheel window") }
+        func ready() throws -> Bool {
+            guard ownerReady(app,window:window,url:url,hash:hash),rect(window)==wf,rect(scroll)==viewport,
+                  let fresh=try resolve(),CFEqual(fresh,target),rect(fresh)==tf,
+                  (try windowTree(app,scroll)).contains(where:{CFEqual($0,target)}),CGPreflightPostEventAccess() else { return false }
+            let infos=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+            let windows=infos.compactMap { info -> ReferenceWindowCandidate? in
+                guard let bounds=info[kCGWindowBounds as String] as? NSDictionary,let frame=CGRect(dictionaryRepresentation:bounds),
+                      let pid=info[kCGWindowOwnerPID as String] as? NSNumber,let identifier=info[kCGWindowNumber as String] as? NSNumber,
+                      let layer=info[kCGWindowLayer as String] as? NSNumber,let alpha=info[kCGWindowAlpha as String] as? NSNumber else { return nil }
+                return ReferenceWindowCandidate(layer:layer.intValue,pid:pid.int32Value,windowID:identifier.uint32Value,frame:frame,alpha:alpha.doubleValue)
+            }
+            guard let top=referenceNormalWindowAtPoint(windows,point:point),top.pid==app.processIdentifier,top.windowID==owned.windowID else { return false }
+            var hit:AXUIElement?
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&hit) == .success,var current=hit else { return false }
+            var seen:[AXUIElement]=[]
+            for _ in 0..<16 {
+                var pid:pid_t=0
+                guard !seen.contains(where:{CFEqual($0,current)}),AXUIElementGetPid(current,&pid) == .success,pid==app.processIdentifier else { break }
+                seen.append(current)
+                if CFEqual(current,scroll) { return true }
+                guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { break }
+                current=unsafeBitCast(raw,to:AXUIElement.self)
+            }
+            return false
+        }
+        guard try ready(),let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
+              let wheel=referencePixelScrollEvent(point:point,delta:delta) else { throw DiscoveryError.refused("fresh native wheel ownership "+name) }
+        move.post(tap:.cghidEventTap);await pause(60)
+        guard try ready() else { throw DiscoveryError.refused("wheel target changed before event "+name) }
+        wheel.post(tap:.cghidEventTap);await pause(300)
+        guard ownerReady(app,window:window,url:url,hash:hash),let after=try resolve(),let afterFrame=rect(after),rect(scroll)==viewport,
+              (delta<0 ? afterFrame.minY<tf.minY-1 : afterFrame.minY>tf.minY+1) else {
+            throw DiscoveryError.refused("native wheel did not move target "+name)
+        }
+        actions.append(["name":"Reveal "+name,"method":"CGEvent.cghid.pixelScroll","delta":delta,"point":["x":point.x,"y":point.y],
+                        "windowID":owned.windowID,"pid":app.processIdentifier,"beforeY":tf.minY,"afterY":afterFrame.minY,
+                        "measuredMovement":true,"supportedAXScrollClaimed":false])
+    }
     @MainActor static func reveal(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String,
                                   name:String,resolve:() throws -> AXUIElement?) async throws -> AXUIElement {
+        var wheelFallback=false
         for attempt in 0...8 {
             guard ownerReady(app,window:window,url:url,hash:hash),let element=try resolve(),let frame=rect(element) else {
                 throw DiscoveryError.refused("fresh scroll target "+name)
@@ -908,10 +962,15 @@ private struct OriginalPrompt {
             guard supported["status"] as? Int32 == 0,(supported["names"] as? [String] ?? []).contains(action) else {
                 throw DiscoveryError.refused("supported native scroll "+name)
             }
-            let result=AXUIElementPerformAction(scroll,action as CFString)
-            actions.append(["name":"Reveal "+name,"action":action,"result":result.rawValue,"targetFrame":frameEvidence(element),"viewport":frameEvidence(scroll)])
-            guard result == .success else { throw DiscoveryError.action(result.rawValue) }
-            await pause(250)
+            if !wheelFallback {
+                let result=AXUIElementPerformAction(scroll,action as CFString)
+                actions.append(["name":"Reveal "+name,"action":action,"result":result.rawValue,"targetFrame":frameEvidence(element),"viewport":frameEvidence(scroll)])
+                if referenceWheelFallback(status:result.rawValue,advertised:true) { wheelFallback=true }
+                else if result != .success { throw DiscoveryError.action(result.rawValue) }
+            }
+            if wheelFallback {
+                try await wheelViewport(app,window:window,scroll:scroll,target:element,url:url,hash:hash,name:name,resolve:resolve)
+            } else { await pause(250) }
         }
         throw DiscoveryError.timeout("visible scroll target "+name)
     }

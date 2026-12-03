@@ -185,7 +185,31 @@ import CoreGraphics
             let good=referenceOriginalDashboardURL(url,installedID:id)==wanted
             print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
         }
-        print("Reference action/row/geometry/window/event/popup/folder/prompt checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + promptCases.count + addGeometry.count + rowPoints.count + dashboardCases.count + 1 - failures, "pass;", failures, "fail")
+        let wheelCases:[(String,CGPoint,Int32,Bool)]=[
+            ("normal-down-pixel-wheel",CGPoint(x:620,y:387),-440,true),
+            ("normal-up-pixel-wheel",CGPoint(x:620,y:387),440,true),
+            ("zero-wheel-rejected",CGPoint(x:620,y:387),0,false),
+            ("excessive-wheel-rejected",CGPoint(x:620,y:387),2000,false),
+            ("nonfinite-wheel-point-rejected",CGPoint(x:Double.nan,y:387),-440,false),
+        ]
+        for (name,point,delta,wanted) in wheelCases {
+            let event=referencePixelScrollEvent(point:point,delta:delta)
+            let good=(event != nil)==wanted && (!wanted || (event?.type == .scrollWheel && event?.location==point && event?.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)==Int64(delta) && event?.getIntegerValueField(.scrollWheelEventIsContinuous)==1))
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        let scrollStatuses:[(String,Int32,Bool,Bool)]=[
+            ("observed-advertised-scroll-attribute-unsupported",-25205,true,true),
+            ("advertised-scroll-action-unsupported",-25206,true,true),
+            ("unadvertised-scroll-not-a-fallback",-25205,false,false),
+            ("successful-scroll-no-fallback",0,true,false),
+            ("cannot-complete-scroll-rejected",-25204,true,false),
+            ("general-scroll-failure-rejected",-25200,true,false),
+        ]
+        for (name,status,advertised,wanted) in scrollStatuses {
+            let good=referenceWheelFallback(status:status,advertised:advertised)==wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        print("Reference action/row/geometry/window/event/popup/folder/prompt checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + promptCases.count + addGeometry.count + rowPoints.count + dashboardCases.count + wheelCases.count + scrollStatuses.count + 1 - failures, "pass;", failures, "fail")
         exit(failures == 0 ? 0 : 1)
     }
 }
