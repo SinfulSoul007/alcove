@@ -1,50 +1,38 @@
-name: WebKit public animation transaction control
+name: Signed Chromium reference startup discovery
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  native-axis:
-    name: "${{ matrix.driver }} / ${{ matrix.axis }}"
+  reference-discovery:
     runs-on: macos-26
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        axis: [coupled, translation, resize]
-        driver: [per-tick, transaction]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-      ALCOVE_MOTION_AXIS: ${{ matrix.axis }}
-      ALCOVE_MOTION_DRIVER: ${{ matrix.driver }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Enable normal motion only in the disposable runner
+      - name: Require the disposable ARM64 Mac and normal motion
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           test -d "$DEVELOPER_DIR"
           defaults write com.apple.universalaccess reduceMotion -bool false
           defaults read com.apple.universalaccess reduceMotion
-      - name: Measure the minimal public WebKit axis control
-        run: |
-          set -euo pipefail
-          python3 scripts/check-motion-axis-result.py
-          python3 scripts/run-webkit-motion-axis.py
-      - name: Retain exact inputs, exits and original compositor captures
+      - name: Verify and observe the unmodified signed reference app
+        run: python3 scripts/run-reference-browser-discovery.py
+      - name: Retain only verification records and owned first-run observations
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: webkit-motion-transaction-${{ matrix.driver }}-${{ matrix.axis }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: signed-reference-discovery-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
           path: |
-            .build/webkit-motion-transaction/${{ matrix.driver }}/${{ matrix.axis }}/*.json
-            .build/webkit-motion-transaction/${{ matrix.driver }}/${{ matrix.axis }}/*.log
-            .build/webkit-motion-transaction/${{ matrix.driver }}/${{ matrix.axis }}/capture/*
-            .build/webkit-motion-transaction/${{ matrix.driver }}/${{ matrix.axis }}/WebKit Motion Axis QA.app/Contents/MacOS/WKMotionAxis
-            .build/webkit-motion-transaction/${{ matrix.driver }}/${{ matrix.axis }}/WebKit Motion Axis QA.app/Contents/Info.plist
+            .build/chromium-reference-host/*.json
+            .build/chromium-reference-host/*.log
+            .build/chromium-reference-host/ReferenceBrowserDiscovery
+            .build/chromium-reference-host/capture/*
