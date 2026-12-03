@@ -164,6 +164,11 @@ cleanup_details = observation['cleanupDetails']
 data = observation['data']
 images = data.get('images',[])
 images_good = observation['imagesAuthenticated']
+extension_images = data.get('extensionImages',[])
+extension_checks = data.get('extensionChecks',[])
+required_extension_checks = ['restored-original-row-visible','original-details-open','original-options-control-visible','original-options-open']
+extension_good = (extension_checks == required_extension_checks and observation['extensionImagesAuthenticated']
+    and isinstance(extension_images,list) and [x.get('file') for x in extension_images] == ['original-details.png','original-options.png'])
 observation_errors = cleanup['errors'] + observation['errors']
 required = {'preexisting-access','normal-motion','fresh-process-context','matching-app','first-run-source-screen',
             'settings-menu-actionable','normal-settings-open','settings-capture','permission-unchanged','normal-shutdown','extensions-menu-actionable','extension-manager-open',
@@ -176,7 +181,7 @@ unchanged = provenance['inputsUnchanged']
 native_checks = data.get('checks',[])
 checks_good = isinstance(native_checks,list) and all(isinstance(x,str) for x in native_checks) and set(native_checks)==required and len(native_checks)==len(required)
 good = (code == 0 and not timed_out and data.get('success') is True and checks_good
-        and images_good and len(images) == 7 and sorted(x['file'] for x in images)==sorted(['source-setup.png','normal-settings.png','extensions-before.png','ordinary-picker.png','original-permissions.png','original-installed.png','original-restored.png']) and original_unchanged and unchanged
+        and extension_good and images_good and len(images) == 7 and sorted(x['file'] for x in images)==sorted(['source-setup.png','normal-settings.png','extensions-before.png','ordinary-picker.png','original-permissions.png','original-installed.png','original-restored.png']) and original_unchanged and unchanged
         and not observation_errors and cleanup['exit'] == 0 and cleanup_details.get('matchedBefore') == 0
         and cleanup_details.get('remaining') == 0 and data.get('cleanupTerminated') is True)
 receipt = dict(source=source,upstreamAppSource='2763e843ef099bfe511a3278ace3142fe7924e13',
@@ -186,9 +191,11 @@ receipt = dict(source=source,upstreamAppSource='2763e843ef099bfe511a3278ace3142f
                infoSHA256=plist_hash,inputs=inputs,inputsUnchanged=unchanged,postlaunchProvenance=provenance,
                nativeExit=code,nativeReaped=True,timedOut=timed_out,cleanupExit=cleanup['exit'],cleanupDetails=cleanup_details,observationErrors=observation_errors,
                checks=data.get('checks',[]),error=data.get('error'),images=images,imagesAuthenticated=images_good,diagnosticImages=data.get('diagnosticImages',[]),
-               good=good,alcoveRuntimeQualified=False,originalUBOQualified=False,introFlowQualified=False,ordinaryOriginalUBOInstalled=good,
+               extensionChecks=extension_checks,extensionImages=extension_images,extensionImagesAuthenticated=observation['extensionImagesAuthenticated'],
+               extensionIdentity=data.get('extensionIdentity',{}),originalOptionsQualified=good,
+               good=good,alcoveRuntimeQualified=False,originalUBOQualified=False,introFlowQualified=False,ordinaryOriginalUBOInstalled='original-install-completed' in native_checks,
                originalPackageSHA256=original_digest,originalMemberCount=len(original_inputs),originalFilesUnchanged=original_unchanged,originalArchiveAfterSHA256=original_after['archiveAfterSHA256'],
-               scope='Normal signed reference-app ordinary original-uBlock installation and restart only; blocking, update delivery, intro and Alcove runtime remain pending')
+               scope='Normal signed reference-app ordinary original-uBlock installation, restart and options only; blocking, update delivery, intro and Alcove runtime remain pending')
 (ROOT/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
 print((ROOT/'native.log').read_text(errors='replace'),flush=True)
 print('REFERENCE_DISCOVERY',json.dumps({k:receipt[k] for k in ['good','nativeExit','timedOut','checks','error']}),flush=True)

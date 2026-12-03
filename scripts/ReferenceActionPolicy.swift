@@ -80,3 +80,24 @@ func referenceOriginalAddPoint(button:CGRect,window:CGRect) -> CGPoint? {
           button.size.height>=20,button.size.height<=64,window.insetBy(dx:2,dy:2).contains(button) else { return nil }
     return CGPoint(x:button.midX,y:button.midY)
 }
+
+func referenceOriginalRowPoint(row:CGRect,label:CGRect,toggle:CGRect,viewport:CGRect,window:CGRect) -> CGPoint? {
+    let frames=[row,label,toggle,viewport,window]
+    guard frames.allSatisfy({ frame in
+        [frame.origin.x,frame.origin.y,frame.size.width,frame.size.height].allSatisfy({$0.isFinite}) && frame.size.width>0 && frame.size.height>0
+    }), window.size.width>=400,window.size.height>=300,window.contains(viewport),
+        viewport.insetBy(dx:1,dy:1).contains(row),row.contains(label),row.contains(toggle),
+        row.size.height>=32,row.size.height<=100,label.size.width>=80,label.size.height>=12,
+        toggle.size.width>=12,toggle.size.width<=64,toggle.size.height>=12,toggle.size.height<=48 else { return nil }
+    let point=CGPoint(x:label.midX,y:label.midY)
+    guard !toggle.insetBy(dx:-8,dy:-8).contains(point) else { return nil }
+    return point
+}
+
+func referenceOriginalDashboardURL(_ value:String,installedID:String) -> Bool {
+    guard installedID.range(of:"^[a-p]{32}$",options:.regularExpression) != nil,
+          let url=URLComponents(string:value),url.scheme=="chrome-extension",url.host==installedID,
+          url.user==nil,url.password==nil,url.port==nil,url.percentEncodedPath=="/dashboard.html",
+          url.percentEncodedQuery==nil else { return false }
+    return ["","settings.html","3p-filters.html","1p-filters.html","dyna-rules.html","whitelist.html","support.html","about.html","no-dashboard.html"].contains(url.percentEncodedFragment ?? "")
+}

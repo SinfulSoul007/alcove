@@ -5,6 +5,7 @@ import CryptoKit
 
 private enum DiscoveryError: Error { case refused(String), timeout(String), capture, action(Int32) }
 private struct FolderInput { let sheet:AXUIElement;let field:AXUIElement }
+private struct OriginalRow { let root:AXUIElement;let label:AXUIElement;let toggle:AXUIElement }
 private struct OriginalPrompt {
     let root:AXUIElement
     let add:AXUIElement
@@ -21,6 +22,9 @@ private struct OriginalPrompt {
     @MainActor static var evidence: URL!
     @MainActor static var checks: [String] = []
     @MainActor static var images: [[String: Any]] = []
+    @MainActor static var extensionChecks:[String] = []
+    @MainActor static var extensionImages:[[String:Any]] = []
+    @MainActor static var extensionIdentity:[String:Any] = [:]
     @MainActor static var diagnosticImages: [[String:Any]] = []
     @MainActor static var snapshots: [[String: Any]] = []
     @MainActor static var actions: [[String: Any]] = []
@@ -43,6 +47,10 @@ private struct OriginalPrompt {
     @MainActor static func check(_ result: Bool, _ name: String) throws {
         guard result else { throw DiscoveryError.refused(name) }
         checks.append(name); print("PASS:", name)
+    }
+    @MainActor static func extensionCheck(_ result:Bool,_ name:String) throws {
+        guard result else { throw DiscoveryError.refused(name) }
+        extensionChecks.append(name);print("PASS extension:",name)
     }
     @MainActor static func pause(_ milliseconds: Int = 100) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
     @MainActor static func nodes(_ app: NSRunningApplication, roots: [AXUIElement]? = nil) -> [AXUIElement] {
@@ -108,7 +116,7 @@ private struct OriginalPrompt {
             return ["role": text(element, kAXRoleAttribute), "subrole": text(element, kAXSubroleAttribute),
                     "labels": labels(element), "enabled": enabledEvidence(element), "actions": actionEvidence(element),
                     "attributeNamesStatus": namesStatus.rawValue, "attributeNames": rawNames as? [String] ?? [],
-                    "frame": frameEvidence(element)]
+                    "frame": frameEvidence(element), "url": urlText(element)]
         }
         try JSONSerialization.data(withJSONObject: tree, options: [.prettyPrinted, .sortedKeys])
             .write(to: evidence.appendingPathComponent(name + "-ax.json"), options: .atomic)
@@ -139,7 +147,7 @@ private struct OriginalPrompt {
                         "enabled": enabled, "supported": supported, "result": result.rawValue, "pid": pid, "sourceButtonPolicy": sourceButton])
         guard result == .success else { throw DiscoveryError.action(result.rawValue) }
     }
-    @MainActor static func capture(_ app: NSRunningApplication, _ name: String, target: AXUIElement? = nil) async throws {
+    @MainActor static func capture(_ app: NSRunningApplication, _ name: String, target: AXUIElement? = nil, extensionImage:Bool = false) async throws {
         guard CGPreflightScreenCaptureAccess() else { throw DiscoveryError.refused("preexisting screen access lost") }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         let expectedFrame = target.map(frameEvidence)
@@ -168,10 +176,11 @@ private struct OriginalPrompt {
               let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw DiscoveryError.capture }
         let file = name + ".png"
         try png.write(to: evidence.appendingPathComponent(file), options: .atomic)
-        images.append(["file": file, "ownedProcessID": app.processIdentifier, "ownedWindowID": window.windowID,
+        let record:[String:Any] = ["file": file, "ownedProcessID": app.processIdentifier, "ownedWindowID": window.windowID,
                        "width": image.width, "height": image.height,
                        "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined(),
-                       "method": "SCScreenshotManager.desktopIndependentWindow", "permissionRequested": false])
+                       "method": "SCScreenshotManager.desktopIndependentWindow", "permissionRequested": false]
+        if extensionImage { extensionImages.append(record) } else { images.append(record) }
     }
     @MainActor static func captureDisposableDisplay(_ name:String) async {
         let env=ProcessInfo.processInfo.environment
@@ -824,9 +833,9 @@ private struct OriginalPrompt {
         actions.append(["name":"Add original uBlock Extension","method":"CGEvent.cghid.leftMouse","pid":app.processIdentifier,
             "windowID":windowID,"point":["x":point.x,"y":point.y],"sent":true,"supportedAXPressClaimed":false,"permissionWarnings":fresh.warnings])
     }
-    @MainActor static func originalInstalled(_ app: NSRunningApplication, window: AXUIElement) throws -> Bool {
+    @MainActor private static func originalRow(_ app: NSRunningApplication, window: AXUIElement) throws -> OriginalRow? {
         let tree = try windowTree(app,window)
-        var rows:[AXUIElement] = []
+        var rows:[OriginalRow] = []
         for label in tree where [kAXTextAreaRole,kAXStaticTextRole].contains(text(label,kAXRoleAttribute)) && labels(label).contains(where:{$0.contains("uBlock Origin")}) {
             var current = label
             for _ in 0..<10 {
@@ -835,7 +844,9 @@ private struct OriginalPrompt {
                 let switches = part.filter { [kAXCheckBoxRole,"AXSwitch"].contains(text($0,kAXRoleAttribute)) }
                 let toggles = switches.map { (attribute($0,kAXValueAttribute) as? NSNumber)?.intValue ?? -1 }
                 if part.count<=100 && referenceOriginalRowMatches(textValues:values,toggleValues:toggles) {
-                    if !rows.contains(where:{CFEqual($0,switches[0])}) { rows.append(switches[0]) }
+                    if !rows.contains(where:{CFEqual($0.toggle,switches[0])}) {
+                        rows.append(OriginalRow(root:current,label:label,toggle:switches[0]))
+                    }
                     break
                 }
                 guard let parent = attribute(current,kAXParentAttribute),CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
@@ -843,7 +854,233 @@ private struct OriginalPrompt {
                 if text(current,kAXRoleAttribute) == kAXWindowRole { break }
             }
         }
-        return rows.count == 1
+        return rows.count == 1 ? rows[0] : nil
+    }
+    @MainActor static func originalInstalled(_ app:NSRunningApplication,window:AXUIElement) throws -> Bool {
+        try originalRow(app,window:window) != nil
+    }
+    static func rect(_ element:AXUIElement) -> CGRect? {
+        let f=frameEvidence(element)
+        guard let x=f["x"] as? Double,let y=f["y"] as? Double,let w=f["width"] as? Double,let h=f["height"] as? Double,
+              [x,y,w,h].allSatisfy({$0.isFinite}),w>0,h>0 else { return nil }
+        return CGRect(x:x,y:y,width:w,height:h)
+    }
+    static func urlText(_ element:AXUIElement) -> String {
+        guard let raw=attribute(element,kAXURLAttribute) else { return "" }
+        if let url=raw as? URL { return url.absoluteString }
+        return raw as? String ?? ""
+    }
+    @MainActor static func ownerReady(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash expectedHash:String) -> Bool {
+        guard !app.isTerminated,app.bundleURL?.standardizedFileURL == url.standardizedFileURL,
+              app.bundleIdentifier == "com.ardia.browser",let executable=app.executableURL,
+              (try? hash(executable)) == expectedHash,focusMatches(app,window) else { return false }
+        return true
+    }
+    @MainActor static func scrollAncestor(_ app:NSRunningApplication,element:AXUIElement,window:AXUIElement) throws -> AXUIElement {
+        var current=element,seen:[AXUIElement]=[]
+        for _ in 0..<16 {
+            var pid:pid_t=0
+            guard !seen.contains(where:{CFEqual($0,current)}),AXUIElementGetPid(current,&pid) == .success,pid == app.processIdentifier else { break }
+            seen.append(current)
+            if text(current,kAXRoleAttribute) == kAXScrollAreaRole {
+                let part=try windowTree(app,current)
+                guard part.contains(where:{CFEqual($0,element)}),let viewport=rect(current),let wf=rect(window),wf.contains(viewport) else { break }
+                return current
+            }
+            if CFEqual(current,window) { break }
+            guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw) == AXUIElementGetTypeID() else { break }
+            current=unsafeBitCast(raw,to:AXUIElement.self)
+        }
+        throw DiscoveryError.refused("owned scroll ancestor")
+    }
+    @MainActor static func reveal(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String,
+                                  name:String,resolve:() throws -> AXUIElement?) async throws -> AXUIElement {
+        for attempt in 0...8 {
+            guard ownerReady(app,window:window,url:url,hash:hash),let element=try resolve(),let frame=rect(element) else {
+                throw DiscoveryError.refused("fresh scroll target "+name)
+            }
+            let scroll=try scrollAncestor(app,element:element,window:window)
+            guard let viewport=rect(scroll) else { throw DiscoveryError.refused("scroll viewport") }
+            if viewport.insetBy(dx:1,dy:1).contains(frame) { return scroll }
+            guard attempt<8,frame.size.height<viewport.size.height else { break }
+            let action=frame.midY<viewport.midY ? "AXScrollUpByPage" : "AXScrollDownByPage"
+            let supported=actionEvidence(scroll)
+            guard supported["status"] as? Int32 == 0,(supported["names"] as? [String] ?? []).contains(action) else {
+                throw DiscoveryError.refused("supported native scroll "+name)
+            }
+            let result=AXUIElementPerformAction(scroll,action as CFString)
+            actions.append(["name":"Reveal "+name,"action":action,"result":result.rawValue,"targetFrame":frameEvidence(element),"viewport":frameEvidence(scroll)])
+            guard result == .success else { throw DiscoveryError.action(result.rawValue) }
+            await pause(250)
+        }
+        throw DiscoveryError.timeout("visible scroll target "+name)
+    }
+    @MainActor static func clickSourceControl(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String,
+                                              name:String,captureName:String,point:CGPoint,resolve:() throws -> AXUIElement?) async throws {
+        guard let first=try resolve(),let firstRect=rect(first),firstRect.contains(point),
+              let image=(images+extensionImages).last(where:{$0["file"] as? String == captureName+".png"}),
+              let windowID=image["ownedWindowID"] as? CGWindowID,image["ownedProcessID"] as? pid_t == app.processIdentifier else {
+            throw DiscoveryError.refused("captured native source control "+name)
+        }
+        let firstLabels=labels(first),firstRole=text(first,kAXRoleAttribute)
+        func fresh() throws -> AXUIElement {
+            guard ownerReady(app,window:window,url:url,hash:hash),let element=try resolve(),CFEqual(first,element),
+                  labels(element)==firstLabels,text(element,kAXRoleAttribute)==firstRole,rect(element)==firstRect,
+                  [kAXUnknownRole,kAXButtonRole].contains(firstRole),let wf=rect(window),wf.insetBy(dx:1,dy:1).contains(firstRect) else {
+                throw DiscoveryError.refused("source control changed "+name)
+            }
+            let enabled=enabledEvidence(element)
+            let present=enabled["status"] as? Int32 == 0 && enabled["isBoolean"] as? Bool == true && enabled["boolean"] as? Bool == true
+            let absent=[Int32(-25200),Int32(-25205)].contains(enabled["status"] as? Int32 ?? Int32.min) && enabled["hasRawValue"] as? Bool == false
+            guard present || absent else { throw DiscoveryError.refused("source control explicitly enabled or absent "+name) }
+            return element
+        }
+        func pointOwned(_ element:AXUIElement) -> Bool {
+            let infos=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+            let candidates=infos.compactMap { info -> ReferenceWindowCandidate? in
+                guard let bounds=info[kCGWindowBounds as String] as? NSDictionary,let frame=CGRect(dictionaryRepresentation:bounds),
+                      let pid=info[kCGWindowOwnerPID as String] as? NSNumber,let identifier=info[kCGWindowNumber as String] as? NSNumber,
+                      let layer=info[kCGWindowLayer as String] as? NSNumber,let alpha=info[kCGWindowAlpha as String] as? NSNumber else { return nil }
+                return ReferenceWindowCandidate(layer:layer.intValue,pid:pid.int32Value,windowID:identifier.uint32Value,frame:frame,alpha:alpha.doubleValue)
+            }
+            guard let top=referenceNormalWindowAtPoint(candidates,point:point),top.pid == app.processIdentifier,top.windowID == windowID else { return false }
+            var hit:AXUIElement?
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&hit) == .success,var current=hit else { return false }
+            var seen:[AXUIElement]=[],roles:[String]=[]
+            for _ in 0..<10 {
+                var pid:pid_t=0
+                guard !seen.contains(where:{CFEqual($0,current)}),AXUIElementGetPid(current,&pid) == .success,pid == app.processIdentifier else { break }
+                seen.append(current);roles.append(text(current,kAXRoleAttribute))
+                if CFEqual(current,element) { actions.append(["name":name+" point ownership","matched":true,"roles":roles]);return true }
+                guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw) == AXUIElementGetTypeID() else { break }
+                current=unsafeBitCast(raw,to:AXUIElement.self)
+            }
+            actions.append(["name":name+" point ownership","matched":false,"roles":roles]);return false
+        }
+        let firstFresh=try fresh(),supported=actionEvidence(firstFresh)
+        guard supported["status"] as? Int32 == 0 else { throw DiscoveryError.refused("native action discovery "+name) }
+        let names=supported["names"] as? [String] ?? []
+        if names.contains(kAXPressAction),firstRole == kAXButtonRole {
+            try press(firstFresh,app:app,name:name,expectedURL:url,expectedHash:hash,sourceButton:true,contextWindow:window);return
+        }
+        guard names.isEmpty,pointOwned(firstFresh),CGPreflightPostEventAccess(),
+              let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
+              let down=referenceSingleClickEvent(type:.leftMouseDown,point:point),let up=referenceSingleClickEvent(type:.leftMouseUp,point:point) else {
+            throw DiscoveryError.refused("normal native click "+name)
+        }
+        move.post(tap:.cghidEventTap);await pause(60)
+        let second=try fresh(),secondActions=actionEvidence(second)
+        guard secondActions["status"] as? Int32 == 0,(secondActions["names"] as? [String])?.isEmpty == true,
+              pointOwned(second),CGPreflightPostEventAccess() else { throw DiscoveryError.refused("source control changed before click "+name) }
+        down.post(tap:.cghidEventTap);up.post(tap:.cghidEventTap)
+        actions.append(["name":name,"method":"CGEvent.cghid.leftMouse","point":["x":point.x,"y":point.y],
+                        "pid":app.processIdentifier,"windowID":windowID,"sent":true,"supportedAXPressClaimed":false])
+    }
+    @MainActor static func originalOptions(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String) async throws {
+        let scroll=try await reveal(app,window:window,url:url,hash:hash,name:"original installed row") { try originalRow(app,window:window)?.root }
+        guard let row=try originalRow(app,window:window),let rf=rect(row.root),let lf=rect(row.label),let tf=rect(row.toggle),
+              let vf=rect(scroll),let wf=rect(window),let point=referenceOriginalRowPoint(row:rf,label:lf,toggle:tf,viewport:vf,window:wf) else {
+            throw DiscoveryError.refused("visible exact original row away from toggle")
+        }
+        try extensionCheck(true,"restored-original-row-visible")
+        try snapshot(app,"original-restored");try await capture(app,"original-restored",target:window)
+        try check(true,"original-install-restored")
+        try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Open original extension details",captureName:"original-restored",point:point) {
+            guard let fresh=try originalRow(app,window:window),CFEqual(fresh.label,row.label),CFEqual(fresh.toggle,row.toggle),
+                  let r=rect(fresh.root),let l=rect(fresh.label),let t=rect(fresh.toggle),let v=rect(scroll),let w=rect(window),
+                  referenceOriginalRowPoint(row:r,label:l,toggle:t,viewport:v,window:w)==point else { return nil }
+            return fresh.root
+        }
+        func detailsID() throws -> String? {
+            let tree=try windowTree(app,window)
+            let values=tree.filter{[kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute))}.map{text($0,kAXValueAttribute)}
+            guard values.contains("uBlock Origin"),values.contains("Version 1.77.4 · Unpacked"),values.contains("Extension options") else { return nil }
+            let ids=values.filter{$0.range(of:"^ID [a-p]{32}$",options:.regularExpression) != nil}.map{String($0.dropFirst(3))}
+            return ids.count == 1 ? ids[0] : nil
+        }
+        let deadline=ContinuousClock.now.advanced(by:.seconds(15));var installedID:String?
+        while ContinuousClock.now<deadline { installedID=try detailsID();if installedID != nil { break };await pause() }
+        guard let installedID else { throw DiscoveryError.timeout("actual original details and installed ID") }
+        extensionIdentity=["installedID":installedID,"version":"1.77.4","package":"Unpacked","detailsSource":"normal native extension detail view"]
+        try extensionCheck(true,"original-details-open")
+        func optionButton() throws -> AXUIElement? {
+            guard try detailsID()==installedID else { return nil }
+            let tree=try windowTree(app,window)
+            let labels=tree.filter{[kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) && text($0,kAXValueAttribute)=="Extension options"}
+            guard labels.count==1 else { return nil }
+            var current=labels[0]
+            for _ in 0..<7 {
+                let part=nodes(app,roots:[current]);guard lastTraversalComplete else { return nil }
+                if part.count>60 || CFEqual(current,window) { return nil }
+                let buttons=part.filter{text($0,kAXRoleAttribute)==kAXButtonRole && self.labels($0).contains("Open")}
+                if buttons.count==1,let bf=rect(buttons[0]),let lf=rect(labels[0]),abs(bf.midY-lf.midY)<24 { return buttons[0] }
+                guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { return nil }
+                current=unsafeBitCast(raw,to:AXUIElement.self)
+            }
+            return nil
+        }
+        let optionsViewport=try await reveal(app,window:window,url:url,hash:hash,name:"original Extension options",resolve:optionButton)
+        guard let button=try optionButton(),let bf=rect(button),let viewport=rect(optionsViewport),viewport.insetBy(dx:1,dy:1).contains(bf) else {
+            throw DiscoveryError.refused("visible original options button")
+        }
+        try snapshot(app,"original-details");try await capture(app,"original-details",target:window,extensionImage:true)
+        try extensionCheck(true,"original-options-control-visible")
+        try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Open original extension options",captureName:"original-details",
+                                     point:CGPoint(x:bf.midX,y:bf.midY),resolve:optionButton)
+        let optionsDeadline=ContinuousClock.now.advanced(by:.seconds(20));var optionsWindow:AXUIElement?,webArea:AXUIElement?
+        let wanted=["Filter lists","My filters","Trusted sites"]
+        func dashboardVisible(_ area:AXUIElement,window:AXUIElement,windowID:CGWindowID? = nil) throws -> Bool {
+            guard ownerReady(app,window:window,url:url,hash:hash),referenceOriginalDashboardURL(urlText(area),installedID:installedID),
+                  let wf=rect(window),let frame=rect(area),frame.size.width>=300,frame.size.height>=200,wf.contains(frame) else { return false }
+            let dashboard=try windowTree(app,area)
+            let navigation=dashboard.filter{text($0,kAXRoleAttribute)==kAXButtonRole}.flatMap(labels)
+            guard wanted.allSatisfy({navigation.contains($0)}) else { return false }
+            let point=CGPoint(x:frame.midX,y:frame.midY)
+            let infos=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+            let candidates=infos.compactMap { info -> ReferenceWindowCandidate? in
+                guard let bounds=info[kCGWindowBounds as String] as? NSDictionary,let bounds=CGRect(dictionaryRepresentation:bounds),
+                      let pid=info[kCGWindowOwnerPID as String] as? NSNumber,let identifier=info[kCGWindowNumber as String] as? NSNumber,
+                      let layer=info[kCGWindowLayer as String] as? NSNumber,let alpha=info[kCGWindowAlpha as String] as? NSNumber else { return nil }
+                return ReferenceWindowCandidate(layer:layer.intValue,pid:pid.int32Value,windowID:identifier.uint32Value,frame:bounds,alpha:alpha.doubleValue)
+            }
+            guard let top=referenceNormalWindowAtPoint(candidates,point:point),top.pid==app.processIdentifier,
+                  windowID.map({$0==top.windowID}) ?? (abs(top.frame.minX-wf.minX)<=1 && abs(top.frame.minY-wf.minY)<=1 && abs(top.frame.width-wf.width)<=1 && abs(top.frame.height-wf.height)<=1) else { return false }
+            var hit:AXUIElement?
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&hit) == .success,var current=hit else { return false }
+            var seen:[AXUIElement]=[]
+            for _ in 0..<32 {
+                var pid:pid_t=0
+                guard !seen.contains(where:{CFEqual($0,current)}),AXUIElementGetPid(current,&pid) == .success,pid==app.processIdentifier else { break }
+                seen.append(current)
+                if CFEqual(current,area) { return true }
+                guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { break }
+                current=unsafeBitCast(raw,to:AXUIElement.self)
+            }
+            return false
+        }
+        while ContinuousClock.now<optionsDeadline {
+            let appAX=AXUIElementCreateApplication(app.processIdentifier)
+            if let raw=attribute(appAX,kAXFocusedWindowAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() {
+                let focused=unsafeBitCast(raw,to:AXUIElement.self)
+                if ownerReady(app,window:focused,url:url,hash:hash) {
+                    let tree=try windowTree(app,focused)
+                    let areas=tree.filter{ text($0,kAXRoleAttribute)=="AXWebArea" && referenceOriginalDashboardURL(urlText($0),installedID:installedID) }
+                    if areas.count==1,!tree.flatMap(labels).contains("Where are you coming from?"),
+                       try dashboardVisible(areas[0],window:focused) {
+                        optionsWindow=focused;webArea=areas[0];break
+                    }
+                }
+            }
+            await pause(200)
+        }
+        guard let optionsWindow,let webArea else { throw DiscoveryError.timeout("focused visible original dashboard WebArea") }
+        try snapshot(app,"original-options");try await capture(app,"original-options",target:optionsWindow,extensionImage:true)
+        guard let capture=extensionImages.last,let windowID=capture["ownedWindowID"] as? CGWindowID,
+              try dashboardVisible(webArea,window:optionsWindow,windowID:windowID) else { throw DiscoveryError.refused("original dashboard changed during capture") }
+        extensionIdentity["optionsURL"]=urlText(webArea);extensionIdentity["webAreaFrame"]=frameEvidence(webArea)
+        extensionIdentity["dashboardControls"]=wanted;extensionIdentity["webAreaHitMatched"]=true
+        extensionIdentity["optionsOwnedWindowID"]=windowID
+        try extensionCheck(true,"original-options-open")
     }
     @MainActor static func installUIAbsent(_ app:NSRunningApplication,window:AXUIElement) throws -> Bool {
         let tree = try windowTree(app,window)
@@ -1043,8 +1280,8 @@ private struct OriginalPrompt {
             restoredOriginal = try originalInstalled(app,window:restored)
             if restoredOriginal { break };await pause()
         }
-        try snapshot(app,"original-restored");try await capture(app,"original-restored",target:restored)
-        try check(restoredOriginal,"original-install-restored")
+        guard restoredOriginal else { throw DiscoveryError.timeout("original restored model") }
+        try await originalOptions(app,window:restored,url:url,hash:expectedHash)
         try check(AXIsProcessTrusted() == beforeAX && CGPreflightScreenCaptureAccess() == beforeScreen, "permission-unchanged")
         let normal = await shutdown(app)
         try check(normal && app.isTerminated, "normal-shutdown")
@@ -1078,13 +1315,19 @@ private struct OriginalPrompt {
             catch {
                 errorText = String(describing: error); print("FAIL:", error)
                 if let app = application, !app.isTerminated {
-                    try? snapshot(app, "failure"); try? await capture(app, "failure")
+                    try? snapshot(app,"failure")
+                    let ax=AXUIElementCreateApplication(app.processIdentifier)
+                    if let raw=attribute(ax,kAXFocusedWindowAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() {
+                        let focused=unsafeBitCast(raw,to:AXUIElement.self)
+                        try? await capture(app,"failure",target:focused,extensionImage:true)
+                    }
                 }
             }
             var cleanupTerminated = true
             if let app = application, !app.isTerminated { _ = await shutdown(app); cleanupTerminated = app.isTerminated }
             let result: [String: Any] = ["checks": checks, "error": errorText as Any? ?? NSNull(), "images": images,
-                "snapshots": snapshots, "actions": actions, "diagnosticImages": diagnosticImages, "permissionTexts": permissionTexts, "introFlowQualified": false, "originalUBOQualified": false, "ownedPID": application?.processIdentifier ?? -1,
+                "snapshots": snapshots, "actions": actions, "diagnosticImages": diagnosticImages,
+                "extensionChecks":extensionChecks,"extensionImages":extensionImages,"extensionIdentity":extensionIdentity, "permissionTexts": permissionTexts, "introFlowQualified": false, "originalUBOQualified": false, "ownedPID": application?.processIdentifier ?? -1,
                 "cleanupTerminated": cleanupTerminated, "success": errorText == nil && cleanupTerminated,
                 "scope": "Normally signed upstream reference ordinary original-uBlock installation and restart only; no intro, blocking, update delivery or Alcove host qualification"]
             do { try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])

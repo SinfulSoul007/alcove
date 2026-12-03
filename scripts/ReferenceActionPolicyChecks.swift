@@ -150,7 +150,42 @@ import CoreGraphics
             let good=referenceOriginalAddPoint(button:button,window:win)==wanted
             print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
         }
-        print("Reference action/row/geometry/window/event/popup/folder/prompt checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + promptCases.count + addGeometry.count + 1 - failures, "pass;", failures, "fail")
+        let profileViewport=CGRect(x:318,y:93,width:604,height:588)
+        let originalRow=CGRect(x:344,y:325,width:535,height:44)
+        let originalLabel=CGRect(x:392,y:330,width:413,height:17)
+        let originalToggle=CGRect(x:817,y:340,width:26,height:15)
+        let rowPoints:[(String,CGRect,CGRect,CGRect,CGRect,CGPoint?)]=[
+            ("visible-original-label-center",originalRow,originalLabel,originalToggle,profileViewport,CGPoint(x:598.5,y:338.5)),
+            ("restored-offscreen-row-rejected",originalRow.offsetBy(dx:0,dy:1125),originalLabel.offsetBy(dx:0,dy:1125),originalToggle.offsetBy(dx:0,dy:1125),profileViewport,nil),
+            ("partially-clipped-row-rejected",originalRow,originalLabel,originalToggle,CGRect(x:318,y:340,width:604,height:341),nil),
+            ("toggle-covering-label-point-rejected",originalRow,originalLabel,CGRect(x:585,y:332,width:26,height:15),profileViewport,nil),
+            ("label-outside-row-rejected",originalRow,originalLabel.offsetBy(dx:0,dy:60),originalToggle,profileViewport,nil),
+            ("foreign-viewport-rejected",originalRow,originalLabel,originalToggle,CGRect(x:0,y:0,width:1200,height:800),nil),
+            ("nonfinite-row-rejected",CGRect(x:Double.nan,y:325,width:535,height:44),originalLabel,originalToggle,profileViewport,nil),
+            ("negative-row-width-rejected",CGRect(x:344,y:325,width:-535,height:44),originalLabel,originalToggle,profileViewport,nil),
+        ]
+        for (name,row,label,toggle,viewport,wanted) in rowPoints {
+            let good=referenceOriginalRowPoint(row:row,label:label,toggle:toggle,viewport:viewport,window:win)==wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        let installedID=String(repeating:"a",count:32),dashboardURL="chrome-extension://"+String(repeating:"a",count:32)+"/dashboard.html"
+        let dashboardCases:[(String,String,String,Bool)]=[
+            ("dashboard-before-pane",dashboardURL,installedID,true),
+            ("source-ready-settings-pane",dashboardURL+"#settings.html",installedID,true),
+            ("source-my-filters-pane",dashboardURL+"#1p-filters.html",installedID,true),
+            ("foreign-extension-dashboard-rejected",dashboardURL, String(repeating:"b",count:32),false),
+            ("dashboard-query-rejected",dashboardURL+"?other=true#settings.html",installedID,false),
+            ("dashboard-credentials-rejected","chrome-extension://user@"+installedID+"/dashboard.html",installedID,false),
+            ("other-dashboard-path-rejected",dashboardURL.replacingOccurrences(of:"/dashboard.html",with:"/nested/dashboard.html"),installedID,false),
+            ("unknown-dashboard-pane-rejected",dashboardURL+"#other.html",installedID,false),
+            ("encoded-dashboard-pane-rejected",dashboardURL+"#%73ettings.html",installedID,false),
+            ("invalid-installed-ID-rejected","chrome-extension://invalid/dashboard.html","invalid",false),
+        ]
+        for (name,url,id,wanted) in dashboardCases {
+            let good=referenceOriginalDashboardURL(url,installedID:id)==wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        print("Reference action/row/geometry/window/event/popup/folder/prompt checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + promptCases.count + addGeometry.count + rowPoints.count + dashboardCases.count + 1 - failures, "pass;", failures, "fail")
         exit(failures == 0 ? 0 : 1)
     }
 }

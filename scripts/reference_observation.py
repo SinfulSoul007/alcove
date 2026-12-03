@@ -18,23 +18,32 @@ def observations(folder):
             return {}
     data=read('discovery.json')
     details=read('cleanup.json')
-    images=data.get('images')
-    authenticated=isinstance(images,list) and 0<len(images)<=64
-    if not authenticated:errors.append('discovery.json: missing or invalid images')
-    for item in images if isinstance(images,list) and len(images)<=64 else []:
-        try:
-            if not isinstance(item,dict):raise ValueError('image is not an object')
-            name=item.get('file')
-            if not isinstance(name,str) or not name or Path(name).name!=name or name in ('.','..'):
-                raise ValueError('image path is not an owned basename')
-            path=folder/name
-            if path.is_symlink():raise ValueError('image is a symlink')
-            digest=hashlib.sha256(path.read_bytes()).hexdigest()
-            if digest!=item.get('sha256'):raise ValueError('image digest mismatch')
-        except (OSError,ValueError) as error:
-            authenticated=False
-            errors.append(f'image {item!r}: {type(error).__name__}: {error}')
-    return dict(data=data,cleanupDetails=details,imagesAuthenticated=authenticated,errors=errors)
+    seen=set()
+    def authenticate_images(key,required):
+        images=data.get(key,[])
+        authenticated=isinstance(images,list) and (0<len(images)<=64 if required else len(images)<=64)
+        if not authenticated:errors.append(f'discovery.json: missing or invalid {key}')
+        for item in images if isinstance(images,list) and len(images)<=64 else []:
+            try:
+                if not isinstance(item,dict):raise ValueError('image is not an object')
+                name=item.get('file')
+                if not isinstance(name,str) or not name or Path(name).name!=name or name in ('.','..'):
+                    raise ValueError('image path is not an owned basename')
+                if name in seen:raise ValueError('image reuses an observation basename')
+                seen.add(name)
+                path=folder/name
+                if path.is_symlink():raise ValueError('image is a symlink')
+                digest=hashlib.sha256(path.read_bytes()).hexdigest()
+                if digest!=item.get('sha256'):raise ValueError('image digest mismatch')
+            except (OSError,ValueError) as error:
+                authenticated=False
+                errors.append(f'{key} {item!r}: {type(error).__name__}: {error}')
+        return authenticated
+    authenticated=authenticate_images('images',True)
+    extension_authenticated=authenticate_images('extensionImages',False)
+    return dict(data=data,cleanupDetails=details,imagesAuthenticated=authenticated,
+                extensionImagesAuthenticated=extension_authenticated,errors=errors)
+
 
 
 def run_cleanup(command,env,timeout):

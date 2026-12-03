@@ -52,6 +52,36 @@ class ObservationChecks(unittest.TestCase):
             self.assertIs(result['imagesAuthenticated'],False)
             self.assertTrue(result['errors'])
 
+    def test_extension_image_is_authenticated_separately(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p=self.fixture(folder);data=json.loads((p/'discovery.json').read_text())
+            (p/'options.png').write_bytes(b'')
+            data['extensionImages']=[{'file':'options.png','sha256':data['images'][0]['sha256']}]
+            (p/'discovery.json').write_text(json.dumps(data))
+            result=observations(p)
+            self.assertIs(result['extensionImagesAuthenticated'],True)
+            self.assertEqual(len(result['data']['images']),1)
+            self.assertEqual(result['errors'],[])
+
+    def test_extension_missing_bytes_cannot_pass_baseline_authentication(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p=self.fixture(folder);data=json.loads((p/'discovery.json').read_text())
+            data['extensionImages']=[{'file':'options.png','sha256':data['images'][0]['sha256']}]
+            (p/'discovery.json').write_text(json.dumps(data))
+            result=observations(p)
+            self.assertIs(result['imagesAuthenticated'],True)
+            self.assertIs(result['extensionImagesAuthenticated'],False)
+            self.assertTrue(result['errors'])
+
+    def test_extension_cannot_reuse_baseline_image(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p=self.fixture(folder);data=json.loads((p/'discovery.json').read_text())
+            data['extensionImages']=data['images']
+            (p/'discovery.json').write_text(json.dumps(data))
+            result=observations(p)
+            self.assertIs(result['extensionImagesAuthenticated'],False)
+            self.assertTrue(result['errors'])
+
     def test_cleanup_nonzero_remains_failure(self):
         result=run_cleanup([sys.executable,'-c','raise SystemExit(7)'],os.environ.copy(),2)
         self.assertEqual(result['exit'],7)
