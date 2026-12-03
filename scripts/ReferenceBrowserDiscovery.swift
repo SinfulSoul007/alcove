@@ -1132,8 +1132,8 @@ private struct OriginalPrompt {
         guard state["rules"] as? String==rules else { throw DiscoveryError.refused("exact owned fixture rules") }
         return ControlledFixture(base:base,nonce:nonce,urls:urls,rules:rules)
     }
-    @MainActor private static func normalOpen(_ page:URL,app:NSRunningApplication,url:URL,hash:String,fixture:ControlledFixture,installedID:String) async throws {
-        let allowed=fixture.urls.values.contains(page) || referenceOriginalDashboardURL(page.absoluteString,installedID:installedID)
+    @MainActor private static func normalOpen(_ page:URL,app:NSRunningApplication,url:URL,hash:String,fixture:ControlledFixture) async throws {
+        let allowed=fixture.urls.values.contains(page)
         guard allowed,app.isActive,NSWorkspace.shared.frontmostApplication?.processIdentifier==app.processIdentifier,
               app.bundleURL?.standardizedFileURL==url.standardizedFileURL,let executable=app.executableURL,
               (try self.hash(executable))==hash else { throw DiscoveryError.refused("owned normal Open URL route") }
@@ -1186,7 +1186,7 @@ private struct OriginalPrompt {
     }
     @MainActor private static func observeFixture(_ phase:String,fixture:ControlledFixture,app:NSRunningApplication,url:URL,hash:String,installedID:String) async throws {
         guard let page=fixture.urls[phase] else { throw DiscoveryError.refused("known fixture phase") }
-        try await normalOpen(page,app:app,url:url,hash:hash,fixture:fixture,installedID:installedID)
+        try await normalOpen(page,app:app,url:url,hash:hash,fixture:fixture)
         let deadline=ContinuousClock.now.advanced(by:.seconds(20))
         while ContinuousClock.now<deadline {
             if let (window,area)=try focusedArea(app,expected:page.absoluteString,url:url,hash:hash),
@@ -1205,7 +1205,24 @@ private struct OriginalPrompt {
                         actions.append(["name":"Controlled fixture observed","phase":phase,"url":page.absoluteString,"nonce":fixture.nonce,
                                         "windowID":identifier,"visibleText":expected,"report":report,"serverAllowedRequests":row["allowedRequests"] ?? NSNull(),
                                         "serverTargetRequests":row["targetRequests"] ?? NSNull()])
-                        try extensionCheck(true,"fixture-"+phase+"-observed");return
+                        try extensionCheck(true,"fixture-"+phase+"-observed")
+                        guard try visibleArea(app,window:window,area:area,expected:page.absoluteString,url:url,hash:hash,windowID:identifier) else { throw DiscoveryError.refused("owned fixture before normal close") }
+                        guard let primaryID=extensionIdentity["optionsOwnedWindowID"] as? CGWindowID,identifier != primaryID else {
+                            throw DiscoveryError.refused("fixture must be the separate owned external window before close")
+                        }
+                        try keyboard(13,flags:.maskCommand,app:app,url:url,hash:hash,window:window)
+                        let closeDeadline=ContinuousClock.now.advanced(by:.seconds(5));var closed=false
+                        while ContinuousClock.now<closeDeadline && !app.isTerminated {
+                            let ax=AXUIElementCreateApplication(app.processIdentifier)
+                            var raw:CFTypeRef?
+                            let status=AXUIElementCopyAttributeValue(ax,kAXWindowsAttribute as CFString,&raw)
+                            if status == .success,let raw,CFGetTypeID(raw)==CFArrayGetTypeID(),let windows=raw as? [AXUIElement],
+                               !windows.contains(where:{CFEqual($0,window)}) { closed=true;break }
+                            await pause(80)
+                        }
+                        guard closed,!app.isTerminated else { throw DiscoveryError.timeout("normal owned fixture tab close") }
+                        actions.append(["name":"Closed owned fixture tab normally","phase":phase,"url":page.absoluteString,"pid":app.processIdentifier,"method":"Command-W"])
+                        return
                     }
                 }
             }
@@ -1230,18 +1247,69 @@ private struct OriginalPrompt {
         }
         return nil
     }
-    @MainActor private static func openControlledEditor(_ fixture:ControlledFixture,app:NSRunningApplication,url:URL,hash:String,installedID:String) async throws -> (AXUIElement,AXUIElement) {
-        guard let page=URL(string:"chrome-extension://"+installedID+"/dashboard.html#1p-filters.html") else { throw DiscoveryError.refused("actual original editor URL") }
-        try await normalOpen(page,app:app,url:url,hash:hash,fixture:fixture,installedID:installedID)
-        let expected="chrome-extension://"+installedID+"/1p-filters.html",deadline=ContinuousClock.now.advanced(by:.seconds(15))
+    @MainActor private static func openControlledEditor(_ fixture:ControlledFixture,app:NSRunningApplication,settings:AXUIElement,
+                                                        captureName:String,url:URL,hash:String,installedID:String) async throws -> (AXUIElement,AXUIElement) {
+        try await raiseOwnedWindow(app,window:settings,url:url,hash:hash,requiredTitle:"Settings")
+        func optionsButton() throws -> AXUIElement? {
+            guard ownerReady(app,window:settings,url:url,hash:hash),try originalHeaderToggle(app,window:settings,installedID:installedID,value:1) != nil else { return nil }
+            let tree=try windowTree(app,settings)
+            let headings=tree.filter{[kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) && text($0,kAXValueAttribute)=="Extension options"}
+            guard headings.count==1 else { return nil }
+            var current=headings[0]
+            for _ in 0..<7 {
+                let part=nodes(app,roots:[current]);guard lastTraversalComplete else { return nil }
+                if part.count>60 || CFEqual(current,settings) { return nil }
+                let buttons=part.filter{text($0,kAXRoleAttribute)==kAXButtonRole && labels($0).contains("Open")}
+                if buttons.count==1,let bf=rect(buttons[0]),let hf=rect(headings[0]),abs(bf.midY-hf.midY)<24 { return buttons[0] }
+                guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { return nil }
+                current=unsafeBitCast(raw,to:AXUIElement.self)
+            }
+            return nil
+        }
+        guard let open=try optionsButton() else { throw DiscoveryError.refused("actual original Options for editor return") }
+        try press(open,app:app,name:"Return original editor through Options",expectedURL:url,expectedHash:hash,sourceButton:true,contextWindow:settings)
+        let expected="chrome-extension://"+installedID+"/1p-filters.html",settingsURL="chrome-extension://"+installedID+"/settings.html"
+        let deadline=ContinuousClock.now.advanced(by:.seconds(20));var captured=false,clicked=false
         while ContinuousClock.now<deadline {
-            if let (window,dashboard)=try focusedArea(app,expected:page.absoluteString,url:url,hash:hash) {
-                let tree=try windowTree(app,dashboard),areas=tree.filter{text($0,kAXRoleAttribute)=="AXWebArea" && urlText($0)==expected}
-                if areas.count==1,editorField(app,window:window,iframe:areas[0],url:url,hash:hash) != nil { return (window,areas[0]) }
+            let windows=attribute(AXUIElementCreateApplication(app.processIdentifier),kAXWindowsAttribute) as? [AXUIElement] ?? []
+            var candidates:[(AXUIElement,AXUIElement)]=[]
+            for window in windows {
+                let tree=try windowTree(app,window)
+                let areas=tree.filter{text($0,kAXRoleAttribute)=="AXWebArea" && referenceOriginalDashboardURL(urlText($0),installedID:installedID)}
+                if areas.count==1 { candidates.append((window,areas[0])) }
+            }
+            if candidates.count==1 {
+                let (window,dashboard)=candidates[0]
+                if !focusMatches(app,window) { try await raiseOwnedWindow(app,window:window,url:url,hash:hash) }
+                let currentURL=urlText(dashboard)
+                if try visibleArea(app,window:window,area:dashboard,expected:currentURL,url:url,hash:hash) {
+                    let tree=try windowTree(app,dashboard),areas=tree.filter{text($0,kAXRoleAttribute)=="AXWebArea" && urlText($0)==expected}
+                    let controls=tree.filter{text($0,kAXRoleAttribute)==kAXButtonRole && labels($0).contains("My filters")}
+                    if !captured,controls.count==1 {
+                        try snapshot(app,captureName);try await capture(app,captureName,target:window,extensionImage:true);captured=true
+                    }
+                    if captured,areas.count==1,editorField(app,window:window,iframe:areas[0],url:url,hash:hash) != nil {
+                        actions.append(["name":"Original editor returned through Options","url":expected,"pid":app.processIdentifier,"capture":captureName])
+                        return (window,areas[0])
+                    }
+                    let settingsAreas=tree.filter{text($0,kAXRoleAttribute)=="AXWebArea" && urlText($0)==settingsURL}
+                    if captured,!clicked,settingsAreas.count==1,controls.count==1,let frame=rect(controls[0]) {
+                        func button() throws -> AXUIElement? {
+                            guard ownerReady(app,window:window,url:url,hash:hash),referenceOriginalDashboardURL(urlText(dashboard),installedID:installedID) else { return nil }
+                            let part=try windowTree(app,dashboard)
+                            guard part.contains(where:{text($0,kAXRoleAttribute)=="AXWebArea" && urlText($0)==settingsURL}) else { return nil }
+                            let matches=part.filter{text($0,kAXRoleAttribute)==kAXButtonRole && labels($0).contains("My filters")}
+                            return matches.count==1 ? matches[0] : nil
+                        }
+                        try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Return My filters page",captureName:captureName,
+                                                     point:CGPoint(x:frame.midX,y:frame.midY),pageButton:true,resolve:button)
+                        clicked=true
+                    }
+                }
             }
             await pause(150)
         }
-        throw DiscoveryError.timeout("normal original editor focus after Open With")
+        throw DiscoveryError.timeout("normal original editor return through Options")
     }
     @MainActor static func applyButton(_ app:NSRunningApplication,iframe:AXUIElement,enabled:Bool) throws -> AXUIElement? {
         let tree=try windowTree(app,iframe)
@@ -1267,20 +1335,20 @@ private struct OriginalPrompt {
         }
         throw DiscoveryError.timeout("ordinary editor clipboard copy")
     }
-    @MainActor static func raiseOwnedSettings(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String) async throws {
+    @MainActor static func raiseOwnedWindow(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String,requiredTitle:String?=nil) async throws {
         let root=AXUIElementCreateApplication(app.processIdentifier),windows=attribute(root,kAXWindowsAttribute) as? [AXUIElement] ?? []
         var pid:pid_t=0
         guard app.isActive,NSWorkspace.shared.frontmostApplication?.processIdentifier==app.processIdentifier,
               app.bundleURL?.standardizedFileURL==url.standardizedFileURL,let executable=app.executableURL,(try self.hash(executable))==hash,
               AXUIElementGetPid(window,&pid) == .success,pid==app.processIdentifier,windows.contains(where:{CFEqual($0,window)}),
-              text(window,kAXRoleAttribute)==kAXWindowRole,text(window,kAXTitleAttribute)=="Settings",
-              (actionEvidence(window)["names"] as? [String] ?? []).contains(kAXRaiseAction) else { throw DiscoveryError.refused("owned Settings raise") }
+              text(window,kAXRoleAttribute)==kAXWindowRole,requiredTitle.map({text(window,kAXTitleAttribute)==$0}) ?? true,
+              (actionEvidence(window)["names"] as? [String] ?? []).contains(kAXRaiseAction) else { throw DiscoveryError.refused("owned window raise") }
         let result=AXUIElementPerformAction(window,kAXRaiseAction as CFString)
-        actions.append(["name":"Raise original extension Settings","result":result.rawValue,"pid":pid])
+        actions.append(["name":"Raise owned reference window","result":result.rawValue,"pid":pid])
         guard result == .success else { throw DiscoveryError.action(result.rawValue) }
         let deadline=ContinuousClock.now.advanced(by:.seconds(3))
         while ContinuousClock.now<deadline { if ownerReady(app,window:window,url:url,hash:hash) { return };await pause(50) }
-        throw DiscoveryError.timeout("focused original Settings")
+        throw DiscoveryError.timeout("focused owned window")
     }
     @MainActor static func originalHeaderToggle(_ app:NSRunningApplication,window:AXUIElement,installedID:String,value:Int) throws -> AXUIElement? {
         let tree=try windowTree(app,window),values=tree.flatMap(labels)
@@ -1304,7 +1372,7 @@ private struct OriginalPrompt {
         return matches.count==1 ? matches[0] : nil
     }
     @MainActor static func setOriginalEnabled(_ enabled:Bool,app:NSRunningApplication,settings:AXUIElement,installedID:String,url:URL,hash:String) async throws {
-        try await raiseOwnedSettings(app,window:settings,url:url,hash:hash)
+        try await raiseOwnedWindow(app,window:settings,url:url,hash:hash,requiredTitle:"Settings")
         let before=enabled ? 0 : 1,word=enabled ? "enable" : "disable",name="original-before-"+word
         guard let toggle=try originalHeaderToggle(app,window:settings,installedID:installedID,value:before),let frame=rect(toggle) else { throw DiscoveryError.refused("actual original enabled header toggle") }
         try snapshot(app,name);try await capture(app,name,target:settings,extensionImage:true)
@@ -1326,7 +1394,7 @@ private struct OriginalPrompt {
     @MainActor private static func causalFiltering(_ app:NSRunningApplication,settings:AXUIElement,installedID:String,url:URL,hash:String) async throws {
         let fixture=try controlledFixture(),canonicalRules=fixture.rules.trimmingCharacters(in:.whitespacesAndNewlines)
         try await observeFixture("baseline",fixture:fixture,app:app,url:url,hash:hash,installedID:installedID)
-        let (editorWindow,iframe)=try await openControlledEditor(fixture,app:app,url:url,hash:hash,installedID:installedID)
+        let (editorWindow,iframe)=try await openControlledEditor(fixture,app:app,settings:settings,captureName:"original-editor-before-rules",url:url,hash:hash,installedID:installedID)
         guard try applyButton(app,iframe:iframe,enabled:false) != nil,let field=editorField(app,window:editorWindow,iframe:iframe,url:url,hash:hash) else { throw DiscoveryError.refused("unchanged actual filter editor") }
         let pasteboard=NSPasteboard.general;pasteboard.clearContents()
         guard pasteboard.setString(fixture.rules,forType:.string) else { throw DiscoveryError.refused("owned fixture rule clipboard") }
@@ -1351,7 +1419,7 @@ private struct OriginalPrompt {
         try await setOriginalEnabled(false,app:app,settings:settings,installedID:installedID,url:url,hash:hash)
         try await observeFixture("disabled",fixture:fixture,app:app,url:url,hash:hash,installedID:installedID)
         try await setOriginalEnabled(true,app:app,settings:settings,installedID:installedID,url:url,hash:hash)
-        let (restoredWindow,restoredFrame)=try await openControlledEditor(fixture,app:app,url:url,hash:hash,installedID:installedID)
+        let (restoredWindow,restoredFrame)=try await openControlledEditor(fixture,app:app,settings:settings,captureName:"original-editor-after-enable",url:url,hash:hash,installedID:installedID)
         guard try applyButton(app,iframe:restoredFrame,enabled:false) != nil,
               try await copiedEditor(app,window:restoredWindow,iframe:restoredFrame,url:url,hash:hash)==canonicalRules else { throw DiscoveryError.refused("stored original rules after reenable") }
         try snapshot(app,"original-rules-restored");try await capture(app,"original-rules-restored",target:restoredWindow,extensionImage:true)

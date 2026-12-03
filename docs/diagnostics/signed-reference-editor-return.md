@@ -1,0 +1,21 @@
+# Return to original editor through normal extension Options
+
+Authenticated33589cca/run47186973974: fixture ready0.2936s, baselinefullyobserved
+with1allowed/1targetrequestandvisible48pxmarker.19base+9extensionchecks. External
+OpenWithchrome-extensionURL returnsmatchingprocess butfocusedwindow remains the
+ownedLittleArdia HTTPfixture; actualoriginaldashboard/Myfiltersiframe remains
+visibleinotherownedmainwindow. Nofiltersentered; finalqualificationfalse.
+
+Aftereachownedfixturepagecapture, normalCmdW closesonlytheactualfocusedtestpage;
+requireaseparateexternalwindowID, successful typedAXWindowscopy showingitremoved,andappremains. Returneditor byraisingownedSettings and
+pressingactualID/version/enabled Extensionoptions Open, then choose/raiseonly
+ownedwindowwithactualdashboardorigin. Captureeachreturn. Ifsettingspane loads,
+clickitsactualMyfilters buttononce; ifMyfiltersalreadyloads, retainautofocus.
+Requireactualfocusediframeeditor beforeclipboardevents. ExternalOSOpenWith now
+onlynonceownedHTTPcases. NoexternalextensionURI route, hiddenAPI orprofileedit.
+
+Full4cases remainmandatory; source14, base21/7images, ext17/17images. Samefixture
+protocol and deadlines, original669/signatures/normalshutdown/cleanup retained.
+No consumerSources/Resources/engine switch or broadblockingclaim beforeevidence.
+
+Localoptimizedwarnings-as-errorscompile0;171checks pass. ReviewP2closeproofresolved with explicittypedAXWindowsread andpositiveexternalwindowremoval. Finalreview0findings/hashmatch; nativeeditorreturn/paste/fourcasespending.
