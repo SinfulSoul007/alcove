@@ -12,6 +12,7 @@ import urllib.request
 import zipfile
 from reference_provenance import snapshot
 from reference_observation import observations, run_cleanup
+from reference_original_provenance import observe_original
 
 if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_OS') != 'macOS' or os.uname().machine != 'arm64':
     raise SystemExit('This native discovery runs only on the disposable ARM64 macOS CI runner')
@@ -21,7 +22,9 @@ source = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
 sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
 paths = ['scripts/ReferenceBrowserDiscovery.swift','scripts/run-reference-browser-discovery.py',
          'scripts/reference_provenance.py','scripts/check-reference-provenance.py',
-         'scripts/reference_observation.py','scripts/check-reference-observation.py','.github/workflows/ci.yml']
+         'scripts/reference_observation.py','scripts/check-reference-observation.py',
+         'scripts/ReferenceActionPolicy.swift','scripts/ReferenceActionPolicyChecks.swift',
+         'scripts/reference_original_provenance.py','scripts/check-reference-original-provenance.py','.github/workflows/ci.yml']
 inputs = {p:sha(p) for p in paths}
 for path,digest in inputs.items():
     assert hashlib.sha256(subprocess.check_output(['git','show',f'{source}:{path}'])).hexdigest() == digest
@@ -89,24 +92,64 @@ for index,command in enumerate([
         entitlements = plistlib.loads(result.stdout)
         assert not entitlements.get('com.apple.security.cs.disable-library-validation',False)
         assert not entitlements.get('com.apple.security.cs.get-task-allow',False)
+original_archive = ROOT/'uBlock0_1.77.4.chromium.zip'
+original_digest = 'fe5c6ed9c6edfaf0dce1cff875b2629f647be40b8ac571c1a5f8fece8d22e5c4'
+with urllib.request.urlopen('https://github.com/gorhill/uBlock/releases/download/1.77.4/uBlock0_1.77.4.chromium.zip',timeout=30) as response, original_archive.open('xb') as output:
+    original_size = 0
+    while chunk := response.read(1024*1024):
+        original_size += len(chunk)
+        assert original_size <= 6230574
+        output.write(chunk)
+assert original_size == 6230574 and sha(original_archive) == original_digest
+original_stage = ROOT/'original-ubo'
+original_stage.mkdir(mode=0o700)
+original_inputs = {}
+with zipfile.ZipFile(original_archive) as archive:
+    entries = archive.infolist()
+    assert 0<len(entries)<10000 and sum(e.file_size for e in entries)<512*1024**2
+    names = set()
+    for entry in entries:
+        path = PurePosixPath(entry.filename)
+        assert path.parts and path.parts[0]=='uBlock0.chromium' and not path.is_absolute() and '..' not in path.parts
+        assert path.as_posix()==entry.filename.rstrip('/') and '\\' not in entry.filename and '\0' not in entry.filename
+        assert path.as_posix().casefold() not in names and not entry.flag_bits&1
+        names.add(path.as_posix().casefold())
+        assert stat.S_IFMT(entry.external_attr>>16) in (0,stat.S_IFDIR,stat.S_IFREG)
+        if not entry.is_dir():original_inputs[path.as_posix()]=hashlib.sha256(archive.read(entry)).hexdigest()
+    archive.extractall(original_stage)
+original_folder = original_stage/'uBlock0.chromium'
+original_manifest = json.loads((original_folder/'manifest.json').read_text())
+assert original_manifest['name']=='uBlock Origin' and original_manifest['version']=='1.77.4' and original_manifest['manifest_version']==2
+assert 'key' not in original_manifest and 'update_url' not in original_manifest
+original_snapshot = {path:sha(original_stage/path) for path in original_inputs}
+assert original_snapshot==original_inputs
+(ROOT/'original-inputs.json').write_text(json.dumps(dict(archiveSHA256=original_digest,archiveBytes=original_size,inputs=original_inputs,
+    manifestVersion=2,name='uBlock Origin',version='1.77.4',source='official unchanged Chromium ZIP; ordinary unpacked install'),indent=2)+'\n')
 sdk = subprocess.check_output(['xcrun','--show-sdk-path'],text=True).strip()
 observer = ROOT/'ReferenceBrowserDiscovery'
 command = ['xcrun','swiftc','-parse-as-library','-O','-warnings-as-errors','-sdk',sdk,
            '-target','arm64-apple-macosx14.0','-module-cache-path',str(ROOT/'cache'),
-           'scripts/ReferenceBrowserDiscovery.swift','-o',str(observer)]
+           'scripts/ReferenceBrowserDiscovery.swift','scripts/ReferenceActionPolicy.swift','-o',str(observer)]
 with (ROOT/'compile.log').open('wb') as log:
     result = subprocess.run(command,stdout=log,stderr=subprocess.STDOUT,timeout=180)
 assert result.returncode == 0,(ROOT/'compile.log').read_text()
+policy = ROOT/'ReferenceActionPolicyChecks'
+policy_command = ['xcrun','swiftc','-parse-as-library','-O','-warnings-as-errors','-sdk',sdk,
+                  '-target','arm64-apple-macosx14.0','-module-cache-path',str(ROOT/'cache'),
+                  'scripts/ReferenceActionPolicy.swift','scripts/ReferenceActionPolicyChecks.swift','-o',str(policy)]
+with (ROOT/'policy.log').open('wb') as log:
+    subprocess.run(policy_command,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=180)
+    subprocess.run([str(policy)],stdout=log,stderr=subprocess.STDOUT,check=True,timeout=15)
 capture = ROOT/'capture'
 capture.mkdir(mode=0o700)
 env = {**os.environ,'ALCOVE_REFERENCE_APP':str(app),'ALCOVE_REFERENCE_OUTPUT':str(capture),
-       'ALCOVE_REFERENCE_EXEC_SHA256':owner_hash}
+       'ALCOVE_REFERENCE_EXEC_SHA256':owner_hash,'ALCOVE_REFERENCE_ORIGINAL_FOLDER':str(original_folder)}
 (ROOT/'prelaunch.json').write_text(json.dumps(dict(source=source,inputs=inputs,ownerSHA256=owner_hash,infoSHA256=sha(app/'Contents/Info.plist'),archiveBundle='Netnyahoo.app',stagedBundle='Ardia.app',signatureChecks=verification,normalLaunchArguments=[]),indent=2)+'\n')
 timed_out = False
 with (ROOT/'native.log').open('wb') as log:
     child = subprocess.Popen([str(observer)],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
     try:
-        code = child.wait(timeout=120)
+        code = child.wait(timeout=240)
     except subprocess.TimeoutExpired:
         timed_out = True
         child.terminate()
@@ -123,13 +166,17 @@ images = data.get('images',[])
 images_good = observation['imagesAuthenticated']
 observation_errors = cleanup['errors'] + observation['errors']
 required = {'preexisting-access','normal-motion','fresh-process-context','matching-app','first-run-source-screen',
-            'settings-menu-actionable','normal-settings-open','settings-capture','permission-unchanged','normal-shutdown'}
+            'settings-menu-actionable','normal-settings-open','settings-capture','permission-unchanged','normal-shutdown','extensions-menu-actionable','extension-manager-open',
+            'original-package-not-already-present','load-unpacked-menu','ordinary-folder-picker','unchanged-original-folder-selected',
+            'original-permission-prompt','original-install-completed','normal-first-shutdown','matching-relaunch','original-install-restored'}
+original_after = observe_original(original_stage,original_inputs,original_archive,original_digest)
+original_unchanged = original_after['unchanged']
 provenance = snapshot(inputs,owner,owner_hash)
 unchanged = provenance['inputsUnchanged']
 native_checks = data.get('checks',[])
 checks_good = isinstance(native_checks,list) and all(isinstance(x,str) for x in native_checks) and set(native_checks)==required and len(native_checks)==len(required)
 good = (code == 0 and not timed_out and data.get('success') is True and checks_good
-        and images_good and len(images) == 2 and unchanged
+        and images_good and len(images) == 7 and sorted(x['file'] for x in images)==sorted(['source-setup.png','normal-settings.png','extensions-before.png','ordinary-picker.png','original-permissions.png','original-installed.png','original-restored.png']) and original_unchanged and unchanged
         and not observation_errors and cleanup['exit'] == 0 and cleanup_details.get('matchedBefore') == 0
         and cleanup_details.get('remaining') == 0 and data.get('cleanupTerminated') is True)
 receipt = dict(source=source,upstreamAppSource='2763e843ef099bfe511a3278ace3142fe7924e13',
@@ -139,8 +186,9 @@ receipt = dict(source=source,upstreamAppSource='2763e843ef099bfe511a3278ace3142f
                infoSHA256=plist_hash,inputs=inputs,inputsUnchanged=unchanged,postlaunchProvenance=provenance,
                nativeExit=code,nativeReaped=True,timedOut=timed_out,cleanupExit=cleanup['exit'],cleanupDetails=cleanup_details,observationErrors=observation_errors,
                checks=data.get('checks',[]),error=data.get('error'),images=images,imagesAuthenticated=images_good,
-               good=good,alcoveRuntimeQualified=False,originalUBOQualified=False,introFlowQualified=False,
-               scope='Normal signed reference-app ordinary Settings discovery; original extension installation and intro acceptance remain pending')
+               good=good,alcoveRuntimeQualified=False,originalUBOQualified=False,introFlowQualified=False,ordinaryOriginalUBOInstalled=good,
+               originalPackageSHA256=original_digest,originalMemberCount=len(original_inputs),originalFilesUnchanged=original_unchanged,originalArchiveAfterSHA256=original_after['archiveAfterSHA256'],
+               scope='Normal signed reference-app ordinary original-uBlock installation and restart only; blocking, update delivery, intro and Alcove runtime remain pending')
 (ROOT/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
 print((ROOT/'native.log').read_text(errors='replace'),flush=True)
 print('REFERENCE_DISCOVERY',json.dumps({k:receipt[k] for k in ['good','nativeExit','timedOut','checks','error']}),flush=True)

@@ -12,6 +12,9 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
     @MainActor static var images: [[String: Any]] = []
     @MainActor static var snapshots: [[String: Any]] = []
     @MainActor static var actions: [[String: Any]] = []
+    @MainActor static var originalFolder: URL!
+    @MainActor static var lastTraversalComplete = false
+    @MainActor static var permissionTexts: [String] = []
     static func hash(_ url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -33,23 +36,26 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 1)
         var seeds = attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        seeds += attribute(root, kAXChildrenAttribute) as? [AXUIElement] ?? []
         if let menu = attribute(root, kAXMenuBarAttribute), CFGetTypeID(menu) == AXUIElementGetTypeID() {
             seeds.append(unsafeBitCast(menu, to: AXUIElement.self))
         }
         var queue = (roots ?? seeds).map { ($0, 0) }
         var visited: [AXUIElement] = [], result: [AXUIElement] = []
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !queue.isEmpty && result.count < 600 && ContinuousClock.now < deadline {
+        var depthTruncated = false
+        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        while !queue.isEmpty && result.count < 1500 && ContinuousClock.now < deadline {
             let (element, depth) = queue.removeFirst()
             if visited.contains(where: { CFEqual($0, element) }) { continue }
             visited.append(element)
             var pid: pid_t = 0
             guard AXUIElementGetPid(element, &pid) == .success, pid == app.processIdentifier else { continue }
             result.append(element)
-            if depth < 32 {
-                queue += (attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []).map { ($0, depth + 1) }
-            }
+            let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            if depth < 40 { queue += children.map { ($0, depth + 1) } }
+            else if !children.isEmpty { depthTruncated = true }
         }
+        lastTraversalComplete = queue.isEmpty && !depthTruncated
         return result
     }
     static func labels(_ element: AXUIElement) -> [String] {
@@ -61,7 +67,7 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
     static func enabledEvidence(_ element: AXUIElement) -> [String: Any] {
         var raw: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &raw)
-        var result: [String: Any] = ["status": status.rawValue, "available": status == .success && raw != nil]
+        var result: [String: Any] = ["status": status.rawValue, "available": status == .success && raw != nil, "hasRawValue": raw != nil]
         if let raw {
             result["typeID"] = CFGetTypeID(raw)
             result["isBoolean"] = CFGetTypeID(raw) == CFBooleanGetTypeID()
@@ -96,23 +102,28 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         snapshots.append(["name": name, "nodes": tree.count,
                           "active": app.isActive, "frontmostPID": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1])
     }
-    @MainActor static func press(_ element: AXUIElement, app: NSRunningApplication, name: String, expectedURL: URL, expectedHash: String) throws {
+    @MainActor static func press(_ element: AXUIElement, app: NSRunningApplication, name: String, expectedURL: URL, expectedHash: String, sourceButton: Bool = false, contextWindow: AXUIElement? = nil) throws {
         var pid: pid_t = 0
         let beforeLabels = labels(element), beforeRole = text(element, kAXRoleAttribute)
         let enabled = enabledEvidence(element), supported = actionEvidence(element)
+        let pressSupported = supported["status"] as? Int32 == AXError.success.rawValue &&
+            (supported["names"] as? [String] ?? []).contains(kAXPressAction)
+        let allowed = sourceButton && beforeRole == kAXButtonRole ?
+            referenceCustomButtonMayPress(enabledStatus: enabled["status"] as? Int32 ?? Int32.min,
+                                          enabledValue: enabled["boolean"] as? Bool, supportedPress: pressSupported, enabledValueAbsent: enabled["hasRawValue"] as? Bool == false) :
+            enabled["status"] as? Int32 == AXError.success.rawValue && enabled["isBoolean"] as? Bool == true &&
+            enabled["boolean"] as? Bool == true && pressSupported
         guard app.bundleURL?.standardizedFileURL == expectedURL.standardizedFileURL,
               app.bundleIdentifier == "com.ardia.browser", let executable = app.executableURL,
               (try hash(executable)) == expectedHash,
               app.isActive, NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
               AXUIElementGetPid(element, &pid) == .success, pid == app.processIdentifier,
-              enabled["status"] as? Int32 == AXError.success.rawValue, enabled["isBoolean"] as? Bool == true,
-              enabled["boolean"] as? Bool == true, supported["status"] as? Int32 == AXError.success.rawValue,
-              (supported["names"] as? [String] ?? []).contains(kAXPressAction) else {
+              allowed, contextWindow.map({ focusMatches(app,$0) }) ?? !sourceButton else {
             throw DiscoveryError.refused("fresh enabled supported owned action: " + name)
         }
         let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
         actions.append(["name": name, "role": beforeRole, "labels": beforeLabels,
-                        "enabled": enabled, "supported": supported, "result": result.rawValue, "pid": pid])
+                        "enabled": enabled, "supported": supported, "result": result.rawValue, "pid": pid, "sourceButtonPolicy": sourceButton])
         guard result == .success else { throw DiscoveryError.action(result.rawValue) }
     }
     @MainActor static func capture(_ app: NSRunningApplication, _ name: String, target: AXUIElement? = nil) async throws {
@@ -149,6 +160,267 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
                        "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined(),
                        "method": "SCScreenshotManager.desktopIndependentWindow", "permissionRequested": false])
     }
+    @MainActor static func ownedWindow(_ app: NSRunningApplication, title: String) throws -> AXUIElement {
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        let windows = attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        let matches = windows.filter { text($0, kAXRoleAttribute) == kAXWindowRole && text($0, kAXTitleAttribute) == title }
+        guard matches.count == 1 else { throw DiscoveryError.refused("unique owned window " + title) }
+        return matches[0]
+    }
+    @MainActor static func windowTree(_ app: NSRunningApplication, _ window: AXUIElement) throws -> [AXUIElement] {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(window, &pid) == .success, pid == app.processIdentifier else { throw DiscoveryError.refused("window PID") }
+        let result = nodes(app, roots: [window])
+        guard lastTraversalComplete else { throw DiscoveryError.refused("incomplete owned subtree") }
+        return result
+    }
+    @MainActor static func focusMatches(_ app: NSRunningApplication, _ window: AXUIElement) -> Bool {
+        guard app.isActive, NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              let focused = attribute(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute),
+              CFGetTypeID(focused) == AXUIElementGetTypeID() else { return false }
+        return CFEqual(focused, window)
+    }
+    @MainActor static func openMenu(_ app: NSRunningApplication, parent: String, item: String, url: URL, hash: String) async throws {
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        guard let menu = attribute(root, kAXMenuBarAttribute), CFGetTypeID(menu) == AXUIElementGetTypeID() else { throw DiscoveryError.refused("native menu bar") }
+        let bar = unsafeBitCast(menu, to: AXUIElement.self)
+        func parentItem() throws -> AXUIElement {
+            let children = attribute(bar, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            let matches = children.filter { text($0, kAXRoleAttribute) == kAXMenuBarItemRole && text($0, kAXTitleAttribute) == parent }
+            guard matches.count == 1 else { throw DiscoveryError.refused("unique native menu " + parent) }
+            return matches[0]
+        }
+        try press(parentItem(), app: app, name: "menu-" + parent, expectedURL: url, expectedHash: hash)
+        await pause(150)
+        let branch = nodes(app, roots: [try parentItem()])
+        guard lastTraversalComplete else { throw DiscoveryError.refused("incomplete native menu") }
+        let items = branch.filter { text($0, kAXRoleAttribute) == kAXMenuItemRole && text($0, kAXTitleAttribute) == item }
+        guard items.count == 1 else { throw DiscoveryError.refused("unique menu item " + item) }
+        try press(items[0], app: app, name: item, expectedURL: url, expectedHash: hash)
+    }
+    @MainActor static func manager(_ app: NSRunningApplication, url: URL, hash: String) async throws -> AXUIElement {
+        let readyDeadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while ContinuousClock.now < readyDeadline {
+            let root = AXUIElementCreateApplication(app.processIdentifier)
+            if app.isActive, NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+               let bar = attribute(root,kAXMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID(),
+               (attribute(unsafeBitCast(bar,to:AXUIElement.self),kAXChildrenAttribute) as? [AXUIElement] ?? []).contains(where: { text($0,kAXTitleAttribute) == "Extensions" }) { break }
+            await pause()
+        }
+        try await openMenu(app, parent: "Extensions", item: "Manage Extensions…", url: url, hash: hash)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+        while ContinuousClock.now < deadline && !app.isTerminated {
+            if let window = try? ownedWindow(app, title: "Settings"), let tree = try? windowTree(app, window),
+               tree.contains(where: { labels($0).contains("Extensions") }),
+               tree.contains(where: { text($0, kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Open Web Store") }) {
+                return window
+            }
+            await pause()
+        }
+        throw DiscoveryError.timeout("ordinary extension manager")
+    }
+    @MainActor static func liveCustomButton(_ app: NSRunningApplication, window: AXUIElement, title: String) throws -> AXUIElement {
+        guard focusMatches(app, window) else { throw DiscoveryError.refused("focused owned Settings window") }
+        let tree = try windowTree(app, window)
+        let buttons = tree.filter { text($0, kAXRoleAttribute) == kAXButtonRole && labels($0).contains(title) }
+        guard buttons.count == 1 else { throw DiscoveryError.refused("unique source button " + title) }
+        return buttons[0]
+    }
+    @MainActor static func keyboard(_ key: CGKeyCode, flags: CGEventFlags = [], app: NSRunningApplication, url: URL, hash: String, window: AXUIElement, field: AXUIElement? = nil) throws {
+        guard app.bundleURL?.standardizedFileURL == url.standardizedFileURL, app.bundleIdentifier == "com.ardia.browser",
+              let executable = app.executableURL, (try self.hash(executable)) == hash,
+              focusMatches(app,window), field.map({ focused in
+                  guard let raw = attribute(AXUIElementCreateApplication(app.processIdentifier),kAXFocusedUIElementAttribute),CFGetTypeID(raw) == AXUIElementGetTypeID() else { return false }
+                  return CFEqual(raw,focused)
+              }) ?? true,
+              let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else { throw DiscoveryError.refused("owned keyboard context") }
+        down.flags = flags; up.flags = flags
+        down.postToPid(app.processIdentifier); up.postToPid(app.processIdentifier)
+        actions.append(["name": "ordinary-keyboard", "keyCode": key, "flags": flags.rawValue, "pid": app.processIdentifier])
+    }
+    @MainActor static func popupMenu(_ app: NSRunningApplication) -> AXUIElement? {
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        var candidates = (attribute(root,kAXChildrenAttribute) as? [AXUIElement] ?? []).filter { text($0,kAXRoleAttribute) == kAXMenuRole }
+        if let raw = attribute(root,kAXFocusedUIElementAttribute),CFGetTypeID(raw) == AXUIElementGetTypeID() {
+            var current = unsafeBitCast(raw,to:AXUIElement.self)
+            var menu:AXUIElement?, hasBar = false
+            for _ in 0..<12 {
+                let role = text(current,kAXRoleAttribute)
+                if role == kAXMenuRole && menu == nil { menu = current }
+                if [kAXMenuBarRole,kAXMenuBarItemRole].contains(role) { hasBar = true;break }
+                guard let parent = attribute(current,kAXParentAttribute),CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+                current = unsafeBitCast(parent,to:AXUIElement.self)
+            }
+            if let menu, !hasBar, !candidates.contains(where: { CFEqual($0,menu) }) { candidates.append(menu) }
+        }
+        candidates = candidates.filter { menu in
+            var pid:pid_t = 0;let frame = frameEvidence(menu)
+            return AXUIElementGetPid(menu,&pid) == .success && pid == app.processIdentifier &&
+                (frame["width"] as? Double ?? 0)>0 && (frame["height"] as? Double ?? 0)>0
+        }
+        return candidates.count == 1 ? candidates[0] : nil
+    }
+    @MainActor static func goToFolderField(_ app: NSRunningApplication, panel: AXUIElement) throws -> AXUIElement {
+        guard focusMatches(app,panel) else { throw DiscoveryError.refused("focused picker for GoToFolder") }
+        let sheets = try windowTree(app,panel).filter { element in
+            guard text(element,kAXRoleAttribute) == kAXSheetRole else { return false }
+            let branch = nodes(app,roots:[element])
+            return lastTraversalComplete && branch.contains { labels($0).contains { ["Go to the folder:","Go to Folder"].contains($0) } }
+        }
+        guard sheets.count == 1,let raw = attribute(AXUIElementCreateApplication(app.processIdentifier),kAXFocusedUIElementAttribute),
+              CFGetTypeID(raw) == AXUIElementGetTypeID() else { throw DiscoveryError.refused("owned GoToFolder sheet/focus") }
+        let field = unsafeBitCast(raw,to:AXUIElement.self)
+        let branch = nodes(app,roots:sheets)
+        guard lastTraversalComplete,branch.contains(where:{CFEqual($0,field)}),
+              [kAXTextFieldRole,kAXComboBoxRole].contains(text(field,kAXRoleAttribute)) else { throw DiscoveryError.refused("focused field within GoToFolder sheet") }
+        return field
+    }
+    @MainActor static func picker(_ app: NSRunningApplication) -> AXUIElement? {
+        let root = AXUIElementCreateApplication(app.processIdentifier)
+        let windows = attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        let matches = windows.filter { window in
+            guard let tree = try? windowTree(app, window) else { return false }
+            return tree.contains { labels($0).contains("Choose an extension folder (with a manifest.json)") } &&
+                tree.contains { text($0, kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Select") }
+        }
+        return matches.count == 1 ? matches[0] : nil
+    }
+    @MainActor static func promptContainer(_ app: NSRunningApplication, window: AXUIElement) throws -> AXUIElement? {
+        let tree = try windowTree(app, window)
+        let add = tree.filter { text($0, kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Add Extension") }
+        guard add.count <= 1 else { throw DiscoveryError.refused("ambiguous Add Extension dialog") }
+        guard add.count == 1 else { return nil }
+        var current = add[0]
+        for _ in 0..<12 {
+            guard let parent = attribute(current, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+            current = unsafeBitCast(parent, to: AXUIElement.self)
+            if text(current, kAXRoleAttribute) == kAXWindowRole { return nil }
+            let descendants = nodes(app, roots: [current])
+            guard lastTraversalComplete else { return nil }
+            if descendants.count <= 250 && descendants.contains(where: { labels($0).contains("Add “uBlock Origin”?") }) &&
+               descendants.contains(where: { labels($0).contains("It can:") }) &&
+               descendants.contains(where: { labels($0).contains("Loaded from " + originalFolder.path) }) {
+                let texts = descendants.filter { [kAXTextAreaRole,kAXStaticTextRole].contains(text($0, kAXRoleAttribute)) }
+                    .flatMap(labels).filter { !$0.isEmpty }
+                guard texts.contains(where: { value in
+                    let lower = value.lowercased()
+                    return lower.contains("read") && (lower.contains("data") || lower.contains("website"))
+                }) else { return nil }
+                permissionTexts = texts
+                return current
+            }
+        }
+        return nil
+    }
+    @MainActor static func originalInstalled(_ app: NSRunningApplication, window: AXUIElement) throws -> Bool {
+        let tree = try windowTree(app,window)
+        var rows:[AXUIElement] = []
+        for label in tree where [kAXTextAreaRole,kAXStaticTextRole].contains(text(label,kAXRoleAttribute)) && labels(label).contains(where:{$0.contains("uBlock Origin")}) {
+            var current = label
+            for _ in 0..<10 {
+                let part = nodes(app,roots:[current]);guard lastTraversalComplete else { throw DiscoveryError.refused("incomplete original row") }
+                let values = part.filter { [kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) }.map { text($0,kAXValueAttribute) }
+                let switches = part.filter { [kAXCheckBoxRole,"AXSwitch"].contains(text($0,kAXRoleAttribute)) }
+                let toggles = switches.map { (attribute($0,kAXValueAttribute) as? NSNumber)?.intValue ?? -1 }
+                if part.count<=100 && referenceOriginalRowMatches(textValues:values,toggleValues:toggles) {
+                    if !rows.contains(where:{CFEqual($0,switches[0])}) { rows.append(switches[0]) }
+                    break
+                }
+                guard let parent = attribute(current,kAXParentAttribute),CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+                current = unsafeBitCast(parent,to:AXUIElement.self)
+                if text(current,kAXRoleAttribute) == kAXWindowRole { break }
+            }
+        }
+        return rows.count == 1
+    }
+    @MainActor static func installUIAbsent(_ app:NSRunningApplication,window:AXUIElement) throws -> Bool {
+        let tree = try windowTree(app,window)
+        return !tree.contains { element in
+            labels(element).contains { $0 == "Add “uBlock Origin”?" || $0 == "Couldn't add the extension" } ||
+                text(element,kAXRoleAttribute) == kAXButtonRole && labels(element).contains { ["Add Extension","Adding…"].contains($0) }
+        }
+    }
+    @MainActor static func originalInstall(_ app: NSRunningApplication, url: URL, hash: String) async throws {
+        let window = try await manager(app, url: url, hash: hash)
+        try check(actions.suffix(2).count == 2, "extensions-menu-actionable")
+        try snapshot(app,"extensions-before"); try await capture(app,"extensions-before",target:window)
+        try check(true,"extension-manager-open")
+        let before = try windowTree(app,window)
+        try check(!before.flatMap(labels).contains(where: { $0.contains("1.77.4") }),"original-package-not-already-present")
+        let headings = before.filter { [kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) && labels($0).contains("Extensions") }
+        guard headings.count == 1 else { throw DiscoveryError.refused("unique Extensions heading") }
+        let headingFrame = frameEvidence(headings[0])
+        let center = (headingFrame["y"] as? Double ?? -.infinity) + (headingFrame["height"] as? Double ?? 0)/2
+        let more = before.filter { element in
+            guard text(element,kAXRoleAttribute) == kAXButtonRole && labels(element).contains("More") else { return false }
+            let frame = frameEvidence(element)
+            let y = (frame["y"] as? Double ?? .infinity) + (frame["height"] as? Double ?? 0)/2
+            return abs(y-center) <= 12 && (frame["x"] as? Double ?? -.infinity) > (headingFrame["x"] as? Double ?? .infinity)
+        }
+        guard more.count == 1, focusMatches(app,window) else { throw DiscoveryError.refused("unique live Extensions More") }
+        guard popupMenu(app) == nil else { throw DiscoveryError.refused("preexisting popup") }
+        try press(more[0],app:app,name:"Extensions More",expectedURL:url,expectedHash:hash,sourceButton:true,contextWindow:window)
+        await pause(150); try snapshot(app,"unpacked-menu")
+        let popupDeadline = ContinuousClock.now.advanced(by:.seconds(3))
+        var popup:AXUIElement?
+        while ContinuousClock.now < popupDeadline { popup = popupMenu(app);if popup != nil { break };await pause() }
+        guard let popup else { throw DiscoveryError.refused("new visible More popup menu") }
+        let items = nodes(app,roots:[popup]).filter { text($0,kAXRoleAttribute) == kAXMenuItemRole && text($0,kAXTitleAttribute) == "Load Unpacked Extension…" }
+        guard lastTraversalComplete, items.count == 1 else { throw DiscoveryError.refused("unique Load Unpacked within More popup") }
+        try press(items[0],app:app,name:"Load Unpacked Extension…",expectedURL:url,expectedHash:hash)
+        try check(true,"load-unpacked-menu")
+        let deadline = ContinuousClock.now.advanced(by:.seconds(15))
+        var panel: AXUIElement?
+        while ContinuousClock.now < deadline { panel = picker(app); if panel != nil { break }; await pause() }
+        try snapshot(app,"ordinary-picker")
+        guard let panel, focusMatches(app,panel) else { throw DiscoveryError.refused("owned ordinary folder picker") }
+        try await capture(app,"ordinary-picker",target:panel);try check(true,"ordinary-folder-picker")
+        try keyboard(5,flags:[.maskCommand,.maskShift],app:app,url:url,hash:hash,window:panel)
+        let goDeadline = ContinuousClock.now.advanced(by:.seconds(5))
+        var goField:AXUIElement?
+        while ContinuousClock.now < goDeadline { goField = try? goToFolderField(app,panel:panel);if goField != nil { break };await pause() }
+        guard goField != nil else { throw DiscoveryError.refused("ordinary GoToFolder readiness") }
+        let field = try goToFolderField(app,panel:panel)
+        var fieldPID:pid_t = 0;var settable = DarwinBoolean(false)
+        guard app.bundleURL?.standardizedFileURL == url.standardizedFileURL,let executable = app.executableURL,(try self.hash(executable)) == hash,
+              AXUIElementGetPid(field,&fieldPID) == .success,fieldPID == app.processIdentifier,focusMatches(app,panel),
+              AXUIElementIsAttributeSettable(field,kAXValueAttribute as CFString,&settable) == .success,settable.boolValue else { throw DiscoveryError.refused("owned GoToFolder path input") }
+        let immediate = try goToFolderField(app,panel:panel)
+        guard CFEqual(field,immediate),AXUIElementSetAttributeValue(immediate,kAXValueAttribute as CFString,originalFolder.path as CFString) == .success,
+              text(immediate,kAXValueAttribute) == originalFolder.path else { throw DiscoveryError.refused("GoToFolder path write") }
+        actions.append(["name":"set-owned-GoToFolder-path","pid":fieldPID,"path":originalFolder.path])
+        try snapshot(app,"original-folder-input")
+        let returnField = try goToFolderField(app,panel:panel)
+        guard text(returnField,kAXValueAttribute) == originalFolder.path else { throw DiscoveryError.refused("GoToFolder path before Return") }
+        try keyboard(36,app:app,url:url,hash:hash,window:panel,field:returnField)
+        await pause(500)
+        guard let freshPanel = picker(app),focusMatches(app,freshPanel) else { throw DiscoveryError.refused("fresh ordinary picker") }
+        let selects = try windowTree(app,freshPanel).filter { text($0,kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Select") }
+        guard selects.count == 1 else { throw DiscoveryError.refused("unique native Select") }
+        try press(selects[0],app:app,name:"Select original folder",expectedURL:url,expectedHash:hash,contextWindow:freshPanel)
+        let promptDeadline = ContinuousClock.now.advanced(by:.seconds(20))
+        var prompt:AXUIElement?
+        while ContinuousClock.now < promptDeadline { prompt = try promptContainer(app,window:window);if prompt != nil { break };await pause() }
+        try snapshot(app,"original-permissions")
+        try check(prompt != nil,"unchanged-original-folder-selected")
+        try await capture(app,"original-permissions",target:window)
+        try check(!permissionTexts.isEmpty,"original-permission-prompt")
+        guard let freshPrompt = try promptContainer(app,window:window),focusMatches(app,window) else { throw DiscoveryError.refused("fresh original named permission dialog") }
+        let promptTree = nodes(app,roots:[freshPrompt])
+        let add = promptTree.filter { text($0,kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Add Extension") }
+        guard lastTraversalComplete,add.count == 1 else { throw DiscoveryError.refused("unique Add within fresh original prompt") }
+        try press(add[0],app:app,name:"Add original uBlock Extension",expectedURL:url,expectedHash:hash,sourceButton:true,contextWindow:window)
+        let installDeadline = ContinuousClock.now.advanced(by:.seconds(30))
+        var installed = false
+        while ContinuousClock.now < installDeadline {
+            installed = try originalInstalled(app,window:window)
+            if installed { if try installUIAbsent(app,window:window) { break } }
+            installed = false;await pause()
+        }
+        try snapshot(app,"original-installed");try await capture(app,"original-installed",target:window)
+        try check(installed,"original-install-completed")
+    }
     @MainActor static func shutdown(_ app: NSRunningApplication) async -> Bool {
         if app.isTerminated { return false }
         let accepted = app.terminate()
@@ -166,7 +438,7 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true; configuration.promptsUserIfNeeded = false
         configuration.environment = ["DO_NOT_TRACK": "1", "ARDIA_TELEMETRY": "0"]
-        let app: NSRunningApplication = try await withCheckedThrowingContinuation { continuation in
+        var app: NSRunningApplication = try await withCheckedThrowingContinuation { continuation in
             NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in
                 if let app { continuation.resume(returning: app) }
                 else { continuation.resume(throwing: error ?? DiscoveryError.refused("launch failed")) }
@@ -222,6 +494,27 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         try check(settingsWindow != nil, "normal-settings-open")
         try await capture(app, "normal-settings", target: settingsWindow)
         try check(images.count == 2, "settings-capture")
+        try await originalInstall(app,url:url,hash:expectedHash)
+        try check(await shutdown(app) && app.isTerminated,"normal-first-shutdown")
+        app = try await withCheckedThrowingContinuation { continuation in
+            NSWorkspace.shared.openApplication(at:url,configuration:configuration) { app,error in
+                if let app { continuation.resume(returning:app) }
+                else { continuation.resume(throwing:error ?? DiscoveryError.refused("normal relaunch")) }
+            }
+        }
+        guard let relaunchedExecutable = app.executableURL else { throw DiscoveryError.refused("relaunch executable") }
+        try check(app.bundleURL?.standardizedFileURL == url.standardizedFileURL && app.bundleIdentifier == "com.ardia.browser" &&
+                  (try hash(relaunchedExecutable)) == expectedHash,"matching-relaunch")
+        application = app
+        let restored = try await manager(app,url:url,hash:expectedHash)
+        let restoreDeadline = ContinuousClock.now.advanced(by:.seconds(20))
+        var restoredOriginal = false
+        while ContinuousClock.now < restoreDeadline {
+            restoredOriginal = try originalInstalled(app,window:restored)
+            if restoredOriginal { break };await pause()
+        }
+        try snapshot(app,"original-restored");try await capture(app,"original-restored",target:restored)
+        try check(restoredOriginal,"original-install-restored")
         try check(AXIsProcessTrusted() == beforeAX && CGPreflightScreenCaptureAccess() == beforeScreen, "permission-unchanged")
         let normal = await shutdown(app)
         try check(normal && app.isTerminated, "normal-shutdown")
@@ -230,9 +523,10 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         let environment = ProcessInfo.processInfo.environment
         guard environment["GITHUB_ACTIONS"] == "true", environment["RUNNER_OS"] == "macOS",
               let path = environment["ALCOVE_REFERENCE_APP"], let output = environment["ALCOVE_REFERENCE_OUTPUT"],
-              let expectedHash = environment["ALCOVE_REFERENCE_EXEC_SHA256"] else { exit(64) }
+              let expectedHash = environment["ALCOVE_REFERENCE_EXEC_SHA256"], let folder = environment["ALCOVE_REFERENCE_ORIGINAL_FOLDER"] else { exit(64) }
         let appURL = URL(fileURLWithPath: path).standardizedFileURL
         evidence = URL(fileURLWithPath: output, isDirectory: true).standardizedFileURL
+        originalFolder = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL
         NSApplication.shared.setActivationPolicy(.prohibited); setbuf(stdout, nil)
         Task { @MainActor in
             var errorText: String?
@@ -260,9 +554,9 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
             var cleanupTerminated = true
             if let app = application, !app.isTerminated { _ = await shutdown(app); cleanupTerminated = app.isTerminated }
             let result: [String: Any] = ["checks": checks, "error": errorText as Any? ?? NSNull(), "images": images,
-                "snapshots": snapshots, "actions": actions, "introFlowQualified": false, "originalUBOQualified": false, "ownedPID": application?.processIdentifier ?? -1,
+                "snapshots": snapshots, "actions": actions, "permissionTexts": permissionTexts, "introFlowQualified": false, "originalUBOQualified": false, "ownedPID": application?.processIdentifier ?? -1,
                 "cleanupTerminated": cleanupTerminated, "success": errorText == nil && cleanupTerminated,
-                "scope": "Normally signed upstream reference ordinary Settings discovery only; no intro, extension or Alcove host qualification"]
+                "scope": "Normally signed upstream reference ordinary original-uBlock installation and restart only; no intro, blocking, update delivery or Alcove host qualification"]
             do { try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
                     .write(to: evidence.appendingPathComponent("discovery.json"), options: .atomic) }
             catch { print("FAIL: evidence write", error); exit(2) }

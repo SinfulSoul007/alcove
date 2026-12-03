@@ -1,4 +1,4 @@
-name: Signed reference ordinary Settings
+name: Signed reference original uBlock unpacked install
 on:
   workflow_dispatch:
 permissions:
@@ -26,12 +26,13 @@ jobs:
           set -euo pipefail
           python3 scripts/check-reference-provenance.py
           python3 scripts/check-reference-observation.py
+          python3 scripts/check-reference-original-provenance.py
           python3 scripts/run-reference-browser-discovery.py
-      - name: Retain only verification records and owned Settings observations
+      - name: Retain only verification records and owned extension installation observations
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: signed-reference-settings-${{ github.run_id }}-${{ github.run_attempt }}
+          name: signed-reference-unpacked-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
@@ -39,4 +40,5 @@ jobs:
             .build/chromium-reference-host/*.json
             .build/chromium-reference-host/*.log
             .build/chromium-reference-host/ReferenceBrowserDiscovery
+            .build/chromium-reference-host/ReferenceActionPolicyChecks
             .build/chromium-reference-host/capture/*
