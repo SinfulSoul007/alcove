@@ -166,7 +166,7 @@ images = data.get('images',[])
 images_good = observation['imagesAuthenticated']
 extension_images = data.get('extensionImages',[])
 extension_checks = data.get('extensionChecks',[])
-required_extension_checks = ['restored-original-row-visible','original-details-open','original-options-control-visible','reference-welcome-completed','original-options-open']
+required_extension_checks = ['restored-original-row-visible','original-details-open','original-options-control-visible','reference-welcome-completed','normal-application-role-query','original-options-open']
 extension_good = (extension_checks == required_extension_checks and observation['extensionImagesAuthenticated']
     and isinstance(extension_images,list) and [x.get('file') for x in extension_images] == ['original-details.png','reference-welcome-outro.png','original-options.png'])
 observation_errors = cleanup['errors'] + observation['errors']

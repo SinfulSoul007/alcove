@@ -1157,6 +1157,21 @@ private struct OriginalPrompt {
         try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Open original extension options",captureName:"original-details",
                                      point:CGPoint(x:bf.midX,y:bf.midY),resolve:optionButton)
         try await completeReferenceWelcome(app,url:url,hash:hash)
+        let applicationAX=AXUIElementCreateApplication(app.processIdentifier)
+        guard let focusedRaw=attribute(applicationAX,kAXFocusedWindowAttribute),CFGetTypeID(focusedRaw)==AXUIElementGetTypeID() else {
+            throw DiscoveryError.refused("focused owned window before normal application role read")
+        }
+        let focusedWindow=unsafeBitCast(focusedRaw,to:AXUIElement.self)
+        var applicationPID:pid_t=0
+        guard ownerReady(app,window:focusedWindow,url:url,hash:hash),AXUIElementGetPid(applicationAX,&applicationPID) == .success,
+              applicationPID==app.processIdentifier else { throw DiscoveryError.refused("fresh matching application role query") }
+        var applicationRole:CFTypeRef?
+        let roleStatus=AXUIElementCopyAttributeValue(applicationAX,kAXRoleAttribute as CFString,&applicationRole)
+        let roleValue=applicationRole as? String ?? ""
+        actions.append(["name":"Normal application accessibility role query","method":"AXUIElementCopyAttributeValue",
+                        "attribute":kAXRoleAttribute,"status":roleStatus.rawValue,"value":roleValue,"pid":applicationPID,
+                        "readOnly":true,"permissionRequested":false])
+        try extensionCheck(roleStatus == .success && roleValue==kAXApplicationRole,"normal-application-role-query")
         let optionsDeadline=ContinuousClock.now.advanced(by:.seconds(20));var optionsWindow:AXUIElement?,webArea:AXUIElement?
         let wanted=["Filter lists","My filters","Trusted sites"]
         func dashboardVisible(_ area:AXUIElement,window:AXUIElement,windowID:CGWindowID? = nil) throws -> Bool {
