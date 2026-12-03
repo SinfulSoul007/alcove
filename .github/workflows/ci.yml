@@ -1,4 +1,4 @@
-name: Signed reference original saved-filter cold restart
+name: Signed reference normal role owner readiness
 on:
   workflow_dispatch:
 permissions:
@@ -35,7 +35,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: signed-reference-filter-restart-${{ github.run_id }}-${{ github.run_attempt }}
+          name: signed-reference-role-readiness-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14

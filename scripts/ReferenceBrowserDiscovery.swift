@@ -1568,13 +1568,27 @@ private struct OriginalPrompt {
                                      point:CGPoint(x:bf.midX,y:bf.midY),resolve:optionButton)
         if !coldRestart { try await completeReferenceWelcome(app,url:url,hash:hash) }
         let applicationAX=AXUIElementCreateApplication(app.processIdentifier)
-        guard let focusedRaw=attribute(applicationAX,kAXFocusedWindowAttribute),CFGetTypeID(focusedRaw)==AXUIElementGetTypeID() else {
-            throw DiscoveryError.refused("focused owned window before normal application role read")
+        let roleOwnerDeadline=ContinuousClock.now.advanced(by:.seconds(5))
+        var applicationPID:pid_t=0,roleOwnerReady=false,roleOwnerAttempts=0
+        var focusedStatus:AXError = .failure,pidStatus:AXError = .failure
+        while ContinuousClock.now<roleOwnerDeadline {
+            roleOwnerAttempts+=1
+            var focusedRaw:CFTypeRef?
+            focusedStatus=AXUIElementCopyAttributeValue(applicationAX,kAXFocusedWindowAttribute as CFString,&focusedRaw)
+            if focusedStatus == .success,let focusedRaw,CFGetTypeID(focusedRaw)==AXUIElementGetTypeID() {
+                let focusedWindow=unsafeBitCast(focusedRaw,to:AXUIElement.self)
+                pidStatus=AXUIElementGetPid(applicationAX,&applicationPID)
+                if ownerReady(app,window:focusedWindow,url:url,hash:hash),pidStatus == .success,applicationPID==app.processIdentifier {
+                    roleOwnerReady=true;break
+                }
+            }
+            await pause(50)
         }
-        let focusedWindow=unsafeBitCast(focusedRaw,to:AXUIElement.self)
-        var applicationPID:pid_t=0
-        guard ownerReady(app,window:focusedWindow,url:url,hash:hash),AXUIElementGetPid(applicationAX,&applicationPID) == .success,
-              applicationPID==app.processIdentifier else { throw DiscoveryError.refused("fresh matching application role query") }
+        actions.append(["name":"Normal application role owner readiness","coldRestart":coldRestart,"attempts":roleOwnerAttempts,
+                        "ready":roleOwnerReady,"focusedStatus":focusedStatus.rawValue,"pidStatus":pidStatus.rawValue,
+                        "pid":app.processIdentifier,"frontmostPID":NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1,
+                        "active":app.isActive,"readOnly":true])
+        guard roleOwnerReady else { throw DiscoveryError.timeout("fresh matching application role owner") }
         var applicationRole:CFTypeRef?
         let roleStatus=AXUIElementCopyAttributeValue(applicationAX,kAXRoleAttribute as CFString,&applicationRole)
         let roleValue=applicationRole as? String ?? ""
