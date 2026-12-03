@@ -393,6 +393,81 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
                         "windowUnderPointVerified":true,"controlUnderPointVerified":true,"hitLineage":hitEvidence,"supportedAXPressClaimed":false])
         await captureDisposableDisplay("after-input")
     }
+    @MainActor static func observePopupFocus(_ app:NSRunningApplication,window:AXUIElement,more:AXUIElement,url:URL,hash:String) {
+        let env=ProcessInfo.processInfo.environment
+        var windowPID:pid_t=0
+        guard env["GITHUB_ACTIONS"] == "true",env["RUNNER_OS"] == "macOS",env["RUNNER_ENVIRONMENT"] == "github-hosted",
+              app.isActive,NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              app.bundleURL?.standardizedFileURL == url.standardizedFileURL,
+              let executable=app.executableURL,(try? self.hash(executable)) == hash,
+              AXUIElementGetPid(window,&windowPID) == .success,windowPID == app.processIdentifier,
+              text(window,kAXTitleAttribute) == "Settings" else {
+            actions.append(["name":"Popup focus diagnostic unavailable","reason":"disposable runner and fresh active owner required"]);return
+        }
+        let deadline=ContinuousClock.now.advanced(by:.seconds(8))
+        func lineage(_ seed:AXUIElement) -> [[String:Any]] {
+            var current:AXUIElement?=seed,seen:[AXUIElement]=[],result:[[String:Any]]=[]
+            while let element=current,seen.count<8,ContinuousClock.now<deadline {
+                if seen.contains(where:{CFEqual($0,element)}) { break }
+                seen.append(element);AXUIElementSetMessagingTimeout(element,0.15)
+                var pid:pid_t=0
+                let pidStatus=AXUIElementGetPid(element,&pid)
+                var row:[String:Any]=["pid":pid,"pidStatus":pidStatus.rawValue,"role":text(element,kAXRoleAttribute),
+                    "labels":labels(element),"frame":frameEvidence(element),"enabled":enabledEvidence(element),"supported":actionEvidence(element)]
+                if let owner=NSRunningApplication(processIdentifier:pid) { row["bundleID"]=owner.bundleIdentifier ?? "" }
+                result.append(row)
+                guard let parent=attribute(element,kAXParentAttribute),CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+                current=unsafeBitCast(parent,to:AXUIElement.self)
+            }
+            return result
+        }
+        let root=AXUIElementCreateApplication(app.processIdentifier),system=AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(root,0.15)
+        guard AXUIElementSetMessagingTimeout(system,0.15) == .success else {
+            actions.append(["name":"Popup focus diagnostic unavailable","reason":"bounded system messaging timeout unavailable"]);return
+        }
+        // A system-wide object's timeout applies globally to this process.
+        // Restore the unchanged default before any install action can resume.
+        defer {
+            let reset=AXUIElementSetMessagingTimeout(system,0)
+            actions.append(["name":"Popup diagnostic global timeout reset","status":reset.rawValue])
+        }
+        var focused:[[String:Any]]=[]
+        for (scope,element) in [("application",root),("system",system)] where ContinuousClock.now<deadline {
+            var raw:CFTypeRef?
+            let status=AXUIElementCopyAttributeValue(element,kAXFocusedUIElementAttribute as CFString,&raw)
+            var row:[String:Any]=["scope":scope,"status":status.rawValue,"returned":raw != nil]
+            if let raw,CFGetTypeID(raw) == AXUIElementGetTypeID() { row["lineage"]=lineage(unsafeBitCast(raw,to:AXUIElement.self)) }
+            focused.append(row)
+        }
+        let frame=frameEvidence(more)
+        var samples:[[String:Any]]=[]
+        if let x=frame["x"] as? Double,let y=frame["y"] as? Double,
+           let width=frame["width"] as? Double,let height=frame["height"] as? Double,
+           [x,y,width,height].allSatisfy({$0.isFinite}),width>0,height>0 {
+            // Read-only probes derived from the authenticated 1024x768 display.
+            // These points never become action targets or acceptance evidence.
+            let points=[CGPoint(x:x+width/2,y:y+height/2),CGPoint(x:x+width/2+32,y:y+height/2+12),CGPoint(x:x+width/2+32,y:y+height/2+36)]
+            let windows=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+            for point in points where ContinuousClock.now<deadline {
+                var hit:AXUIElement?
+                let status=AXUIElementCopyElementAtPosition(system,Float(point.x),Float(point.y),&hit)
+                var row:[String:Any]=["point":["x":point.x,"y":point.y],"status":status.rawValue,"returned":hit != nil]
+                if let hit { row["lineage"]=lineage(hit) }
+                row["intersectingWindows"]=Array(windows.filter { info in
+                    guard let raw=info[kCGWindowBounds as String] as? NSDictionary,let rect=CGRect(dictionaryRepresentation:raw) else { return false }
+                    return rect.contains(point)
+                }.prefix(8)).map { info in
+                    Dictionary(uniqueKeysWithValues:[kCGWindowOwnerPID,kCGWindowNumber,kCGWindowLayer,kCGWindowBounds,kCGWindowOwnerName].compactMap { key in
+                        info[key as String].map { (key as String,$0) }
+                    })
+                }
+                samples.append(row)
+            }
+        }
+        actions.append(["name":"Popup focus and point diagnostic","focused":focused,"samples":samples,
+            "timeBudgetExpired":ContinuousClock.now>=deadline,"scope":"Read-only disposable GitHub-hosted display metadata; not action ownership or browser acceptance"])
+    }
     @MainActor static func popupMenu(_ app: NSRunningApplication) -> AXUIElement? {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         var candidates = (attribute(root,kAXChildrenAttribute) as? [AXUIElement] ?? []).filter { text($0,kAXRoleAttribute) == kAXMenuRole }
@@ -515,6 +590,7 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         guard more.count == 1, focusMatches(app,window) else { throw DiscoveryError.refused("unique live Extensions More") }
         guard popupMenu(app) == nil else { throw DiscoveryError.refused("preexisting popup") }
         try await clickExtensionsMore(app,window:window,url:url,hash:hash)
+        observePopupFocus(app,window:window,more:more[0],url:url,hash:hash)
         await pause(150); try snapshot(app,"unpacked-menu")
         let popupDeadline = ContinuousClock.now.advanced(by:.seconds(3))
         var popup:AXUIElement?
