@@ -17,6 +17,7 @@ private struct FolderInput { let sheet:AXUIElement;let field:AXUIElement }
     @MainActor static var originalFolder: URL!
     @MainActor static var lastTraversalComplete = false
     @MainActor static var permissionTexts: [String] = []
+    @MainActor static var lastPromptMatch: [String:Any] = [:]
     static func hash(_ url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -696,15 +697,27 @@ private struct FolderInput { let sheet:AXUIElement;let field:AXUIElement }
     @MainActor static func promptContainer(_ app: NSRunningApplication, window: AXUIElement) throws -> AXUIElement? {
         let tree = try windowTree(app, window)
         let add = tree.filter { text($0, kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Add Extension") }
+        lastPromptMatch=["reason":"Add control count","addControls":add.count,"windowNodes":tree.count]
         guard add.count <= 1 else { throw DiscoveryError.refused("ambiguous Add Extension dialog") }
         guard add.count == 1 else { return nil }
         var current = add[0]
+        var roles:[String]=[]
         for _ in 0..<12 {
-            guard let parent = attribute(current, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { return nil }
+            guard let parent = attribute(current, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else {
+                lastPromptMatch=["reason":"parent unavailable","roles":roles];return nil
+            }
             current = unsafeBitCast(parent, to: AXUIElement.self)
-            if text(current, kAXRoleAttribute) == kAXWindowRole { return nil }
+            var pid:pid_t=0
+            guard AXUIElementGetPid(current,&pid) == .success,pid == app.processIdentifier else {
+                lastPromptMatch=["reason":"parent owner mismatch","roles":roles];return nil
+            }
+            let role=text(current,kAXRoleAttribute);roles.append(role)
+            if role == kAXWindowRole {
+                lastPromptMatch=["reason":"window ancestor rejected","roles":roles,"sameAsExpectedWindow":CFEqual(current,window),"pid":pid];return nil
+            }
             let descendants = nodes(app, roots: [current])
-            guard lastTraversalComplete else { return nil }
+            guard lastTraversalComplete else { lastPromptMatch=["reason":"incomplete ancestor tree","roles":roles];return nil }
+            lastPromptMatch=["reason":"ancestor markers/count did not match","roles":roles,"descendants":descendants.count]
             if descendants.count <= 250 && descendants.contains(where: { labels($0).contains("Add “uBlock Origin”?") }) &&
                descendants.contains(where: { labels($0).contains("It can:") }) &&
                descendants.contains(where: { labels($0).contains("Loaded from " + originalFolder.path) }) {
@@ -713,8 +726,9 @@ private struct FolderInput { let sheet:AXUIElement;let field:AXUIElement }
                 guard texts.contains(where: { value in
                     let lower = value.lowercased()
                     return lower.contains("read") && (lower.contains("data") || lower.contains("website"))
-                }) else { return nil }
+                }) else { lastPromptMatch=["reason":"read-data warning absent","roles":roles];return nil }
                 permissionTexts = texts
+                lastPromptMatch=["reason":"matched","roles":roles,"descendants":descendants.count]
                 return current
             }
         }
@@ -831,8 +845,9 @@ private struct FolderInput { let sheet:AXUIElement;let field:AXUIElement }
         var prompt:AXUIElement?
         while ContinuousClock.now < promptDeadline { prompt = try promptContainer(app,window:window);if prompt != nil { break };await pause() }
         try snapshot(app,"original-permissions")
-        try check(prompt != nil,"unchanged-original-folder-selected")
+        actions.append(["name":"Original prompt final match observation","evidence":lastPromptMatch])
         try await capture(app,"original-permissions",target:window)
+        try check(prompt != nil,"unchanged-original-folder-selected")
         try check(!permissionTexts.isEmpty,"original-permission-prompt")
         guard let freshPrompt = try promptContainer(app,window:window),focusMatches(app,window) else { throw DiscoveryError.refused("fresh original named permission dialog") }
         let promptTree = nodes(app,roots:[freshPrompt])
