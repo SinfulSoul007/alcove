@@ -975,7 +975,7 @@ private struct OriginalPrompt {
         throw DiscoveryError.timeout("visible scroll target "+name)
     }
     @MainActor static func clickSourceControl(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String,
-                                              name:String,captureName:String,point:CGPoint,resolve:() throws -> AXUIElement?) async throws {
+                                              name:String,captureName:String,point:CGPoint,pageButton:Bool=false,resolve:() throws -> AXUIElement?) async throws {
         guard let first=try resolve(),let firstRect=rect(first),firstRect.contains(point),
               let image=(images+extensionImages).last(where:{$0["file"] as? String == captureName+".png"}),
               let windowID=image["ownedWindowID"] as? CGWindowID,image["ownedProcessID"] as? pid_t == app.processIdentifier else {
@@ -991,7 +991,7 @@ private struct OriginalPrompt {
             let enabled=enabledEvidence(element)
             let present=enabled["status"] as? Int32 == 0 && enabled["isBoolean"] as? Bool == true && enabled["boolean"] as? Bool == true
             let absent=[Int32(-25200),Int32(-25205)].contains(enabled["status"] as? Int32 ?? Int32.min) && enabled["hasRawValue"] as? Bool == false
-            guard present || absent else { throw DiscoveryError.refused("source control explicitly enabled or absent "+name) }
+            guard pageButton ? (present && firstRole==kAXButtonRole) : (present || absent) else { throw DiscoveryError.refused("source control explicitly enabled or absent "+name) }
             return element
         }
         func pointOwned(_ element:AXUIElement) -> Bool {
@@ -1022,15 +1022,21 @@ private struct OriginalPrompt {
         if names.contains(kAXPressAction),firstRole == kAXButtonRole {
             try press(firstFresh,app:app,name:name,expectedURL:url,expectedHash:hash,sourceButton:true,contextWindow:window);return
         }
-        guard names.isEmpty,pointOwned(firstFresh),CGPreflightPostEventAccess(),
+        func mayUsePointer(_ element:AXUIElement,_ supported:[String:Any]) -> Bool {
+            if !pageButton { return supported["status"] as? Int32 == 0 && (supported["names"] as? [String])?.isEmpty == true }
+            let enabled=enabledEvidence(element)
+            return referencePageButtonFallback(role:text(element,kAXRoleAttribute),enabledStatus:enabled["status"] as? Int32 ?? Int32.min,
+                isBoolean:enabled["isBoolean"] as? Bool == true,enabled:enabled["boolean"] as? Bool,
+                actionsStatus:supported["status"] as? Int32 ?? Int32.min,names:supported["names"] as? [String] ?? [])
+        }
+        guard mayUsePointer(firstFresh,supported),pointOwned(firstFresh),CGPreflightPostEventAccess(),
               let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
               let down=referenceSingleClickEvent(type:.leftMouseDown,point:point),let up=referenceSingleClickEvent(type:.leftMouseUp,point:point) else {
             throw DiscoveryError.refused("normal native click "+name)
         }
         move.post(tap:.cghidEventTap);await pause(60)
         let second=try fresh(),secondActions=actionEvidence(second)
-        guard secondActions["status"] as? Int32 == 0,(secondActions["names"] as? [String])?.isEmpty == true,
-              pointOwned(second),CGPreflightPostEventAccess() else { throw DiscoveryError.refused("source control changed before click "+name) }
+        guard mayUsePointer(second,secondActions),pointOwned(second),CGPreflightPostEventAccess() else { throw DiscoveryError.refused("source control changed before click "+name) }
         down.post(tap:.cghidEventTap);up.post(tap:.cghidEventTap)
         actions.append(["name":name,"method":"CGEvent.cghid.leftMouse","point":["x":point.x,"y":point.y],
                         "pid":app.processIdentifier,"windowID":windowID,"sent":true,"supportedAXPressClaimed":false])
@@ -1104,6 +1110,61 @@ private struct OriginalPrompt {
             }
         }
         throw DiscoveryError.timeout("normal reference welcome completion")
+    }
+    @MainActor static func originalFilterControls(_ app:NSRunningApplication,window:AXUIElement,dashboard:AXUIElement,installedID:String,url:URL,hash:String) async throws {
+        func button() throws -> AXUIElement? {
+            guard ownerReady(app,window:window,url:url,hash:hash),referenceOriginalDashboardURL(urlText(dashboard),installedID:installedID),
+                  (try windowTree(app,window)).contains(where:{CFEqual($0,dashboard)}) else { return nil }
+            let tree=try windowTree(app,dashboard)
+            let matches=tree.filter{text($0,kAXRoleAttribute)==kAXButtonRole && labels($0).contains("My filters")}
+            return matches.count==1 ? matches[0] : nil
+        }
+        guard let target=try button(),let bf=rect(target) else { throw DiscoveryError.refused("actual original My filters button") }
+        try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Open original My filters",captureName:"original-options",
+                                     point:CGPoint(x:bf.midX,y:bf.midY),pageButton:true,resolve:button)
+        let expected="chrome-extension://"+installedID+"/1p-filters.html"
+        let deadline=ContinuousClock.now.advanced(by:.seconds(15));var filterArea:AXUIElement?
+        while ContinuousClock.now<deadline {
+            guard ownerReady(app,window:window,url:url,hash:hash) else { throw DiscoveryError.refused("fresh My filters owner") }
+            let tree=try windowTree(app,dashboard)
+            let areas=tree.filter{text($0,kAXRoleAttribute)=="AXWebArea" && urlText($0)==expected}
+            if areas.count==1,let wf=rect(window),let frame=rect(areas[0]),wf.contains(frame),frame.width>=300,frame.height>=200 {
+                let contents=try windowTree(app,areas[0])
+                let applies=contents.filter{text($0,kAXRoleAttribute)==kAXButtonRole && labels($0).contains("Apply changes")}
+                if applies.count==1 { filterArea=areas[0];break }
+            }
+            await pause(150)
+        }
+        guard let filterArea else { throw DiscoveryError.timeout("actual original My filters iframe") }
+        extensionIdentity["myFiltersURL"]=urlText(filterArea)
+        try extensionCheck(true,"original-my-filters-open")
+        try snapshot(app,"original-my-filters");try await capture(app,"original-my-filters",target:window,extensionImage:true)
+        let ax=AXUIElementCreateApplication(app.processIdentifier)
+        guard let raw=attribute(ax,kAXFocusedUIElementAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { throw DiscoveryError.refused("focused original filter editor") }
+        let field=unsafeBitCast(raw,to:AXUIElement.self)
+        var current=field,seen:[AXUIElement]=[],roles:[String]=[],reachesFrame=false
+        for _ in 0..<32 {
+            var pid:pid_t=0
+            guard !seen.contains(where:{CFEqual($0,current)}),AXUIElementGetPid(current,&pid) == .success,pid==app.processIdentifier else { break }
+            seen.append(current);roles.append(text(current,kAXRoleAttribute))
+            if CFEqual(current,filterArea) { reachesFrame=true;break }
+            guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { break }
+            current=unsafeBitCast(raw,to:AXUIElement.self)
+        }
+        var settable=DarwinBoolean(false)
+        let settableStatus=AXUIElementIsAttributeSettable(field,kAXValueAttribute as CFString,&settable)
+        let role=text(field,kAXRoleAttribute),enabled=enabledEvidence(field)
+        let focused=attribute(field,kAXFocusedAttribute) as? Bool == true
+        actions.append(["name":"Original filter editor focus probe","role":role,"lineageRoles":roles,"reachesMyFiltersFrame":reachesFrame,
+                        "frame":frameEvidence(field),"enabled":enabled,"focused":focused,"DOMIdentifier":text(field,"AXDOMIdentifier"),
+                        "valueSettableStatus":settableStatus.rawValue,"valueSettable":settable.boolValue,
+                        "valueCharacters":text(field,kAXValueAttribute).count,"readOnly":true])
+        guard ownerReady(app,window:window,url:url,hash:hash),urlText(filterArea)==expected,reachesFrame,focused,
+              [kAXTextAreaRole,kAXTextFieldRole].contains(role),enabled["isBoolean"] as? Bool == true,enabled["boolean"] as? Bool == true else {
+            throw DiscoveryError.refused("original My filters focused editable control")
+        }
+        extensionIdentity["filterEditorFocused"]=true;extensionIdentity["filterEditorRole"]=role
+        try extensionCheck(true,"original-filter-editor-focused")
     }
     @MainActor static func originalOptions(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String) async throws {
         let scroll=try await reveal(app,window:window,url:url,hash:hash,name:"original installed row") { try originalRow(app,window:window)?.root }
@@ -1226,6 +1287,7 @@ private struct OriginalPrompt {
         extensionIdentity["dashboardControls"]=wanted;extensionIdentity["webAreaHitMatched"]=true
         extensionIdentity["optionsOwnedWindowID"]=windowID
         try extensionCheck(true,"original-options-open")
+        try await originalFilterControls(app,window:optionsWindow,dashboard:webArea,installedID:installedID,url:url,hash:hash)
     }
     @MainActor static func installUIAbsent(_ app:NSRunningApplication,window:AXUIElement) throws -> Bool {
         let tree = try windowTree(app,window)

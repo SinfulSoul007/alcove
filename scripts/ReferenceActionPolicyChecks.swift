@@ -235,7 +235,23 @@ import CoreGraphics
             let good=referenceWelcomeHeadingIndex(values)==wanted
             print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
         }
-        print("Reference action/row/geometry/window/event/popup/folder/prompt checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + promptCases.count + addGeometry.count + rowPoints.count + dashboardCases.count + wheelCases.count + scrollStatuses.count + welcomeCases.count + welcomeSelections.count + 1 - failures, "pass;", failures, "fail")
+        let pageButtons:[(String,String,Int32,Bool,Bool?,Int32,[String],Bool)]=[
+            ("observed-Myfilters-no-press-actions","AXButton",0,true,true,0,["AXShowMenu","AXScrollToVisible"],true),
+            ("owned-page-button-no-actions","AXButton",0,true,true,0,[],true),
+            ("disabled-page-button-rejected","AXButton",0,true,false,0,["AXShowMenu"],false),
+            ("missing-enabled-page-button-rejected","AXButton",-25205,false,nil,0,["AXShowMenu"],false),
+            ("nonboolean-enabled-page-button-rejected","AXButton",0,false,true,0,["AXShowMenu"],false),
+            ("foreign-role-not-page-button","AXUnknown",0,true,true,0,["AXShowMenu"],false),
+            ("unrecognized-page-action-rejected","AXButton",0,true,true,0,["AXDelete"],false),
+            ("unavailable-page-actions-rejected","AXButton",0,true,true,-25200,[],false),
+            ("real-press-not-HID-fallback","AXButton",0,true,true,0,["AXPress"],false),
+            ("duplicate-page-action-rejected","AXButton",0,true,true,0,["AXShowMenu","AXShowMenu"],false),
+        ]
+        for (name,role,enabledStatus,isBoolean,enabled,actionStatus,names,wanted) in pageButtons {
+            let good=referencePageButtonFallback(role:role,enabledStatus:enabledStatus,isBoolean:isBoolean,enabled:enabled,actionsStatus:actionStatus,names:names)==wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        print("Reference action/row/geometry/window/event/popup/folder/prompt checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + promptCases.count + addGeometry.count + rowPoints.count + dashboardCases.count + wheelCases.count + scrollStatuses.count + welcomeCases.count + welcomeSelections.count + pageButtons.count + 1 - failures, "pass;", failures, "fail")
         exit(failures == 0 ? 0 : 1)
     }
 }

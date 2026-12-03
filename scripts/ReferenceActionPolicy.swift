@@ -129,3 +129,7 @@ func referenceWelcomeHeadingIndex(_ values:[(Int,CGFloat)]) -> Int? {
           first.1==topY,values.filter({$0.1==topY}).count==1 else { return nil }
     return first.0
 }
+
+func referencePageButtonFallback(role:String,enabledStatus:Int32,isBoolean:Bool,enabled:Bool?,actionsStatus:Int32,names:[String]) -> Bool {
+    role=="AXButton" && enabledStatus==0 && isBoolean && enabled==true && actionsStatus==0 && Set(names).count==names.count && Set(names).isSubset(of:["AXShowMenu","AXScrollToVisible"])
+}

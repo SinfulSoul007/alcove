@@ -1,4 +1,4 @@
-name: Signed reference application role accessibility
+name: Signed reference original My filters controls
 on:
   workflow_dispatch:
 permissions:
@@ -33,7 +33,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: signed-reference-application-role-${{ github.run_id }}-${{ github.run_attempt }}
+          name: signed-reference-filter-controls-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
