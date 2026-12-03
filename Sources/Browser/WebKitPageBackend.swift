@@ -16,11 +16,11 @@ import BrowserCore
         context = PageContext(ownerID: store.pageBackendOwnerID, profileID: profile,
                               pageID: ObjectIdentifier(web), isPrivate: store.isPrivate)
         dataStoreID = ObjectIdentifier(web.configuration.websiteDataStore)
+        guard ownedView() != nil else { return nil }
     }
     private func ownedView() -> WKWebView? {
         guard let store, let web, !store.isShuttingDown,
-              store.isPageContextAvailable(context),
-              store.profileID(for: web) == context.profileID, !store.profileUnavailable(context.profileID),
+              store.isPageContextAvailable(context, web: web),
               ObjectIdentifier(web) == context.pageID,
               ObjectIdentifier(web.configuration.websiteDataStore) == dataStoreID else { return nil }
         return web
@@ -51,9 +51,16 @@ extension BrowserStore {
 
 @MainActor extension BrowserStore: PageBackendOwner {
     func isPageContextAvailable(_ context: PageContext) -> Bool {
+        let page = views.values.first(where: { ObjectIdentifier($0) == context.pageID }) ??
+            peekPages.values.first(where: { ObjectIdentifier($0.web) == context.pageID })?.web
+        guard let page else { return false }
+        return isPageContextAvailable(context, web: page)
+    }
+    func isPageContextAvailable(_ context: PageContext, web: WKWebView) -> Bool {
         guard !isShuttingDown, context.ownerID == pageBackendOwnerID,
-              context.isPrivate == isPrivate, !profileUnavailable(context.profileID) else { return false }
-        let page = (Array(views.values) + peekPages.values.map(\.web)).first { ObjectIdentifier($0) == context.pageID }
-        return page.flatMap { profileID(for: $0) } == context.profileID
+              context.isPrivate == isPrivate, ObjectIdentifier(web) == context.pageID,
+              profileID(for: web) == context.profileID, !profileUnavailable(context.profileID) else { return false }
+        let storageOwner = isPrivate ? self : metadataWriter
+        return storageOwner.matchesBoostWebsiteDataStore(web, profileID: context.profileID)
     }
 }

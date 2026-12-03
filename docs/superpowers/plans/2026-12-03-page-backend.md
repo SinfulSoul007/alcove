@@ -32,18 +32,18 @@
 Files: Sources/BrowserCore/PageBackend.swift; scripts/PageBackendChecks.swift; scripts/build.sh.
 Interfaces: PageContext, PageNavigationState, PageNavigationCommand, PageNavigationOperation, PageNavigationBackend, PageNavigation.perform.
 
-- [ ] Write checks for owner/profile/private/page change, late loading state, history unavailability and backend rejection; compile/run red.
-- [ ] Implement context/state/protocol and synchronous live-state routing; run all new checks green.
-- [ ] Add a focused test entry to the repository build script.
+- [x] Write checks for owner/profile/private/page change, late loading state, history unavailability and backend rejection; compile/run red.
+- [x] Implement context/state/protocol and synchronous live-state routing; run all new checks green.
+- [x] Add a focused test entry to the repository build script.
 
 ### Task2: Native adapters and navigation integration
 
 Files: Sources/Browser/BrowserPageBackend.swift; Sources/Browser/WebKitPageBackend.swift; Sources/Browser/ChromiumPageBackend.swift; BrowserStore.swift; BrowserSidebar.swift; BrowserAppDelegate.swift; QuickBrowseActions.swift.
 Interfaces: BrowserPageBackend.nativeView/engine; BrowserStore.pageBackend(for:), primaryPageBackend; AppDelegate.activePageBackend.
 
-- [ ] Add weak WebKit adapter with existing profile/data-store and shutdown guards.
-- [ ] Add conditional Chromium adapter using actual pinned tab/profile/owner membership and navigation APIs.
-- [ ] Route sidebar/menu/quick navigation through freshly resolved page backends.
+- [x] Add weak WebKit adapter with existing profile/data-store and shutdown guards.
+- [x] Add conditional Chromium adapter using actual pinned tab/profile/owner membership and navigation APIs.
+- [x] Route sidebar/menu/quick navigation through freshly resolved page backends.
 - [ ] Compile existing app and compile Chromium-enabled adapter against authenticated header; run core/regression checks.
 
 ### Task3: Review and native regression validation
@@ -53,3 +53,5 @@ Files: diagnostic workflow/receipts as needed; no public release or default engi
 - [ ] Fresh read-only review; fix material findings and verify.
 - [ ] Commit/push isolated branch and run applicable full repository/native regressions on disposable GitHub-hosted Macs.
 - [ ] Authenticate terminal evidence, record remaining runtime/migration/visual gates.
+
+Verification status: initial114existingmodelchecks and14newroutingchecks pass; the full product and actual Chromium adapter compiled locally. NativeCI47218176134 reproduced14checks/4storagefailures as expected;49Chromiumcompilerinputs and580trackedsourcefiles authenticated. The storage-owner fix and a15thactualdeallocation check compile; fixed native/runtime and full regression qualification remain pending.

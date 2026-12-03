@@ -10,11 +10,11 @@ import BrowserCore
         if ProcessInfo.processInfo.environment["ALCOVE_CHECK_STORE_RECOVERY"] == "1" {
             exit(await owned.cleanup() ? 0 : 1)
         }
-        let failures = try runChecks(owned)
+        let failures = try await runChecks(owned)
         let cleaned = await owned.cleanup()
         exit(failures == 0 && cleaned ? 0 : 1)
     }
-    @MainActor private static func runChecks(_ owned: OwnedWebsiteStores) throws -> Int {
+    @MainActor private static func runChecks(_ owned: OwnedWebsiteStores) async throws -> Int {
         var failures = 0, checks = 0
         func check(_ value: Bool, _ name: String) {
             checks += 1; if !value { failures += 1 }
@@ -78,6 +78,21 @@ import BrowserCore
         let namedWeb = store.view(for: store.selectedID!)
         check(store.pageBackend(for: namedWeb)?.navigationSnapshot?.context.profileID == named,
               "A named profile's matching real website store remains usable")
+        var retainedAdapter: (any BrowserPageBackend)?
+        weak var releasedOwner: BrowserStore?
+        weak var releasedView: WKWebView?
+        autoreleasepool {
+            let retiring = BrowserStore(isPrivate: true, dataRoot: root.appendingPathComponent("release"), keyProvider: { _ in key })
+            let retiringID = retiring.selectedID!, retiringView = retiring.view(for: retiringID)
+            retainedAdapter = retiring.pageBackend(for: retiringView)
+            releasedOwner = retiring; releasedView = retiringView
+            retiring.discardView(retiringID); retiring.shutdown()
+        }
+        for _ in 0..<500 where releasedOwner != nil || releasedView != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        check(retainedAdapter != nil && releasedOwner == nil && releasedView == nil && retainedAdapter?.nativeView == nil,
+              "Retaining an adapter does not retain its closed native page or browser owner")
         destination.shutdown()
         check(moved.navigationSnapshot == nil && moved.nativeView == nil, "Shutdown revokes a retained concrete page adapter")
         print("\(checks) native checks, \(failures) failures")

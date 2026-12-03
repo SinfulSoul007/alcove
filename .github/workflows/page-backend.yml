@@ -81,7 +81,13 @@ jobs:
           set -o pipefail
           mkdir -p .build/page-backend-evidence
           git rev-parse HEAD > .build/page-backend-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/page-backend-evidence/source-before.sha256
           bash scripts/build.sh test 2>&1 | tee .build/page-backend-evidence/full.log
+      - name: Verify full-suite source stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/page-backend-evidence/source-before.sha256 > .build/page-backend-evidence/source-after.log
+          git diff --exit-code
       - name: Retain regression evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
