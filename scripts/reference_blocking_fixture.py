@@ -62,6 +62,8 @@ import json
 from pathlib import Path
 import secrets
 import threading
+import socketserver
+import time
 
 PAGE='''<!doctype html><meta charset="utf-8"><title>Alcove blocking fixture</title>
 <style>body{margin:24px;font:18px system-ui}#marker{display:block;min-height:24px;padding:12px;background:#efd}pre{white-space:pre-wrap}</style>
@@ -128,6 +130,14 @@ class _Session:
             row['reports'].append(copy.deepcopy(report));self.save();return 200
 
 
+class _LoopbackHTTPServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # HTTPServer's reverse lookup is unnecessary for this literal-only fixture.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name='127.0.0.1'
+        self.server_port=self.server_address[1]
+
+
 def create_server(state_path,nonce=None):
     class Handler(BaseHTTPRequestHandler):
         def send(self,status,body=b'',kind='text/plain; charset=utf-8'):
@@ -170,7 +180,7 @@ def create_server(state_path,nonce=None):
             except (ValueError,UnicodeError):self.send(400);return
             self.send(session.accept(parts[3],report))
         def log_message(self,*_args):pass
-    server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+    server=_LoopbackHTTPServer(('127.0.0.1',0),Handler)
     try:server.session=_Session(state_path,nonce or secrets.token_hex(16),server.server_port)
     except BaseException:server.server_close();raise
     return server
@@ -178,6 +188,9 @@ def create_server(state_path,nonce=None):
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--state-file',required=True,type=Path);args=parser.parse_args()
-    with create_server(args.state_file) as server:server.serve_forever(poll_interval=.1)
+    started=time.monotonic();print(json.dumps({'stage':'creating-loopback-server'}),flush=True)
+    with create_server(args.state_file) as server:
+        print(json.dumps({'stage':'fixture-ready','seconds':time.monotonic()-started,'port':server.server_port}),flush=True)
+        server.serve_forever(poll_interval=.1)
 
 if __name__=='__main__':main()

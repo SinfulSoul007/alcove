@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from reference_blocking_fixture import create_server, qualify_phase
 from check_reference_blocking_fixture import NONCE, evidence
 
@@ -21,6 +22,11 @@ class FixtureWire(unittest.TestCase):
         try:
             conn.request(method,path,body=body,headers=headers or {});r=conn.getresponse();return r.status,dict(r.headers),r.read()
         finally:conn.close()
+    def test_loopback_binding_has_no_reverse_dns_dependency(self):
+        with patch('socket.getfqdn',side_effect=AssertionError('loopback must not reverse-resolve')):
+            with self.running() as (s,p):
+                self.assertEqual(s.server_name,'127.0.0.1')
+                self.assertEqual(self.request(s,f'/resource/{NONCE}/filtered/target.js')[0],200)
     def test_target_always_served_even_in_filtered_phase(self):
         with self.running() as (s,p):
             status,headers,body=self.request(s,f'/resource/{NONCE}/filtered/target.js')

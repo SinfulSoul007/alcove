@@ -153,6 +153,7 @@ timed_out = False
 fixture_state=ROOT/'fixture-state.json'
 fixture_reaped=False
 with (ROOT/'fixture.log').open('wb') as fixture_log:
+    fixture_started=time.monotonic()
     fixture_process=subprocess.Popen([sys.executable,'scripts/reference_blocking_fixture.py','--state-file',str(fixture_state)],
         stdout=fixture_log,stderr=subprocess.STDOUT,start_new_session=True)
     try:
@@ -161,6 +162,7 @@ with (ROOT/'fixture.log').open('wb') as fixture_log:
             assert fixture_process.poll() is None,'owned fixture exited before readiness'
             time.sleep(.05)
         assert fixture_state.exists() and not fixture_state.is_symlink(),'owned fixture readiness'
+        fixture_readiness=time.monotonic()-fixture_started
         with (ROOT/'native.log').open('wb') as log:
             child = subprocess.Popen([str(observer)],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
             try:
@@ -221,7 +223,7 @@ receipt = dict(source=source,upstreamAppSource='2763e843ef099bfe511a3278ace3142f
                extensionChecks=extension_checks,extensionImages=extension_images,extensionImagesAuthenticated=observation['extensionImagesAuthenticated'],
                extensionIdentity=data.get('extensionIdentity',{}),originalOptionsQualified=good,
                originalBlockingQualified=good,fixtureState=fixture_after,fixtureStateSHA256=fixture_observation['sha256'],fixtureObservationErrors=fixture_observation['errors'],
-               fixturePhaseQualification=fixture_phase_qualification,fixtureReaped=fixture_reaped,fixtureExit=fixture_exit,
+               fixturePhaseQualification=fixture_phase_qualification,fixtureReaped=fixture_reaped,fixtureExit=fixture_exit,fixtureReadinessSeconds=fixture_readiness,
                good=good,alcoveRuntimeQualified=False,originalUBOQualified=False,introFlowQualified=False,ordinaryOriginalUBOInstalled='original-install-completed' in native_checks,
                originalPackageSHA256=original_digest,originalMemberCount=len(original_inputs),originalFilesUnchanged=original_unchanged,originalArchiveAfterSHA256=original_after['archiveAfterSHA256'],
                scope='Signed reference original installation/restart/options and controlled baseline-filtered-disabled-reenabled request/cosmetic protocol only; general marketplace, private permissions, updates and Alcove host remain pending')
