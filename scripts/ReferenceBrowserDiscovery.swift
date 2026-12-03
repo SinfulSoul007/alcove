@@ -4,6 +4,7 @@ import ScreenCaptureKit
 import CryptoKit
 
 private enum DiscoveryError: Error { case refused(String), timeout(String), capture, action(Int32) }
+private struct FolderInput { let sheet:AXUIElement;let field:AXUIElement }
 
 @main struct ReferenceBrowserDiscovery {
     @MainActor static var application: NSRunningApplication?
@@ -638,8 +639,38 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
             "panelTraversalComplete":queue.isEmpty && !truncated && ContinuousClock.now<deadline,"visited":visited.count,"timeBudgetExpired":ContinuousClock.now>=deadline,
             "scope":"Read-only owned reference panel metadata; no field values, actions or acceptance waiver"])
     }
-    @MainActor static func goToFolderField(_ app: NSRunningApplication, panel: AXUIElement) throws -> AXUIElement {
-        guard focusMatches(app,panel) else { throw DiscoveryError.refused("focused picker for GoToFolder") }
+    @MainActor static func folderFocusWindow(_ app:NSRunningApplication,panel:AXUIElement,sheet:AXUIElement) -> AXUIElement? {
+        var panelPID:pid_t=0,sheetPID:pid_t=0
+        guard app.isActive,NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              AXUIElementGetPid(panel,&panelPID) == .success,panelPID == app.processIdentifier,
+              AXUIElementGetPid(sheet,&sheetPID) == .success,sheetPID == app.processIdentifier,
+              text(panel,kAXRoleAttribute) == kAXWindowRole,
+              let parent=attribute(sheet,kAXParentAttribute),CFGetTypeID(parent) == AXUIElementGetTypeID(),
+              let owner=attribute(sheet,kAXWindowAttribute),CFGetTypeID(owner) == AXUIElementGetTypeID(),
+              let raw=attribute(AXUIElementCreateApplication(app.processIdentifier),kAXFocusedWindowAttribute),
+              CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+        let focused=unsafeBitCast(raw,to:AXUIElement.self)
+        let kind:ReferenceFolderFocusedWindow=CFEqual(focused,panel) ? .panel : CFEqual(focused,sheet) ? .sheet : .other
+        guard referenceOwnedFolderFocus(expectedPID:app.processIdentifier,panelPID:panelPID,sheetPID:sheetPID,
+            sheetRole:text(sheet,kAXRoleAttribute),parentIsPanel:CFEqual(parent,panel),windowIsPanel:CFEqual(owner,panel),focused:kind) else { return nil }
+        return focused
+    }
+    @MainActor private static func validateFolderInput(_ app:NSRunningApplication,panel:AXUIElement,input:FolderInput) throws -> AXUIElement {
+        guard let window=folderFocusWindow(app,panel:panel,sheet:input.sheet) else { throw DiscoveryError.refused("owned attached folder sheet focus") }
+        var fieldPID:pid_t=0,focusedValue:CFTypeRef?
+        guard AXUIElementGetPid(input.field,&fieldPID) == .success,fieldPID == app.processIdentifier else { throw DiscoveryError.refused("owned native folder field") }
+        let focusStatus=AXUIElementCopyAttributeValue(input.field,kAXFocusedAttribute as CFString,&focusedValue)
+        guard [kAXTextFieldRole,kAXComboBoxRole].contains(text(input.field,kAXRoleAttribute)),
+              let raw=attribute(AXUIElementCreateApplication(app.processIdentifier),kAXFocusedUIElementAttribute),
+              CFGetTypeID(raw) == AXUIElementGetTypeID(),CFEqual(raw,input.field),focusStatus == .success,
+              let focusedValue,CFGetTypeID(focusedValue) == CFBooleanGetTypeID(),focusedValue as? Bool == true else {
+            throw DiscoveryError.refused("same focused native folder input")
+        }
+        let branch=nodes(app,roots:[input.sheet])
+        guard lastTraversalComplete,branch.contains(where:{CFEqual($0,input.field)}) else { throw DiscoveryError.refused("folder field retained in owned sheet") }
+        return window
+    }
+    @MainActor private static func goToFolderInput(_ app: NSRunningApplication, panel: AXUIElement) throws -> FolderInput {
         let sheets = try windowTree(app,panel).filter { element in
             guard text(element,kAXRoleAttribute) == kAXSheetRole else { return false }
             let branch = nodes(app,roots:[element])
@@ -648,10 +679,9 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         guard sheets.count == 1,let raw = attribute(AXUIElementCreateApplication(app.processIdentifier),kAXFocusedUIElementAttribute),
               CFGetTypeID(raw) == AXUIElementGetTypeID() else { throw DiscoveryError.refused("owned GoToFolder sheet/focus") }
         let field = unsafeBitCast(raw,to:AXUIElement.self)
-        let branch = nodes(app,roots:sheets)
-        guard lastTraversalComplete,branch.contains(where:{CFEqual($0,field)}),
-              [kAXTextFieldRole,kAXComboBoxRole].contains(text(field,kAXRoleAttribute)) else { throw DiscoveryError.refused("focused field within GoToFolder sheet") }
-        return field
+        let input=FolderInput(sheet:sheets[0],field:field)
+        _=try validateFolderInput(app,panel:panel,input:input)
+        return input
     }
     @MainActor static func picker(_ app: NSRunningApplication) -> AXUIElement? {
         let root = AXUIElementCreateApplication(app.processIdentifier)
@@ -766,31 +796,32 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         try await capture(app,"ordinary-picker",target:panel);try check(true,"ordinary-folder-picker")
         try keyboard(5,flags:[.maskCommand,.maskShift],app:app,url:url,hash:hash,window:panel)
         let goDeadline = ContinuousClock.now.advanced(by:.seconds(5))
-        var goField:AXUIElement?,lastReadinessError:String?
+        var goInput:FolderInput?,lastReadinessError:String?
         while ContinuousClock.now < goDeadline {
-            do { goField=try goToFolderField(app,panel:panel) } catch { lastReadinessError=String(describing:error) }
-            if goField != nil { break };await pause()
+            do { goInput=try goToFolderInput(app,panel:panel) } catch { lastReadinessError=String(describing:error) }
+            if goInput != nil { break };await pause()
         }
-        if goField == nil {
+        if goInput == nil {
             actions.append(["name":"GoToFolder last readiness rejection","error":lastReadinessError as Any? ?? NSNull()])
             observePickerFocus(app,panel:panel,url:url,hash:hash)
             await captureDisposableDisplay("GoToFolder-readiness-failure")
             try snapshot(app,"GoToFolder-readiness-failure")
         }
-        guard goField != nil else { throw DiscoveryError.refused("ordinary GoToFolder readiness") }
-        let field = try goToFolderField(app,panel:panel)
+        guard let input=goInput else { throw DiscoveryError.refused("ordinary GoToFolder readiness") }
+        let field=input.field
+        let focusWindow=try validateFolderInput(app,panel:panel,input:input)
         var fieldPID:pid_t = 0;var settable = DarwinBoolean(false)
         guard app.bundleURL?.standardizedFileURL == url.standardizedFileURL,let executable = app.executableURL,(try self.hash(executable)) == hash,
-              AXUIElementGetPid(field,&fieldPID) == .success,fieldPID == app.processIdentifier,focusMatches(app,panel),
+              AXUIElementGetPid(field,&fieldPID) == .success,fieldPID == app.processIdentifier,focusMatches(app,focusWindow),
               AXUIElementIsAttributeSettable(field,kAXValueAttribute as CFString,&settable) == .success,settable.boolValue else { throw DiscoveryError.refused("owned GoToFolder path input") }
-        let immediate = try goToFolderField(app,panel:panel)
-        guard CFEqual(field,immediate),AXUIElementSetAttributeValue(immediate,kAXValueAttribute as CFString,originalFolder.path as CFString) == .success,
-              text(immediate,kAXValueAttribute) == originalFolder.path else { throw DiscoveryError.refused("GoToFolder path write") }
+        let immediateWindow=try validateFolderInput(app,panel:panel,input:input)
+        guard focusMatches(app,immediateWindow),AXUIElementSetAttributeValue(field,kAXValueAttribute as CFString,originalFolder.path as CFString) == .success,
+              text(field,kAXValueAttribute) == originalFolder.path else { throw DiscoveryError.refused("GoToFolder path write") }
         actions.append(["name":"set-owned-GoToFolder-path","pid":fieldPID,"path":originalFolder.path])
         try snapshot(app,"original-folder-input")
-        let returnField = try goToFolderField(app,panel:panel)
-        guard text(returnField,kAXValueAttribute) == originalFolder.path else { throw DiscoveryError.refused("GoToFolder path before Return") }
-        try keyboard(36,app:app,url:url,hash:hash,window:panel,field:returnField)
+        let returnWindow=try validateFolderInput(app,panel:panel,input:input)
+        guard text(field,kAXValueAttribute) == originalFolder.path else { throw DiscoveryError.refused("GoToFolder path before Return") }
+        try keyboard(36,app:app,url:url,hash:hash,window:returnWindow,field:field)
         await pause(500)
         guard let freshPanel = picker(app),focusMatches(app,freshPanel) else { throw DiscoveryError.refused("fresh ordinary picker") }
         let selects = try windowTree(app,freshPanel).filter { text($0,kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Select") }

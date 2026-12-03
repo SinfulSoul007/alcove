@@ -60,3 +60,11 @@ func referenceOwnedPopupMenuIndex(_ chain:[ReferencePopupAncestor],expectedPID:I
     }
     return index
 }
+
+enum ReferenceFolderFocusedWindow { case panel, sheet, other }
+func referenceOwnedFolderFocus(expectedPID:Int32,panelPID:Int32,sheetPID:Int32,sheetRole:String,
+                               parentIsPanel:Bool,windowIsPanel:Bool,focused:ReferenceFolderFocusedWindow) -> Bool {
+    guard expectedPID>0,panelPID == expectedPID,sheetPID == expectedPID,sheetRole == "AXSheet",
+          parentIsPanel,windowIsPanel else { return false }
+    return focused == .panel || focused == .sheet
+}

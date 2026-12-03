@@ -105,7 +105,23 @@ import CoreGraphics
             let good=referenceOwnedPopupMenuIndex(chain,expectedPID:pid,point:point)==wanted
             print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
         }
-        print("Reference action/row/geometry/window/event/popup checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + 1 - failures, "pass;", failures, "fail")
+        let folderCases:[(String,Int32,Int32,Int32,String,Bool,Bool,ReferenceFolderFocusedWindow,Bool)]=[
+            ("observed-owned-attached-sheet-focus",1539,1539,1539,"AXSheet",true,true,.sheet,true),
+            ("owned-picker-focus-retained",1539,1539,1539,"AXSheet",true,true,.panel,true),
+            ("unrelated-focused-window-rejected",1539,1539,1539,"AXSheet",true,true,.other,false),
+            ("foreign-sheet-PID-rejected",1539,1539,2000,"AXSheet",true,true,.sheet,false),
+            ("foreign-panel-PID-rejected",1539,2000,1539,"AXSheet",true,true,.sheet,false),
+            ("wrong-sheet-role-rejected",1539,1539,1539,"AXWindow",true,true,.sheet,false),
+            ("unrelated-sheet-parent-rejected",1539,1539,1539,"AXSheet",false,true,.sheet,false),
+            ("unrelated-sheet-window-link-rejected",1539,1539,1539,"AXSheet",true,false,.sheet,false),
+            ("invalid-folder-owner-rejected",0,0,0,"AXSheet",true,true,.sheet,false),
+        ]
+        for (name,owner,panel,sheet,role,parent,window,focus,wanted) in folderCases {
+            let good=referenceOwnedFolderFocus(expectedPID:owner,panelPID:panel,sheetPID:sheet,sheetRole:role,
+                parentIsPanel:parent,windowIsPanel:window,focused:focus)==wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        print("Reference action/row/geometry/window/event/popup/folder checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + 1 - failures, "pass;", failures, "fail")
         exit(failures == 0 ? 0 : 1)
     }
 }
