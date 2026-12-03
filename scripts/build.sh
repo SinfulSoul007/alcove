@@ -29,6 +29,11 @@ for resource in domains.txt source.json LICENSE.PhishDestroy.txt; do
     cp "Resources/WebsiteProtection/$resource" "$MANUAL/WebsiteProtection/$resource"
 done
 xcrun swiftc "${FLAGS[@]}" -emit-module -emit-library -enable-testing -module-name BrowserCore Sources/BrowserCore/*.swift -o "$MANUAL/libBrowserCore.dylib" -emit-module-path "$MANUAL/BrowserCore.swiftmodule"
+run_page_backend_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/PageBackendChecks.swift -o "$MANUAL/page-backend-checks"
+    "$MANUAL/page-backend-checks"
+}
+if [[ "${1:-}" == "page-backend-test" ]]; then run_page_backend_checks; exit; fi
 run_easel_core_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EaselCoreChecks.swift -o "$MANUAL/easel-core-checks"
     "$MANUAL/easel-core-checks"
@@ -69,6 +74,14 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+run_page_backend_native_checks() {
+    local result=0
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/PageBackendNativeChecks.swift -o "$MANUAL/page-backend-native-checks"
+    "$MANUAL/page-backend-native-checks" || result=1
+    ALCOVE_CHECK_STORE_RECOVERY=1 "$MANUAL/page-backend-native-checks" || result=1
+    return "$result"
+}
+if [[ "${1:-}" == "page-backend-native-test" ]]; then run_page_backend_native_checks; exit; fi
 run_mini_player_checks() {
     local generated fixture result=0
     generated="$(mktemp -d "$MANUAL/mini-player-sources.XXXXXX")"
@@ -783,6 +796,8 @@ if [[ "${1:-}" == "profile-store-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "test" ]]; then
+    run_page_backend_checks
+    run_page_backend_native_checks
     run_metadata_cached_retry_checks
     run_easel_tab_checks
     run_easel_draft_checks

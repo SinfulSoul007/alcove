@@ -10,6 +10,7 @@ enum BrowserPanel: String, Identifiable { case library, settings, appearance, up
 @MainActor
 final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     let sidebarDragID = UUID()
+    let pageBackendOwnerID = UUID()
     private var miniPlayerController: SidebarMiniPlayerController?
     var sidebarMiniPlayer: SidebarMiniPlayerController {
         if let miniPlayerController { return miniPlayerController }

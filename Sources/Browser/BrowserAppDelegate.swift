@@ -69,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let store = activeStore else { return nil }
         return store.primaryPeekView ?? store.focusedEaselLivePage(in: activeBrowserWindow) ?? store.currentView
     }
+    var activePageBackend: (any BrowserPageBackend)? {
+        guard let web = activeWebView, let store = activeStore else { return nil }
+        return store.pageBackend(for: web)
+    }
     func outputTarget(in window: NSWindow?) -> (store: BrowserStore, web: WKWebView, window: NSWindow)? {
         if let target = fullscreenTarget(in: window) { return (target.store, target.web, target.window) }
         guard let window else { return nil }
@@ -709,9 +713,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(exportBookmarks): return activeBrowserWindow.map { bookmarkExports.canBegin(store: store, window: $0) } ?? false
         case #selector(importSession): return !store.isPrivate && store.savingEnabled && available
         case #selector(welcome): return !store.isPrivate && store.savingEnabled
-        case #selector(back): return activeWebView?.canGoBack == true && available
-        case #selector(forward): return activeWebView?.canGoForward == true && available
-        case #selector(reload), #selector(find): return activeWebView != nil && available
+        case #selector(back): return activePageBackend?.navigationSnapshot?.state.canGoBack == true && available
+        case #selector(forward): return activePageBackend?.navigationSnapshot?.state.canGoForward == true && available
+        case #selector(reload): return activePageBackend != nil && available
+        case #selector(find): return activeWebView != nil && available
         case #selector(zoomIn), #selector(zoomOut), #selector(resetZoom): return available && (activeWebView != nil || easelCanvas(in: activeBrowserWindow) != nil)
         default: return true
         }
@@ -829,7 +834,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         else { finishClose() }
     }
     @objc func reopen() { guard activeQuick == nil, let store = activeStore, store.canModifyLocalMetadata, !store.profileUnavailable(store.activeProfileID) else { return }; store.reopenClosed() }
-    @objc func reload() { activeWebView?.reload() }
+    @objc func reload() { activePageBackend?.navigate(.reload) }
     @objc func sidebar() {
         guard activeQuick == nil, let store = activeStore, store.extensionPopupProfileID == nil else { return }
         if deferFullscreenCommand(perform: { [weak self] in self?.sidebar() }) { return }
@@ -841,8 +846,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         activeStore?.toggleSplit()
     }
     @objc func pin() { if activeQuick == nil, let store = activeStore, store.canModifyLocalMetadata, !store.profileUnavailable(store.activeProfileID), let id = store.focusedID { store.togglePin(id) } }
-    @objc func back() { activeWebView?.goBack() }
-    @objc func forward() { activeWebView?.goForward() }
+    @objc func back() { activePageBackend?.navigate(.back) }
+    @objc func forward() { activePageBackend?.navigate(.forward) }
     @objc func find() {
         if deferFullscreenCommand(documentBound: true, perform: { [weak self] in self?.find() }) { return }
         if let source = activeWebView, let reader = activeStore?.readerSession(for: source) { reader.requestFind(); return }

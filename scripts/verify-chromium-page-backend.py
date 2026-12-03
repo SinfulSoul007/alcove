@@ -1,0 +1,71 @@
+"""Compile/link the real Chromium page adapter; never launch the engine or app."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
+
+HEADER_SHA256 = '230284b6c56fea1c6e687ef591e8e71375291ac6948f583be836b7a8a0bd282d'
+FRAMEWORK_SHA256 = '654c69079880c5352f802fb1f854f679eaccf4a027d39366dd8bb730e5d3e4fb'
+ENGINE_SOURCE = '4a1798f6c0b6fed46834c88ca51e9c8c278074c2'
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--header', type=Path, required=True)
+    parser.add_argument('--framework-parent', type=Path, required=True)
+    parser.add_argument('--sdk', default='/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk')
+    args = parser.parse_args()
+    root = Path(__file__).resolve().parents[1]
+    header = args.header.resolve(strict=True)
+    framework_parent = args.framework_parent.resolve(strict=True)
+    image = framework_parent/'Chromium Framework.framework/Versions/Current/Chromium Framework'
+    assert sha(header) == HEADER_SHA256, 'Header differs from authenticated pinned engine API'
+    assert sha(image) == FRAMEWORK_SHA256, 'Framework differs from authenticated pinned engine'
+    assert Path(args.sdk).is_dir()
+    out = root/'.build/chromium-page-backend'
+    include = out/'include'; include.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(header, include/'ArdiaCore.h')
+    (include/'module.modulemap').write_text('module ArdiaCore [system] { header "ArdiaCore.h" export * }\n')
+    cache = root/'.build/cache'; cache.mkdir(exist_ok=True)
+    core = sorted((root/'Sources/BrowserCore').glob('*.swift'))
+    adapter = [root/'Sources/Browser/BrowserPageBackend.swift', root/'Sources/Browser/ChromiumPageBackend.swift']
+    inputs = {str(p): sha(p) for p in [header, image, *core, *adapter, Path(__file__).resolve()]}
+    flags = ['-sdk', args.sdk, '-module-cache-path', str(cache), '-target', 'arm64-apple-macosx14.0']
+    commands = [
+        ['xcrun', 'swiftc', *flags, '-emit-module', '-emit-library', '-module-name', 'BrowserCore',
+         *map(str, core), '-o', str(out/'libBrowserCore.dylib'), '-emit-module-path', str(out/'BrowserCore.swiftmodule')],
+        ['xcrun', 'swiftc', *flags, '-parse-as-library', '-warnings-as-errors', '-emit-library',
+         '-module-name', 'AlcoveChromiumPage', '-I', str(out), '-I', str(include), '-L', str(out), '-lBrowserCore',
+         '-F', str(framework_parent), '-framework', 'Chromium Framework',
+         '-Xlinker', '-rpath', '-Xlinker', str(out), *map(str, adapter), '-o', str(out/'libAlcoveChromiumPage.dylib')],
+    ]
+    for index, command in enumerate(commands):
+        log_path = out/f'compile-{index}.log'
+        with log_path.open('w') as log:
+            result = subprocess.run(command, cwd=root, stdout=log, stderr=subprocess.STDOUT)
+        if result.returncode:
+            raise RuntimeError(f'Compiler exit {result.returncode}; see {log_path}')
+    library = out/'libAlcoveChromiumPage.dylib'
+    symbols = subprocess.check_output(['nm', '-a', str(library)], text=True)
+    assert 'ChromiumPageBackend' in symbols, 'Conditional adapter was not compiled'
+    dependencies = subprocess.check_output(['otool', '-L', str(library)], text=True)
+    assert '/Chromium Framework.framework/' in dependencies, 'No actual Chromium linkage'
+    assert all(sha(Path(path)) == digest for path, digest in inputs.items())
+    receipt = dict(engineSource=ENGINE_SOURCE, headerSHA256=HEADER_SHA256,
+        frameworkSHA256=FRAMEWORK_SHA256, commands=commands, compilerExits=[0, 0], inputsSHA256=inputs,
+        inputsUnchanged=True, adapterSymbolPresent=True, actualFrameworkLinked=True,
+        librarySHA256=sha(library), dependencies=dependencies, nativeEngineExecuted=False,
+        browserExecuted=False, signaturesChanged=False, runtimeProtectionChanged=False)
+    (out/'receipt.json').write_text(json.dumps(receipt, indent=2)+'\n')
+    print(json.dumps({key: receipt[key] for key in ['engineSource', 'compilerExits', 'inputsUnchanged',
+        'adapterSymbolPresent', 'actualFrameworkLinked', 'nativeEngineExecuted']}, indent=2))
+
+
+if __name__ == '__main__':
+    main()

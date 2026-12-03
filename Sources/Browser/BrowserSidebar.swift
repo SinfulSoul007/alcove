@@ -78,14 +78,15 @@ struct BrowserSidebar: View {
         let standardSpacing = 7.0
         let extensionsInTitlebar = availableChrome >= navigationButtonsWidth + extensionsWidth + 4 * standardSpacing
         let chromeSpacing = extensionsInTitlebar ? standardSpacing : max(0, min(standardSpacing, (availableChrome - navigationButtonsWidth) / 3))
+        let navigation = store.primaryPageBackend?.navigationSnapshot?.state
         let extensions = ExtensionControls(store: store, web: store.primaryWebsiteView)
             .frame(width: extensionsWidth, height: 26)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: chromeSpacing) {
                 mini("sidebar.left", "Hide Sidebar") { store.sidebarVisible = false }
-                mini("arrow.left", "Back") { store.primaryWebsiteView?.goBack() }.disabled(store.primaryWebsiteView?.canGoBack != true)
-                mini("arrow.right", "Forward") { store.primaryWebsiteView?.goForward() }.disabled(store.primaryWebsiteView?.canGoForward != true)
-                mini(store.primaryWebsiteView?.isLoading == true ? "xmark" : "arrow.clockwise", "Reload / Stop") { if store.primaryWebsiteView?.isLoading == true { store.primaryWebsiteView?.stopLoading() } else { store.primaryWebsiteView?.reload() } }
+                mini("arrow.left", "Back") { store.primaryPageBackend?.navigate(.back) }.disabled(navigation?.canGoBack != true)
+                mini("arrow.right", "Forward") { store.primaryPageBackend?.navigate(.forward) }.disabled(navigation?.canGoForward != true)
+                mini(navigation?.isLoading == true ? "xmark" : "arrow.clockwise", "Reload / Stop") { store.primaryPageBackend?.navigate(.reloadOrStop) }
                 if extensionsInTitlebar { extensions }
             }.padding(.leading, chromeLeading).padding(.trailing, chromeTrailing)
                 .frame(maxWidth: .infinity, alignment: .leading).frame(height: chrome.height)
