@@ -1035,6 +1035,76 @@ private struct OriginalPrompt {
         actions.append(["name":name,"method":"CGEvent.cghid.leftMouse","point":["x":point.x,"y":point.y],
                         "pid":app.processIdentifier,"windowID":windowID,"sent":true,"supportedAXPressClaimed":false])
     }
+    @MainActor static func completeReferenceWelcome(_ app:NSRunningApplication,url:URL,hash:String) async throws {
+        let titles=["Where are you coming from?","Where do your tabs go?","Pick a color","Glass or classic?",
+                    "Where's the address bar?","Where does ⌘L open?","What does ⌘T open?","Where do new tabs go?",
+                    "What does ⌃Tab do?","What about old tabs?","When you quit and come back?","Two windows, same tabs?",
+                    "A few more tab habits","Light or dark?","How much frame?","Let sites tint the tab bar?",
+                    "A few finishing touches","Search with what?","Help us fix what breaks","Keep your favorite apps handy",
+                    "Make Ardia your default?","Where do links from other apps open?","Want the extras?",
+                    "Welcome to your new home on the internet"]
+        func normalized(_ value:String) -> String { value.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ") }
+        let deadline=ContinuousClock.now.advanced(by:.seconds(90));var previousIndex = -1,pressed=0
+        func current() throws -> (AXUIElement,AXUIElement,AXUIElement,Int)? {
+            let ax=AXUIElementCreateApplication(app.processIdentifier)
+            guard let raw=attribute(ax,kAXFocusedWindowAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { return nil }
+            let window=unsafeBitCast(raw,to:AXUIElement.self)
+            guard ownerReady(app,window:window,url:url,hash:hash),let wf=rect(window) else { return nil }
+            let tree=try windowTree(app,window)
+            let buttons=tree.filter { text($0,kAXRoleAttribute)==kAXButtonRole && labels($0).contains(where:{["Skip","Get Started"].contains($0)}) }
+            guard buttons.count==1,let bf=rect(buttons[0]) else { return nil }
+            let headings=tree.compactMap { element -> (AXUIElement,Int)? in
+                guard [kAXTextAreaRole,kAXStaticTextRole].contains(text(element,kAXRoleAttribute)),
+                      let index=titles.firstIndex(of:normalized(text(element,kAXValueAttribute))),let hf=rect(element),
+                      referenceWelcomeControl(heading:hf,button:bf,window:wf) else { return nil }
+                return (element,index)
+            }
+            guard let firstIndex=referenceWelcomeHeadingIndex(headings.map{($0.1,rect($0.0)?.minY ?? .nan)}),
+                  let (heading,index)=headings.first(where:{$0.1==firstIndex}) else { return nil }
+            guard labels(buttons[0]).contains(index==titles.count-1 ? "Get Started" : "Skip") else { return nil }
+            return (window,heading,buttons[0],index)
+        }
+        while ContinuousClock.now<deadline && pressed<32 {
+            guard let first=try current() else { await pause(150);continue }
+            if first.3<=previousIndex { await pause(150);continue }
+            guard previousIndex>=0 || first.3==0 else { throw DiscoveryError.refused("normal welcome starts at source step") }
+            let headingFrame=rect(first.1),buttonFrame=rect(first.2)
+            await pause(180)
+            guard let fresh=try current(),CFEqual(fresh.0,first.0),CFEqual(fresh.1,first.1),CFEqual(fresh.2,first.2),
+                  fresh.3==first.3,rect(fresh.1)==headingFrame,rect(fresh.2)==buttonFrame else { continue }
+            let final=fresh.3==titles.count-1
+            if final {
+                try snapshot(app,"reference-welcome-outro");try await capture(app,"reference-welcome-outro",target:fresh.0,extensionImage:true)
+                guard let after=try current(),after.3==fresh.3,CFEqual(after.0,fresh.0),CFEqual(after.1,fresh.1),CFEqual(after.2,fresh.2),
+                      rect(after.1)==headingFrame,rect(after.2)==buttonFrame else { throw DiscoveryError.refused("welcome changed during outro capture") }
+            }
+            try press(fresh.2,app:app,name:final ? "Finish normal reference welcome" : "Skip normal reference welcome: "+titles[fresh.3],
+                      expectedURL:url,expectedHash:hash,sourceButton:true,contextWindow:fresh.0)
+            pressed += 1;previousIndex=fresh.3
+            actions.append(["name":"Normal welcome progress","heading":titles[fresh.3],"index":fresh.3,"button":final ? "Get Started" : "Skip","presses":pressed])
+            await pause(700)
+            if final {
+                let goneDeadline=ContinuousClock.now.advanced(by:.seconds(10))
+                while ContinuousClock.now<goneDeadline {
+                    let ax=AXUIElementCreateApplication(app.processIdentifier)
+                    if let raw=attribute(ax,kAXFocusedWindowAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() {
+                        let focused=unsafeBitCast(raw,to:AXUIElement.self)
+                        if ownerReady(app,window:focused,url:url,hash:hash) {
+                            let tree=try windowTree(app,focused)
+                            let welcomeHeadings=tree.filter{[kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) && titles.contains(normalized(text($0,kAXValueAttribute)))}
+                            if welcomeHeadings.isEmpty {
+                                extensionIdentity["welcomeCompletedNormally"]=true;extensionIdentity["welcomePresses"]=pressed
+                                try extensionCheck(true,"reference-welcome-completed");return
+                            }
+                        }
+                    }
+                    await pause(150)
+                }
+                throw DiscoveryError.timeout("normal welcome dismissal")
+            }
+        }
+        throw DiscoveryError.timeout("normal reference welcome completion")
+    }
     @MainActor static func originalOptions(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String) async throws {
         let scroll=try await reveal(app,window:window,url:url,hash:hash,name:"original installed row") { try originalRow(app,window:window)?.root }
         guard let row=try originalRow(app,window:window),let rf=rect(row.root),let lf=rect(row.label),let tf=rect(row.toggle),
@@ -1086,6 +1156,7 @@ private struct OriginalPrompt {
         try extensionCheck(true,"original-options-control-visible")
         try await clickSourceControl(app,window:window,url:url,hash:hash,name:"Open original extension options",captureName:"original-details",
                                      point:CGPoint(x:bf.midX,y:bf.midY),resolve:optionButton)
+        try await completeReferenceWelcome(app,url:url,hash:hash)
         let optionsDeadline=ContinuousClock.now.advanced(by:.seconds(20));var optionsWindow:AXUIElement?,webArea:AXUIElement?
         let wanted=["Filter lists","My filters","Trusted sites"]
         func dashboardVisible(_ area:AXUIElement,window:AXUIElement,windowID:CGWindowID? = nil) throws -> Bool {

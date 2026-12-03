@@ -166,9 +166,9 @@ images = data.get('images',[])
 images_good = observation['imagesAuthenticated']
 extension_images = data.get('extensionImages',[])
 extension_checks = data.get('extensionChecks',[])
-required_extension_checks = ['restored-original-row-visible','original-details-open','original-options-control-visible','original-options-open']
+required_extension_checks = ['restored-original-row-visible','original-details-open','original-options-control-visible','reference-welcome-completed','original-options-open']
 extension_good = (extension_checks == required_extension_checks and observation['extensionImagesAuthenticated']
-    and isinstance(extension_images,list) and [x.get('file') for x in extension_images] == ['original-details.png','original-options.png'])
+    and isinstance(extension_images,list) and [x.get('file') for x in extension_images] == ['original-details.png','reference-welcome-outro.png','original-options.png'])
 observation_errors = cleanup['errors'] + observation['errors']
 required = {'preexisting-access','normal-motion','fresh-process-context','matching-app','first-run-source-screen',
             'settings-menu-actionable','normal-settings-open','settings-capture','permission-unchanged','normal-shutdown','extensions-menu-actionable','extension-manager-open',

@@ -110,3 +110,22 @@ func referencePixelScrollEvent(point:CGPoint,delta:Int32) -> CGEvent? {
 }
 
 func referenceWheelFallback(status:Int32,advertised:Bool) -> Bool { advertised && [-25205,-25206].contains(status) }
+
+func referenceWelcomeControl(heading:CGRect,button:CGRect,window:CGRect) -> Bool {
+    let frames=[heading,button,window]
+    guard frames.allSatisfy({f in [f.origin.x,f.origin.y,f.size.width,f.size.height].allSatisfy({$0.isFinite}) && f.width>0 && f.height>0}),
+          window.width>=800,window.height>=500,window.contains(heading),window.insetBy(dx:8,dy:8).contains(button),
+          heading.minX>=window.minX+16,heading.maxX<=window.minX+window.width*0.48,
+          heading.minY>=window.minY+60,heading.maxY<=window.minY+window.height*0.65,
+          heading.width>=200,heading.height>=25,heading.height<=100,
+          button.minY>=window.maxY-120,button.maxX<window.midX,button.height>=24,button.height<=60 else { return false }
+    return true
+}
+
+func referenceWelcomeHeadingIndex(_ values:[(Int,CGFloat)]) -> Int? {
+    guard !values.isEmpty,values.count<=24,values.allSatisfy({$0.0>=0 && $0.0<24 && $0.1.isFinite}),
+          Set(values.map{$0.0}).count==values.count,
+          let first=values.min(by:{$0.0<$1.0}),let topY=values.map({$0.1}).min(),
+          first.1==topY,values.filter({$0.1==topY}).count==1 else { return nil }
+    return first.0
+}

@@ -209,7 +209,33 @@ import CoreGraphics
             let good=referenceWheelFallback(status:status,advertised:advertised)==wanted
             print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
         }
-        print("Reference action/row/geometry/window/event/popup/folder/prompt checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + promptCases.count + addGeometry.count + rowPoints.count + dashboardCases.count + wheelCases.count + scrollStatuses.count + 1 - failures, "pass;", failures, "fail")
+        let welcomeWindow=CGRect(x:0,y:41,width:1024,height:677),skipButton=CGRect(x:139,y:648,width:60,height:36)
+        let welcomeCases:[(String,CGRect,CGRect,Bool)]=[
+            ("actual-current-source-heading",CGRect(x:32,y:205,width:368,height:33),skipButton,true),
+            ("actual-faded-next-heading-rejected",CGRect(x:32,y:557,width:368,height:33),skipButton,false),
+            ("actual-hidden-outro-rejected",CGRect(x:32,y:7373,width:368,height:65),skipButton,false),
+            ("offwindow-welcome-button-rejected",CGRect(x:32,y:205,width:368,height:33),skipButton.offsetBy(dx:1000,dy:0),false),
+            ("top-unrelated-button-rejected",CGRect(x:32,y:205,width:368,height:33),skipButton.offsetBy(dx:0,dy:-400),false),
+            ("right-preview-title-rejected",CGRect(x:600,y:205,width:368,height:33),skipButton,false),
+        ]
+        for (name,heading,button,wanted) in welcomeCases {
+            let good=referenceWelcomeControl(heading:heading,button:button,window:welcomeWindow)==wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        let welcomeSelections:[(String,[(Int,CGFloat)],Int?)]=[
+            ("current-and-204px-next-peek",[(18,205),(19,409)],18),
+            ("single-current-heading",[(18,205)],18),
+            ("previous-still-visible-remains-first",[(17,100),(18,205)],17),
+            ("duplicate-current-heading-rejected",[(18,205),(18,205),(19,409)],nil),
+            ("source-and-geometric-order-disagree",[(18,409),(19,205)],nil),
+            ("nonfinite-heading-selection-rejected",[(18,.nan)],nil),
+            ("empty-heading-selection-rejected",[],nil),
+        ]
+        for (name,values,wanted) in welcomeSelections {
+            let good=referenceWelcomeHeadingIndex(values)==wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        print("Reference action/row/geometry/window/event/popup/folder/prompt checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + promptCases.count + addGeometry.count + rowPoints.count + dashboardCases.count + wheelCases.count + scrollStatuses.count + welcomeCases.count + welcomeSelections.count + 1 - failures, "pass;", failures, "fail")
         exit(failures == 0 ? 0 : 1)
     }
 }
