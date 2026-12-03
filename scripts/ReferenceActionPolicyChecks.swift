@@ -77,7 +77,35 @@ import CoreGraphics
             let good = event?.type == type && event?.getIntegerValueField(.mouseEventClickState) == 1 && event?.location == CGPoint(x:863,y:269)
             print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
         }
-        print("Reference action/row/geometry/window/event checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + 1 - failures, "pass;", failures, "fail")
+        let menu=ReferencePopupAncestor(role:"AXMenu",pid:1432,frame:CGRect(x:798,y:264,width:220,height:58))
+        let item=ReferencePopupAncestor(role:"AXMenuItem",pid:1432,frame:CGRect(x:798,y:293,width:220,height:24))
+        let app=ReferencePopupAncestor(role:"AXApplication",pid:1432,frame:.zero)
+        let focused=ReferencePopupAncestor(role:"AXWindow",pid:1432,frame:win)
+        let bar=ReferencePopupAncestor(role:"AXMenuBarItem",pid:1432,frame:.zero)
+        let other=ReferencePopupAncestor(role:"AXApplication",pid:2000,frame:.zero)
+        let point=CGPoint(x:863,y:269)
+        let popupCases:[(String,[ReferencePopupAncestor],Int32,CGPoint,Int?)]=[
+            ("observed-More-hit-detached-menu",[menu,app],1432,point,0),
+            ("observed-item-parent-owned-menu",[item,menu,app],1432,CGPoint(x:895,y:305),1),
+            ("unchanged-Settings-focus-is-not-menu",[focused,app],1432,point,nil),
+            ("foreign-application-ancestor-rejected",[menu,other],1432,point,nil),
+            ("wrong-expected-PID-rejected",[menu,app],2000,point,nil),
+            ("menubar-menu-rejected",[menu,bar,app],1432,point,nil),
+            ("window-parented-unrelated-menu-rejected",[menu,focused,app],1432,point,nil),
+            ("off-point-menu-rejected",[menu,app],1432,CGPoint(x:20,y:20),nil),
+            ("nonfinite-point-rejected",[menu,app],1432,CGPoint(x:Double.nan,y:269),nil),
+            ("negative-menu-width-rejected",[ReferencePopupAncestor(role:"AXMenu",pid:1432,frame:CGRect(x:798,y:264,width:-220,height:58)),app],1432,point,nil),
+            ("nonfinite-menu-frame-rejected",[ReferencePopupAncestor(role:"AXMenu",pid:1432,frame:CGRect(x:Double.nan,y:264,width:220,height:58)),app],1432,point,nil),
+            ("missing-owned-application-rejected",[menu],1432,point,nil),
+            ("ambiguous-nested-menu-rejected",[menu,menu,app],1432,point,nil),
+            ("empty-hit-chain-rejected",[],1432,point,nil),
+            ("invalid-owner-PID-rejected",[menu,app],0,point,nil),
+        ]
+        for (name,chain,pid,point,wanted) in popupCases {
+            let good=referenceOwnedPopupMenuIndex(chain,expectedPID:pid,point:point)==wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        print("Reference action/row/geometry/window/event/popup checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + 1 - failures, "pass;", failures, "fail")
         exit(failures == 0 ? 0 : 1)
     }
 }

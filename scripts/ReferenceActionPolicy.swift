@@ -39,3 +39,24 @@ func referenceSingleClickEvent(type: CGEventType, point: CGPoint) -> CGEvent? {
     event.setIntegerValueField(.mouseEventClickState,value:1)
     return event
 }
+
+struct ReferencePopupAncestor {
+    let role:String
+    let pid:Int32
+    let frame:CGRect
+}
+func referenceOwnedPopupMenuIndex(_ chain:[ReferencePopupAncestor],expectedPID:Int32,point:CGPoint) -> Int? {
+    guard expectedPID>0,point.x.isFinite,point.y.isFinite,!chain.isEmpty,chain.count<=8,
+          chain.allSatisfy({$0.pid == expectedPID}),chain.last?.role == "AXApplication",
+          !chain.contains(where:{["AXMenuBar","AXMenuBarItem"].contains($0.role)}) else { return nil }
+    let menus=chain.indices.filter { chain[$0].role == "AXMenu" }
+    guard menus.count == 1,let index=menus.first,index+1 == chain.count-1,
+          chain[..<index].allSatisfy({["AXMenuItem","AXStaticText","AXImage"].contains($0.role)}) else { return nil }
+    for node in chain[...index] {
+        let frame=node.frame
+        guard [frame.origin.x,frame.origin.y,frame.size.width,frame.size.height].allSatisfy({$0.isFinite}),
+              frame.size.width>0,frame.size.height>0,frame.size.width<=4096,frame.size.height<=4096,
+              frame.contains(point) else { return nil }
+    }
+    return index
+}

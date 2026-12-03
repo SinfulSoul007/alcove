@@ -468,7 +468,7 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         actions.append(["name":"Popup focus and point diagnostic","focused":focused,"samples":samples,
             "timeBudgetExpired":ContinuousClock.now>=deadline,"scope":"Read-only disposable GitHub-hosted display metadata; not action ownership or browser acceptance"])
     }
-    @MainActor static func popupMenu(_ app: NSRunningApplication) -> AXUIElement? {
+    @MainActor static func popupMenu(_ app: NSRunningApplication,at point:CGPoint? = nil) -> AXUIElement? {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         var candidates = (attribute(root,kAXChildrenAttribute) as? [AXUIElement] ?? []).filter { text($0,kAXRoleAttribute) == kAXMenuRole }
         if let raw = attribute(root,kAXFocusedUIElementAttribute),CFGetTypeID(raw) == AXUIElementGetTypeID() {
@@ -482,6 +482,29 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
                 current = unsafeBitCast(parent,to:AXUIElement.self)
             }
             if let menu, !hasBar, !candidates.contains(where: { CFEqual($0,menu) }) { candidates.append(menu) }
+        }
+        if let point,app.isActive,NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier {
+            var hit:AXUIElement?
+            if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&hit) == .success,let hit {
+                var current:AXUIElement?=hit,chain:[AXUIElement]=[],records:[ReferencePopupAncestor]=[]
+                let deadline=ContinuousClock.now.advanced(by:.seconds(2))
+                while let element=current,chain.count<8,ContinuousClock.now<deadline {
+                    if chain.contains(where:{CFEqual($0,element)}) { break }
+                    guard AXUIElementSetMessagingTimeout(element,0.15) == .success else { break }
+                    defer { AXUIElementSetMessagingTimeout(element,0) }
+                    var pid:pid_t=0
+                    guard AXUIElementGetPid(element,&pid) == .success,pid == app.processIdentifier else { break }
+                    let role=text(element,kAXRoleAttribute),f=frameEvidence(element)
+                    let frame=CGRect(x:f["x"] as? Double ?? .nan,y:f["y"] as? Double ?? .nan,
+                                     width:f["width"] as? Double ?? .nan,height:f["height"] as? Double ?? .nan)
+                    chain.append(element);records.append(ReferencePopupAncestor(role:role,pid:pid,frame:frame))
+                    if role == kAXApplicationRole { break }
+                    guard let raw=attribute(element,kAXParentAttribute),CFGetTypeID(raw) == AXUIElementGetTypeID() else { break }
+                    current=unsafeBitCast(raw,to:AXUIElement.self)
+                }
+                if let index=referenceOwnedPopupMenuIndex(records,expectedPID:app.processIdentifier,point:point),
+                   !candidates.contains(where:{CFEqual($0,chain[index])}) { candidates.append(chain[index]) }
+            }
         }
         candidates = candidates.filter { menu in
             var pid:pid_t = 0;let frame = frameEvidence(menu)
@@ -588,16 +611,26 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
             return abs(y-center) <= 12 && (frame["x"] as? Double ?? -.infinity) > (headingFrame["x"] as? Double ?? .infinity)
         }
         guard more.count == 1, focusMatches(app,window) else { throw DiscoveryError.refused("unique live Extensions More") }
-        guard popupMenu(app) == nil else { throw DiscoveryError.refused("preexisting popup") }
+        func rect(_ values:[String:Any]) -> CGRect? {
+            guard let x=values["x"] as? Double,let y=values["y"] as? Double,
+                  let width=values["width"] as? Double,let height=values["height"] as? Double else { return nil }
+            return CGRect(x:x,y:y,width:width,height:height)
+        }
+        guard let buttonFrame=rect(frameEvidence(more[0])),let windowFrame=rect(frameEvidence(window)),
+              let morePoint=referenceOwnedButtonCenter(button:buttonFrame,window:windowFrame) else { throw DiscoveryError.refused("owned More popup point") }
+        guard popupMenu(app,at:morePoint) == nil else { throw DiscoveryError.refused("preexisting popup") }
         try await clickExtensionsMore(app,window:window,url:url,hash:hash)
         observePopupFocus(app,window:window,more:more[0],url:url,hash:hash)
         await pause(150); try snapshot(app,"unpacked-menu")
         let popupDeadline = ContinuousClock.now.advanced(by:.seconds(3))
         var popup:AXUIElement?
-        while ContinuousClock.now < popupDeadline { popup = popupMenu(app);if popup != nil { break };await pause() }
+        while ContinuousClock.now < popupDeadline { popup = popupMenu(app,at:morePoint);if popup != nil { break };await pause() }
         guard let popup else { throw DiscoveryError.refused("new visible More popup menu") }
-        let items = nodes(app,roots:[popup]).filter { text($0,kAXRoleAttribute) == kAXMenuItemRole && text($0,kAXTitleAttribute) == "Load Unpacked Extension…" }
-        guard lastTraversalComplete, items.count == 1 else { throw DiscoveryError.refused("unique Load Unpacked within More popup") }
+        let menuItems=nodes(app,roots:[popup]).filter { text($0,kAXRoleAttribute) == kAXMenuItemRole }
+        let items=menuItems.filter { text($0,kAXTitleAttribute) == "Load Unpacked Extension…" }
+        guard lastTraversalComplete,menuItems.count == 2,
+              Set(menuItems.map { text($0,kAXTitleAttribute) }) == Set(["Add from a Link…","Load Unpacked Extension…"]),
+              items.count == 1 else { throw DiscoveryError.refused("unique Load Unpacked within source-backed More popup") }
         try press(items[0],app:app,name:"Load Unpacked Extension…",expectedURL:url,expectedHash:hash)
         try check(true,"load-unpacked-menu")
         let deadline = ContinuousClock.now.advanced(by:.seconds(15))
