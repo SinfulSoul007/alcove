@@ -71,7 +71,13 @@ import CoreGraphics
             let good = matches == wanted
             print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
         }
-        print("Reference action/row/geometry/window checks:", cases.count + rows.count + geometry.count + stacks.count + 1 - failures, "pass;", failures, "fail")
+        let clickCases:[(String,CGEventType)] = [("single-click-press",.leftMouseDown),("single-click-release",.leftMouseUp)]
+        for (name,type) in clickCases {
+            let event = referenceSingleClickEvent(type:type,point:CGPoint(x:863,y:269))
+            let good = event?.type == type && event?.getIntegerValueField(.mouseEventClickState) == 1 && event?.location == CGPoint(x:863,y:269)
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        print("Reference action/row/geometry/window/event checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + 1 - failures, "pass;", failures, "fail")
         exit(failures == 0 ? 0 : 1)
     }
 }

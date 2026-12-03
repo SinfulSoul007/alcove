@@ -33,3 +33,9 @@ func referenceNormalWindowAtPoint(_ windows: [ReferenceWindowCandidate], point: 
     }
     return nil
 }
+
+func referenceSingleClickEvent(type: CGEventType, point: CGPoint) -> CGEvent? {
+    guard let event=CGEvent(mouseEventSource:nil,mouseType:type,mouseCursorPosition:point,mouseButton:.left) else { return nil }
+    event.setIntegerValueField(.mouseEventClickState,value:1)
+    return event
+}

@@ -327,12 +327,37 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
             return conditions.values.allSatisfy({$0})
         }
         guard try ready(more),let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
-              let down=CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
-              let up=CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left) else { throw DiscoveryError.refused("owned More mouse readiness") }
+              let down=referenceSingleClickEvent(type:.leftMouseDown,point:point),
+              let up=referenceSingleClickEvent(type:.leftMouseUp,point:point) else { throw DiscoveryError.refused("owned More mouse readiness") }
+        func eventMetadata(_ event:CGEvent?) -> Any {
+            guard let event else { return NSNull() }
+            return ["type":event.type.rawValue,"clickState":event.getIntegerValueField(.mouseEventClickState),
+                    "flags":event.flags.rawValue,"timestamp":event.timestamp,"sourceStateID":event.getIntegerValueField(.eventSourceStateID),
+                    "position":["x":Double(event.location.x),"y":Double(event.location.y)]] as [String:Any]
+        }
+        func inputState() -> [String:Any] {
+            let current=CGEvent(source:nil)
+            return ["postAccess":CGPreflightPostEventAccess(),"AXTrusted":AXIsProcessTrusted(),
+                    "cursor":current.map{["x":Double($0.location.x),"y":Double($0.location.y)]} as Any? ?? NSNull(),
+                    "leftButtonCombinedState":CGEventSource.buttonState(.combinedSessionState,button:.left)]
+        }
+        let beforeInput=inputState()
+        let defaultDown=CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left)
+        let defaultUp=CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left)
+        actions.append(["name":"More event preflight","state":beforeInput,"constructedDefaultDown":eventMetadata(defaultDown),
+                        "constructedDefaultUp":eventMetadata(defaultUp),"actualDown":eventMetadata(down),"actualUp":eventMetadata(up)])
+        guard beforeInput["postAccess"] as? Bool == true else { throw DiscoveryError.refused("preexisting event synthesis access") }
         move.post(tap:.cghidEventTap);await pause(60)
+        let afterMoveInput=inputState()
+        actions.append(["name":"More after mouse move observation","state":afterMoveInput])
+        guard afterMoveInput["postAccess"] as? Bool == true else { throw DiscoveryError.refused("event synthesis access lost after move") }
         let fresh=try resolve()
         guard CFEqual(more,fresh),try ready(fresh) else { throw DiscoveryError.refused("More changed before mouse click") }
+        let beforeClickInput=inputState()
+        actions.append(["name":"More before click posting","state":beforeClickInput])
+        guard beforeClickInput["postAccess"] as? Bool == true else { throw DiscoveryError.refused("event synthesis access lost before click") }
         down.post(tap:.cghidEventTap);up.post(tap:.cghidEventTap)
+        actions.append(["name":"More immediately after click posting","state":inputState(),"actualDown":eventMetadata(down),"actualUp":eventMetadata(up)])
         actions.append(["name":"Extensions More ordinary mouse","method":"CGEvent.cghid.leftMouse","pid":app.processIdentifier,
                         "windowID":expectedWindowID,"point":["x":point.x,"y":point.y],"frame":frameEvidence(fresh),
                         "enabled":enabledEvidence(fresh),"supported":actionEvidence(fresh),"sent":true,
