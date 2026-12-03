@@ -515,6 +515,129 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         }
         return candidates.count == 1 ? candidates[0] : nil
     }
+    @MainActor static func observePickerFocus(_ app:NSRunningApplication,panel:AXUIElement,url:URL,hash:String) {
+        let env=ProcessInfo.processInfo.environment
+        var panelPID:pid_t=0
+        guard env["GITHUB_ACTIONS"] == "true",env["RUNNER_OS"] == "macOS",env["RUNNER_ENVIRONMENT"] == "github-hosted",
+              app.isActive,NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              app.bundleURL?.standardizedFileURL == url.standardizedFileURL,
+              let executable=app.executableURL,(try? self.hash(executable)) == hash,
+              AXUIElementGetPid(panel,&panelPID) == .success,panelPID == app.processIdentifier else {
+            actions.append(["name":"Picker focus diagnostic unavailable","reason":"fresh active reference owner required"]);return
+        }
+        let deadline=ContinuousClock.now.advanced(by:.seconds(8))
+        // Each IPC query checks the common deadline and owns its timeout scope.
+        // No global timeout or later action object's setting survives a query.
+        func bounded<T>(_ element:AXUIElement,_ body:()->T) -> T? {
+            var pid:pid_t=0
+            guard ContinuousClock.now<deadline,AXUIElementGetPid(element,&pid) == .success,pid == app.processIdentifier,
+                  AXUIElementSetMessagingTimeout(element,0.15) == .success else { return nil }
+            defer { AXUIElementSetMessagingTimeout(element,0) }
+            return body()
+        }
+        func query(_ element:AXUIElement,_ name:String) -> (Int32,CFTypeRef?)? {
+            bounded(element) {
+                var raw:CFTypeRef?
+                let status=AXUIElementCopyAttributeValue(element,name as CFString,&raw)
+                return (status.rawValue,raw)
+            }
+        }
+        func value(_ element:AXUIElement,_ name:String) -> CFTypeRef? {
+            guard let result=query(element,name),result.0 == AXError.success.rawValue else { return nil }
+            return result.1
+        }
+        func string(_ element:AXUIElement,_ name:String) -> String { String((value(element,name) as? String ?? "").prefix(240)) }
+        func describe(_ element:AXUIElement) -> [String:Any]? {
+            guard ContinuousClock.now<deadline else { return nil }
+            let role=string(element,kAXRoleAttribute)
+            guard !role.isEmpty else { return nil }
+            let subrole=string(element,kAXSubroleAttribute)
+            var names=[kAXTitleAttribute,kAXDescriptionAttribute,kAXHelpAttribute]
+            if [kAXStaticTextRole,kAXTextAreaRole].contains(role),subrole != kAXSecureTextFieldSubrole { names.append(kAXValueAttribute) }
+            let labels=names.map { string(element,$0) }
+            let focus=query(element,kAXFocusedAttribute)
+            var result:[String:Any]=["pid":app.processIdentifier,"role":role,"labels":labels,"sameAsPanel":CFEqual(element,panel),
+                "focusedStatus":focus?.0 as Any? ?? NSNull(),"focused":NSNull()]
+            if let raw=focus?.1 {
+                result["focusedTypeID"]=CFGetTypeID(raw)
+                if CFGetTypeID(raw) == CFBooleanGetTypeID() { result["focused"]=raw as? Bool as Any? ?? NSNull() }
+            }
+            if let p=value(element,kAXPositionAttribute),let size=value(element,kAXSizeAttribute),
+               CFGetTypeID(p) == AXValueGetTypeID(),CFGetTypeID(size) == AXValueGetTypeID() {
+                var point=CGPoint.zero,dimensions=CGSize.zero
+                if AXValueGetValue(unsafeBitCast(p,to:AXValue.self),.cgPoint,&point),
+                   AXValueGetValue(unsafeBitCast(size,to:AXValue.self),.cgSize,&dimensions),
+                   [point.x,point.y,dimensions.width,dimensions.height].allSatisfy({$0.isFinite}) {
+                    result["frame"]=["x":point.x,"y":point.y,"width":dimensions.width,"height":dimensions.height]
+                }
+            }
+            if let set=bounded(element, { () -> (Int32,Bool) in
+                var settable=DarwinBoolean(false)
+                let status=AXUIElementIsAttributeSettable(element,kAXValueAttribute as CFString,&settable)
+                return (status.rawValue,settable.boolValue)
+            }) { result["valueSettableStatus"]=set.0;result["valueSettable"]=set.1 }
+            if let raw=value(element,kAXWindowAttribute),CFGetTypeID(raw) == AXUIElementGetTypeID() { result["AXWindowIsPanel"]=CFEqual(raw,panel) }
+            return result
+        }
+        let panelRow=describe(panel)
+        let root=AXUIElementCreateApplication(app.processIdentifier)
+        var focused:[[String:Any]]=[]
+        for name in [kAXFocusedWindowAttribute,kAXFocusedUIElementAttribute] where ContinuousClock.now<deadline {
+            let result=query(root,name)
+            var entry:[String:Any]=["attribute":name,"status":result?.0 as Any? ?? NSNull(),"returned":result?.1 != nil]
+            if let raw=result?.1,CFGetTypeID(raw) == AXUIElementGetTypeID() {
+                var current:AXUIElement?=unsafeBitCast(raw,to:AXUIElement.self),seen:[AXUIElement]=[],chain:[[String:Any]]=[]
+                while let element=current,seen.count<8,ContinuousClock.now<deadline {
+                    if seen.contains(where:{CFEqual($0,element)}) { break }
+                    guard let row=describe(element) else { break }
+                    seen.append(element);chain.append(row)
+                    guard let parent=value(element,kAXParentAttribute),CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+                    current=unsafeBitCast(parent,to:AXUIElement.self)
+                }
+                entry["lineage"]=chain
+            }
+            focused.append(entry)
+        }
+        var sheets:[[String:Any]]=[],queue:[(AXUIElement,Int?,Int)]=[(panel,nil,0)],visited:[AXUIElement]=[]
+        var truncated=false
+        while !queue.isEmpty,visited.count<96,ContinuousClock.now<deadline {
+            let (element,inSheet,depth)=queue.removeFirst()
+            if visited.contains(where:{CFEqual($0,element)}) { continue }
+            visited.append(element)
+            let role=string(element,kAXRoleAttribute)
+            var index=inSheet
+            if role == kAXSheetRole,sheets.count<2 {
+                index=sheets.count
+                sheets.append(["sheet":describe(element) as Any? ?? NSNull(),"titles":[String](),"fields":[[String:Any]]()])
+            }
+            if let index,[kAXStaticTextRole,kAXTextAreaRole].contains(role) {
+                var titles=sheets[index]["titles"] as? [String] ?? []
+                if titles.count<8 { titles.append(string(element,kAXValueAttribute));sheets[index]["titles"]=titles }
+            }
+            if let index,[kAXTextFieldRole,kAXComboBoxRole].contains(role) {
+                var fields=sheets[index]["fields"] as? [[String:Any]] ?? []
+                if fields.count<8,let row=describe(element) { fields.append(row);sheets[index]["fields"]=fields }
+            }
+            let childRead=bounded(element) { () -> (AXError,[AXUIElement]?) in
+                var raw:CFArray?
+                let status=AXUIElementCopyAttributeValues(element,kAXChildrenAttribute as CFString,0,33,&raw)
+                return (status,raw as? [AXUIElement])
+            }
+            guard let childRead else { truncated=true;continue }
+            let children:[AXUIElement]
+            if childRead.0 == .success,let returned=childRead.1 { children=returned }
+            else if childRead.0 == .attributeUnsupported || childRead.0 == .noValue { children=[] }
+            else { truncated=true;continue }
+            if depth<12 {
+                let room=max(0,128-queue.count)
+                queue += children.prefix(min(32,room)).map { ($0,index,depth+1) }
+                if children.count>min(32,room) { truncated=true }
+            } else if !children.isEmpty { truncated=true }
+        }
+        actions.append(["name":"Picker field focus diagnostic","panel":panelRow as Any? ?? NSNull(),"focused":focused,"sheetsInPanelSubtree":sheets,
+            "panelTraversalComplete":queue.isEmpty && !truncated && ContinuousClock.now<deadline,"visited":visited.count,"timeBudgetExpired":ContinuousClock.now>=deadline,
+            "scope":"Read-only owned reference panel metadata; no field values, actions or acceptance waiver"])
+    }
     @MainActor static func goToFolderField(_ app: NSRunningApplication, panel: AXUIElement) throws -> AXUIElement {
         guard focusMatches(app,panel) else { throw DiscoveryError.refused("focused picker for GoToFolder") }
         let sheets = try windowTree(app,panel).filter { element in
@@ -643,9 +766,14 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         try await capture(app,"ordinary-picker",target:panel);try check(true,"ordinary-folder-picker")
         try keyboard(5,flags:[.maskCommand,.maskShift],app:app,url:url,hash:hash,window:panel)
         let goDeadline = ContinuousClock.now.advanced(by:.seconds(5))
-        var goField:AXUIElement?
-        while ContinuousClock.now < goDeadline { goField = try? goToFolderField(app,panel:panel);if goField != nil { break };await pause() }
+        var goField:AXUIElement?,lastReadinessError:String?
+        while ContinuousClock.now < goDeadline {
+            do { goField=try goToFolderField(app,panel:panel) } catch { lastReadinessError=String(describing:error) }
+            if goField != nil { break };await pause()
+        }
         if goField == nil {
+            actions.append(["name":"GoToFolder last readiness rejection","error":lastReadinessError as Any? ?? NSNull()])
+            observePickerFocus(app,panel:panel,url:url,hash:hash)
             await captureDisposableDisplay("GoToFolder-readiness-failure")
             try snapshot(app,"GoToFolder-readiness-failure")
         }
