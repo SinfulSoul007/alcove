@@ -11,6 +11,7 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
     @MainActor static var checks: [String] = []
     @MainActor static var images: [[String: Any]] = []
     @MainActor static var snapshots: [[String: Any]] = []
+    @MainActor static var actions: [[String: Any]] = []
     static func hash(_ url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
@@ -28,10 +29,14 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         checks.append(name); print("PASS:", name)
     }
     @MainActor static func pause(_ milliseconds: Int = 100) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
-    @MainActor static func nodes(_ app: NSRunningApplication) -> [AXUIElement] {
+    @MainActor static func nodes(_ app: NSRunningApplication, roots: [AXUIElement]? = nil) -> [AXUIElement] {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(root, 1)
-        var queue = (attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []).map { ($0, 0) }
+        var seeds = attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        if let menu = attribute(root, kAXMenuBarAttribute), CFGetTypeID(menu) == AXUIElementGetTypeID() {
+            seeds.append(unsafeBitCast(menu, to: AXUIElement.self))
+        }
+        var queue = (roots ?? seeds).map { ($0, 0) }
         var visited: [AXUIElement] = [], result: [AXUIElement] = []
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))
         while !queue.isEmpty && result.count < 600 && ContinuousClock.now < deadline {
@@ -53,23 +58,82 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
             $0 == kAXValueAttribute && secure ? "[protected value omitted]" : String(text(element, $0).prefix(240))
         }
     }
+    static func enabledEvidence(_ element: AXUIElement) -> [String: Any] {
+        var raw: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &raw)
+        var result: [String: Any] = ["status": status.rawValue, "available": status == .success && raw != nil]
+        if let raw {
+            result["typeID"] = CFGetTypeID(raw)
+            result["isBoolean"] = CFGetTypeID(raw) == CFBooleanGetTypeID()
+            if CFGetTypeID(raw) == CFBooleanGetTypeID() { result["boolean"] = (raw as? Bool) as Any? ?? NSNull() }
+        }
+        return result
+    }
+    static func actionEvidence(_ element: AXUIElement) -> [String: Any] {
+        var raw: CFArray?
+        let status = AXUIElementCopyActionNames(element, &raw)
+        return ["status": status.rawValue, "names": raw as? [String] ?? []]
+    }
+    static func frameEvidence(_ element: AXUIElement) -> [String: Any] {
+        var point = CGPoint.zero, size = CGSize.zero
+        guard let p = attribute(element, kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID(),
+              let s = attribute(element, kAXSizeAttribute), CFGetTypeID(s) == AXValueGetTypeID(),
+              AXValueGetValue(unsafeBitCast(p, to: AXValue.self), .cgPoint, &point),
+              AXValueGetValue(unsafeBitCast(s, to: AXValue.self), .cgSize, &size) else { return [:] }
+        return ["x": Double(point.x), "y": Double(point.y), "width": Double(size.width), "height": Double(size.height)]
+    }
     @MainActor static func snapshot(_ app: NSRunningApplication, _ name: String) throws {
         let tree: [[String: Any]] = nodes(app).map { element in
-            ["role": text(element, kAXRoleAttribute), "subrole": text(element, kAXSubroleAttribute),
-             "labels": labels(element), "enabled": (attribute(element, kAXEnabledAttribute) as? Bool) ?? false]
+            var rawNames: CFArray?
+            let namesStatus = AXUIElementCopyAttributeNames(element, &rawNames)
+            return ["role": text(element, kAXRoleAttribute), "subrole": text(element, kAXSubroleAttribute),
+                    "labels": labels(element), "enabled": enabledEvidence(element), "actions": actionEvidence(element),
+                    "attributeNamesStatus": namesStatus.rawValue, "attributeNames": rawNames as? [String] ?? [],
+                    "frame": frameEvidence(element)]
         }
         try JSONSerialization.data(withJSONObject: tree, options: [.prettyPrinted, .sortedKeys])
             .write(to: evidence.appendingPathComponent(name + "-ax.json"), options: .atomic)
-        snapshots.append(["name": name, "nodes": tree.count])
+        snapshots.append(["name": name, "nodes": tree.count,
+                          "active": app.isActive, "frontmostPID": NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1])
     }
-    @MainActor static func capture(_ app: NSRunningApplication, _ name: String) async throws {
+    @MainActor static func press(_ element: AXUIElement, app: NSRunningApplication, name: String, expectedURL: URL, expectedHash: String) throws {
+        var pid: pid_t = 0
+        let beforeLabels = labels(element), beforeRole = text(element, kAXRoleAttribute)
+        let enabled = enabledEvidence(element), supported = actionEvidence(element)
+        guard app.bundleURL?.standardizedFileURL == expectedURL.standardizedFileURL,
+              app.bundleIdentifier == "com.ardia.browser", let executable = app.executableURL,
+              (try hash(executable)) == expectedHash,
+              app.isActive, NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              AXUIElementGetPid(element, &pid) == .success, pid == app.processIdentifier,
+              enabled["status"] as? Int32 == AXError.success.rawValue, enabled["isBoolean"] as? Bool == true,
+              enabled["boolean"] as? Bool == true, supported["status"] as? Int32 == AXError.success.rawValue,
+              (supported["names"] as? [String] ?? []).contains(kAXPressAction) else {
+            throw DiscoveryError.refused("fresh enabled supported owned action: " + name)
+        }
+        let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
+        actions.append(["name": name, "role": beforeRole, "labels": beforeLabels,
+                        "enabled": enabled, "supported": supported, "result": result.rawValue, "pid": pid])
+        guard result == .success else { throw DiscoveryError.action(result.rawValue) }
+    }
+    @MainActor static func capture(_ app: NSRunningApplication, _ name: String, target: AXUIElement? = nil) async throws {
         guard CGPreflightScreenCaptureAccess() else { throw DiscoveryError.refused("preexisting screen access lost") }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let expectedFrame = target.map(frameEvidence)
+        let expectedTitle = target.map { text($0, kAXTitleAttribute) }
+        if let target {
+            var pid: pid_t = 0
+            guard AXUIElementGetPid(target, &pid) == .success, pid == app.processIdentifier,
+                  expectedFrame?.count == 4 else { throw DiscoveryError.refused("owned capture target") }
+        }
         let candidates = content.windows.filter {
             $0.owningApplication?.processID == app.processIdentifier && $0.windowLayer == 0 &&
-            $0.frame.width >= 400 && $0.frame.height >= 300
+            $0.frame.width >= 400 && $0.frame.height >= 300 && (target == nil || (
+                $0.title == expectedTitle && abs($0.frame.minX - (expectedFrame?["x"] as? Double ?? .infinity)) <= 1 &&
+                abs($0.frame.minY - (expectedFrame?["y"] as? Double ?? .infinity)) <= 1 &&
+                abs($0.frame.width - (expectedFrame?["width"] as? Double ?? .infinity)) <= 1 &&
+                abs($0.frame.height - (expectedFrame?["height"] as? Double ?? .infinity)) <= 1))
         }
-        guard let window = candidates.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }) else {
+        guard candidates.count == 1, let window = candidates.first else {
             throw DiscoveryError.timeout("owned reference window")
         }
         let configuration = SCStreamConfiguration()
@@ -113,48 +177,51 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
                   app.bundleIdentifier == "com.ardia.browser" && (try hash(executable)) == expectedHash, "matching-app")
         application = app
         let deadline = ContinuousClock.now.advanced(by: .seconds(30))
-        var skip: AXUIElement?
+        var setupWindow: AXUIElement?
         while ContinuousClock.now < deadline && !app.isTerminated {
-            skip = nodes(app).first { element in
-                text(element, kAXRoleAttribute) == kAXButtonRole && labels(element).contains("Skip") &&
-                (attribute(element, kAXEnabledAttribute) as? Bool) == true
+            let matching = nodes(app).filter { text($0, kAXRoleAttribute) == kAXWindowRole }.filter { window in
+                nodes(app, roots: [window]).contains { text($0, kAXRoleAttribute) == kAXTextAreaRole && labels($0).contains("Where are you coming from?") }
             }
-            if skip != nil { break }
+            if matching.count == 1 { setupWindow = matching[0]; break }
             await pause()
         }
-        try snapshot(app, "intro-active")
-        try check(skip != nil && app.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-                  "source-backed-intro")
-        try await capture(app, "intro-active"); try check(images.count == 1, "intro-capture")
-        await pause(450)
-        try snapshot(app, "intro-progress"); try await capture(app, "intro-progress")
-        try check(images.count == 2, "intro-progress-capture")
-        // Re-resolve the live control after capture; never act on a stale AX node.
-        skip = nodes(app).first { text($0, kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Skip") &&
-            (attribute($0, kAXEnabledAttribute) as? Bool) == true }
-        guard app.isActive, NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier, let skip else {
-            throw DiscoveryError.refused("owned intro Skip no longer available")
+        try snapshot(app, "source-setup")
+        try check(setupWindow != nil && app.isActive && NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+                  "first-run-source-screen")
+        try await capture(app, "source-setup", target: setupWindow)
+        let parents = nodes(app).filter {
+            text($0, kAXRoleAttribute) == kAXMenuBarItemRole && labels($0).contains("Ardia")
         }
-        let action = AXUIElementPerformAction(skip, kAXPressAction as CFString)
-        guard action == .success else { throw DiscoveryError.action(action.rawValue) }
-        let afterDeadline = ContinuousClock.now.advanced(by: .seconds(12))
-        var leftIntro = false
-        while ContinuousClock.now < afterDeadline && !app.isTerminated {
+        guard parents.count == 1 else { throw DiscoveryError.refused("unique native Ardia menu") }
+        try press(parents[0], app: app, name: "open-native-app-menu", expectedURL: url, expectedHash: expectedHash)
+        await pause(150)
+        try snapshot(app, "native-app-menu")
+        let freshParents = nodes(app).filter { text($0, kAXRoleAttribute) == kAXMenuBarItemRole && labels($0).contains("Ardia") }
+        guard freshParents.count == 1 else { throw DiscoveryError.refused("fresh unique native Ardia menu") }
+        let items = nodes(app, roots: freshParents).filter {
+            text($0, kAXRoleAttribute) == kAXMenuItemRole && ["Settings…", "Settings..."].contains(text($0, kAXTitleAttribute))
+        }
+        guard items.count == 1 else { throw DiscoveryError.refused("unique native Settings menu item") }
+        // Re-resolved live menu item; never translate absent AXEnabled into true.
+        try press(items[0], app: app, name: "open-normal-settings", expectedURL: url, expectedHash: expectedHash)
+        try check(actions.count == 2, "settings-menu-actionable")
+        let settingsDeadline = ContinuousClock.now.advanced(by: .seconds(15))
+        var settingsWindow: AXUIElement?
+        while ContinuousClock.now < settingsDeadline && !app.isTerminated {
             let tree = nodes(app)
-            let hasContent = tree.contains { element in
-                text(element, kAXRoleAttribute) == kAXStaticTextRole && labels(element).contains {
-                    !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                    !["Ardia", "Netnyahoo", "Your new home on the internet"].contains($0)
+            let windows = tree.filter { text($0, kAXRoleAttribute) == kAXWindowRole && text($0, kAXTitleAttribute) == "Settings" }.filter { window in
+                nodes(app, roots: [window]).contains { element in
+                    [kAXTextAreaRole, kAXStaticTextRole, kAXButtonRole].contains(text(element, kAXRoleAttribute)) && labels(element).contains("General") ||
+                    text(element, kAXSubroleAttribute) == kAXSearchFieldSubrole
                 }
             }
-            if hasContent && !tree.contains(where: { text($0, kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Skip") }) {
-                leftIntro = true; break
-            }
+            if windows.count == 1 { settingsWindow = windows[0]; break }
             await pause()
         }
-        try check(leftIntro, "normal-skip")
-        await pause(500); try snapshot(app, "after-intro"); try await capture(app, "after-intro")
-        try check(images.count == 3, "after-intro-capture")
+        try snapshot(app, "normal-settings")
+        try check(settingsWindow != nil, "normal-settings-open")
+        try await capture(app, "normal-settings", target: settingsWindow)
+        try check(images.count == 2, "settings-capture")
         try check(AXIsProcessTrusted() == beforeAX && CGPreflightScreenCaptureAccess() == beforeScreen, "permission-unchanged")
         let normal = await shutdown(app)
         try check(normal && app.isTerminated, "normal-shutdown")
@@ -193,9 +260,9 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
             var cleanupTerminated = true
             if let app = application, !app.isTerminated { _ = await shutdown(app); cleanupTerminated = app.isTerminated }
             let result: [String: Any] = ["checks": checks, "error": errorText as Any? ?? NSNull(), "images": images,
-                "snapshots": snapshots, "ownedPID": application?.processIdentifier ?? -1,
+                "snapshots": snapshots, "actions": actions, "introFlowQualified": false, "originalUBOQualified": false, "ownedPID": application?.processIdentifier ?? -1,
                 "cleanupTerminated": cleanupTerminated, "success": errorText == nil && cleanupTerminated,
-                "scope": "Normally signed upstream reference startup/intro discovery only; no extension or Alcove host qualification"]
+                "scope": "Normally signed upstream reference ordinary Settings discovery only; no intro, extension or Alcove host qualification"]
             do { try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
                     .write(to: evidence.appendingPathComponent("discovery.json"), options: .atomic) }
             catch { print("FAIL: evidence write", error); exit(2) }

@@ -1,4 +1,4 @@
-name: Signed reference canonical-name startup
+name: Signed reference ordinary Settings
 on:
   workflow_dispatch:
 permissions:
@@ -25,12 +25,13 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/check-reference-provenance.py
+          python3 scripts/check-reference-observation.py
           python3 scripts/run-reference-browser-discovery.py
-      - name: Retain only verification records and owned first-run observations
+      - name: Retain only verification records and owned Settings observations
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: signed-reference-canonical-${{ github.run_id }}-${{ github.run_attempt }}
+          name: signed-reference-settings-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14

@@ -11,6 +11,7 @@ import sys
 import urllib.request
 import zipfile
 from reference_provenance import snapshot
+from reference_observation import observations, run_cleanup
 
 if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_OS') != 'macOS' or os.uname().machine != 'arm64':
     raise SystemExit('This native discovery runs only on the disposable ARM64 macOS CI runner')
@@ -19,7 +20,8 @@ ROOT.mkdir(parents=True,exist_ok=False)
 source = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
 sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
 paths = ['scripts/ReferenceBrowserDiscovery.swift','scripts/run-reference-browser-discovery.py',
-         'scripts/reference_provenance.py','scripts/check-reference-provenance.py','.github/workflows/ci.yml']
+         'scripts/reference_provenance.py','scripts/check-reference-provenance.py',
+         'scripts/reference_observation.py','scripts/check-reference-observation.py','.github/workflows/ci.yml']
 inputs = {p:sha(p) for p in paths}
 for path,digest in inputs.items():
     assert hashlib.sha256(subprocess.check_output(['git','show',f'{source}:{path}'])).hexdigest() == digest
@@ -112,29 +114,33 @@ with (ROOT/'native.log').open('wb') as log:
         except subprocess.TimeoutExpired:
             child.kill(); code = child.wait(timeout=5)
 # Cleanup can only target this newly staged bundle and exact owner hash.
-cleanup = subprocess.run([str(observer),'--cleanup'],env=env,capture_output=True,text=True,timeout=30)
-(ROOT/'cleanup.log').write_text(cleanup.stdout+cleanup.stderr)
-cleanup_details = json.loads((capture/'cleanup.json').read_text()) if (capture/'cleanup.json').exists() else {}
-data = json.loads((capture/'discovery.json').read_text()) if (capture/'discovery.json').exists() else {}
+cleanup = run_cleanup([str(observer),'--cleanup'],env,30)
+(ROOT/'cleanup.log').write_text(cleanup['log'])
+observation = observations(capture)
+cleanup_details = observation['cleanupDetails']
+data = observation['data']
 images = data.get('images',[])
-images_good = bool(images) and all(Path(x['file']).name == x['file'] and sha(capture/x['file']) == x['sha256'] for x in images)
-required = {'preexisting-access','normal-motion','fresh-process-context','matching-app','source-backed-intro',
-            'intro-capture','intro-progress-capture','normal-skip','after-intro-capture','permission-unchanged','normal-shutdown'}
+images_good = observation['imagesAuthenticated']
+observation_errors = cleanup['errors'] + observation['errors']
+required = {'preexisting-access','normal-motion','fresh-process-context','matching-app','first-run-source-screen',
+            'settings-menu-actionable','normal-settings-open','settings-capture','permission-unchanged','normal-shutdown'}
 provenance = snapshot(inputs,owner,owner_hash)
 unchanged = provenance['inputsUnchanged']
-good = (code == 0 and not timed_out and data.get('success') is True and set(data.get('checks',[])) == required
-        and len(data['checks']) == len(required) and len(images) == 3 and images_good and unchanged
-        and cleanup.returncode == 0 and cleanup_details.get('matchedBefore') == 0
+native_checks = data.get('checks',[])
+checks_good = isinstance(native_checks,list) and all(isinstance(x,str) for x in native_checks) and set(native_checks)==required and len(native_checks)==len(required)
+good = (code == 0 and not timed_out and data.get('success') is True and checks_good
+        and images_good and len(images) == 2 and unchanged
+        and not observation_errors and cleanup['exit'] == 0 and cleanup_details.get('matchedBefore') == 0
         and cleanup_details.get('remaining') == 0 and data.get('cleanupTerminated') is True)
 receipt = dict(source=source,upstreamAppSource='2763e843ef099bfe511a3278ace3142fe7924e13',
                engineSource=info['ArdiaEngineSource'],engineKey=info['ArdiaEngineKey'],
                releaseArchiveSHA256=expected_archive,releaseArchiveBytes=size,signatureChecks=verification,
                entitlements=entitlements,ownerSHA256=owner_hash,observerSHA256=sha(observer),
                infoSHA256=plist_hash,inputs=inputs,inputsUnchanged=unchanged,postlaunchProvenance=provenance,
-               nativeExit=code,nativeReaped=True,timedOut=timed_out,cleanupExit=cleanup.returncode,cleanupDetails=cleanup_details,
+               nativeExit=code,nativeReaped=True,timedOut=timed_out,cleanupExit=cleanup['exit'],cleanupDetails=cleanup_details,observationErrors=observation_errors,
                checks=data.get('checks',[]),error=data.get('error'),images=images,imagesAuthenticated=images_good,
-               good=good,alcoveRuntimeQualified=False,originalUBOQualified=False,
-               scope='Normal signed reference-app first-run discovery; ordinary extension installation is still pending')
+               good=good,alcoveRuntimeQualified=False,originalUBOQualified=False,introFlowQualified=False,
+               scope='Normal signed reference-app ordinary Settings discovery; original extension installation and intro acceptance remain pending')
 (ROOT/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
 print((ROOT/'native.log').read_text(errors='replace'),flush=True)
 print('REFERENCE_DISCOVERY',json.dumps({k:receipt[k] for k in ['good','nativeExit','timedOut','checks','error']}),flush=True)
