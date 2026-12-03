@@ -5,6 +5,16 @@ import CryptoKit
 
 private enum DiscoveryError: Error { case refused(String), timeout(String), capture, action(Int32) }
 private struct FolderInput { let sheet:AXUIElement;let field:AXUIElement }
+private struct OriginalPrompt {
+    let root:AXUIElement
+    let add:AXUIElement
+    let cancel:AXUIElement
+    let markers:[AXUIElement]
+    let warnings:[String]
+    let buttonFrame:CGRect
+    let windowFrame:CGRect
+    let point:CGPoint
+}
 
 @main struct ReferenceBrowserDiscovery {
     @MainActor static var application: NSRunningApplication?
@@ -694,45 +704,125 @@ private struct FolderInput { let sheet:AXUIElement;let field:AXUIElement }
         }
         return matches.count == 1 ? matches[0] : nil
     }
-    @MainActor static func promptContainer(_ app: NSRunningApplication, window: AXUIElement) throws -> AXUIElement? {
-        let tree = try windowTree(app, window)
-        let add = tree.filter { text($0, kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Add Extension") }
-        lastPromptMatch=["reason":"Add control count","addControls":add.count,"windowNodes":tree.count]
-        guard add.count <= 1 else { throw DiscoveryError.refused("ambiguous Add Extension dialog") }
-        guard add.count == 1 else { return nil }
-        var current = add[0]
-        var roles:[String]=[]
+    @MainActor private static func uiRect(_ element:AXUIElement) -> CGRect? {
+        let f=frameEvidence(element)
+        guard let x=f["x"] as? Double,let y=f["y"] as? Double,let w=f["width"] as? Double,let h=f["height"] as? Double,
+              [x,y,w,h].allSatisfy({$0.isFinite}),w>0,h>0 else { return nil }
+        return CGRect(x:x,y:y,width:w,height:h)
+    }
+    @MainActor private static func readOriginalPrompt(_ app:NSRunningApplication,root:AXUIElement,window:AXUIElement,tree:[AXUIElement]) -> OriginalPrompt? {
+        let texts=tree.filter { [kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) }
+        func unique(_ value:String) -> AXUIElement? {
+            let matches=texts.filter { labels($0).contains(value) }
+            return matches.count == 1 ? matches[0] : nil
+        }
+        let buttons=tree.filter { text($0,kAXRoleAttribute) == kAXButtonRole }
+        let adds=buttons.filter { labels($0).contains("Add Extension") },cancels=buttons.filter { labels($0).contains("Cancel") }
+        guard adds.count == 1,cancels.count == 1,
+              let title=unique("Add “uBlock Origin”?"),let heading=unique("It can:"),let path=unique("Loaded from "+originalFolder.path),
+              let windowFrame=uiRect(window),let buttonFrame=uiRect(adds[0]),let cancelFrame=uiRect(cancels[0]),
+              let point=referenceOriginalAddPoint(button:buttonFrame,window:windowFrame),windowFrame.contains(cancelFrame) else {
+            lastPromptMatch=["reason":"unique prompt markers or visible controls absent","adds":adds.count,"cancels":cancels.count];return nil
+        }
+        let expected=Set(["Read and change all your data on all websites","Change your privacy-related settings"])
+        var warningViews:[(AXUIElement,[String])]=[]
+        for candidate in tree where text(candidate,kAXRoleAttribute) == kAXScrollAreaRole {
+            guard let frame=uiRect(candidate),frame.height<=200,frame.width>=200,windowFrame.contains(frame) else { continue }
+            let branch=nodes(app,roots:[candidate]);guard lastTraversalComplete,branch.count<=100 else { continue }
+            let values=branch.filter { [kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) }
+                .map { text($0,kAXValueAttribute) }.filter { !$0.isEmpty && $0 != "•" }
+            if values.count == 2,Set(values) == expected { warningViews.append((candidate,values)) }
+        }
+        guard warningViews.count == 1 else { lastPromptMatch=["reason":"exact visible warning scroll area absent or ambiguous","warningViews":warningViews.count];return nil }
+        let markers=[title,heading,path,warningViews[0].0]
+        guard markers.allSatisfy({ element in uiRect(element).map(windowFrame.contains) ?? false }) else {
+            lastPromptMatch=["reason":"prompt marker outside owned window"];return nil
+        }
+        permissionTexts=[text(title,kAXValueAttribute),text(heading,kAXValueAttribute)]+warningViews[0].1+[text(path,kAXValueAttribute)]
+        return OriginalPrompt(root:root,add:adds[0],cancel:cancels[0],markers:markers,warnings:warningViews[0].1,buttonFrame:buttonFrame,windowFrame:windowFrame,point:point)
+    }
+    @MainActor private static func originalPrompt(_ app:NSRunningApplication,window:AXUIElement) throws -> OriginalPrompt? {
+        let tree=try windowTree(app,window)
+        let adds=tree.filter { text($0,kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Add Extension") }
+        lastPromptMatch=["reason":"Add control count","addControls":adds.count,"windowNodes":tree.count]
+        guard adds.count<=1 else { throw DiscoveryError.refused("ambiguous Add Extension dialog") }
+        guard adds.count == 1 else { return nil }
+        var current=adds[0]
         for _ in 0..<12 {
-            guard let parent = attribute(current, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else {
-                lastPromptMatch=["reason":"parent unavailable","roles":roles];return nil
-            }
-            current = unsafeBitCast(parent, to: AXUIElement.self)
+            guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+            current=unsafeBitCast(raw,to:AXUIElement.self)
             var pid:pid_t=0
-            guard AXUIElementGetPid(current,&pid) == .success,pid == app.processIdentifier else {
-                lastPromptMatch=["reason":"parent owner mismatch","roles":roles];return nil
+            guard AXUIElementGetPid(current,&pid) == .success,pid == app.processIdentifier else { return nil }
+            let role=text(current,kAXRoleAttribute)
+            if role == kAXWindowRole && !CFEqual(current,window) { return nil }
+            let branch=nodes(app,roots:[current]),complete=lastTraversalComplete
+            if referenceOriginalPromptAncestor(role:role,pid:pid,expectedPID:app.processIdentifier,isExpectedWindow:CFEqual(current,window),descendants:branch.count,complete:complete),
+               let prompt=readOriginalPrompt(app,root:current,window:window,tree:branch) {
+                lastPromptMatch=["reason":"matched exact original prompt","role":role,"descendants":branch.count];return prompt
             }
-            let role=text(current,kAXRoleAttribute);roles.append(role)
             if role == kAXWindowRole {
-                lastPromptMatch=["reason":"window ancestor rejected","roles":roles,"sameAsExpectedWindow":CFEqual(current,window),"pid":pid];return nil
-            }
-            let descendants = nodes(app, roots: [current])
-            guard lastTraversalComplete else { lastPromptMatch=["reason":"incomplete ancestor tree","roles":roles];return nil }
-            lastPromptMatch=["reason":"ancestor markers/count did not match","roles":roles,"descendants":descendants.count]
-            if descendants.count <= 250 && descendants.contains(where: { labels($0).contains("Add “uBlock Origin”?") }) &&
-               descendants.contains(where: { labels($0).contains("It can:") }) &&
-               descendants.contains(where: { labels($0).contains("Loaded from " + originalFolder.path) }) {
-                let texts = descendants.filter { [kAXTextAreaRole,kAXStaticTextRole].contains(text($0, kAXRoleAttribute)) }
-                    .flatMap(labels).filter { !$0.isEmpty }
-                guard texts.contains(where: { value in
-                    let lower = value.lowercased()
-                    return lower.contains("read") && (lower.contains("data") || lower.contains("website"))
-                }) else { lastPromptMatch=["reason":"read-data warning absent","roles":roles];return nil }
-                permissionTexts = texts
-                lastPromptMatch=["reason":"matched","roles":roles,"descendants":descendants.count]
-                return current
+                if branch.count>250 || !complete { lastPromptMatch=["reason":"window prompt exceeds complete bounded scope","descendants":branch.count,"complete":complete] }
+                return nil
             }
         }
         return nil
+    }
+    @MainActor private static func sameOriginalPrompt(_ a:OriginalPrompt,_ b:OriginalPrompt) -> Bool {
+        CFEqual(a.root,b.root) && CFEqual(a.add,b.add) && CFEqual(a.cancel,b.cancel) && a.markers.count == b.markers.count &&
+            zip(a.markers,b.markers).allSatisfy({CFEqual($0.0,$0.1)}) && a.warnings == b.warnings &&
+            a.buttonFrame == b.buttonFrame && a.windowFrame == b.windowFrame && a.point == b.point
+    }
+    @MainActor private static func clickOriginalAdd(_ app:NSRunningApplication,window:AXUIElement,expected:OriginalPrompt,url:URL,hash:String) async throws {
+        func resolve() throws -> OriginalPrompt {
+            guard app.bundleURL?.standardizedFileURL == url.standardizedFileURL,app.bundleIdentifier == "com.ardia.browser",
+                  let executable=app.executableURL,(try self.hash(executable)) == hash,focusMatches(app,window),
+                  let prompt=try originalPrompt(app,window:window),sameOriginalPrompt(expected,prompt) else { throw DiscoveryError.refused("fresh original confirmation ownership") }
+            for button in [prompt.add,prompt.cancel] {
+                let enabled=enabledEvidence(button)
+                guard enabled["status"] as? Int32 == 0,enabled["isBoolean"] as? Bool == true,enabled["boolean"] as? Bool == true else { throw DiscoveryError.refused("explicit enabled original prompt controls") }
+            }
+            return prompt
+        }
+        let first=try resolve(),supported=actionEvidence(first.add)
+        guard supported["status"] as? Int32 == 0,let names=supported["names"] as? [String] else { throw DiscoveryError.refused("original Add actions unavailable") }
+        if names.contains(kAXPressAction) {
+            try press(first.add,app:app,name:"Add original uBlock Extension",expectedURL:url,expectedHash:hash,contextWindow:window);return
+        }
+        guard names.isEmpty,let capture=images.last(where:{$0["file"] as? String == "original-permissions.png"}),
+              let windowID=capture["ownedWindowID"] as? CGWindowID else { throw DiscoveryError.refused("source-backed original Add without AXPress") }
+        let point=first.point
+        func pointOwned(_ button:AXUIElement) -> Bool {
+            let infos=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+            let candidates=infos.compactMap { info -> ReferenceWindowCandidate? in
+                guard let bounds=info[kCGWindowBounds as String] as? NSDictionary,let frame=CGRect(dictionaryRepresentation:bounds),
+                      let pid=info[kCGWindowOwnerPID as String] as? NSNumber,let identifier=info[kCGWindowNumber as String] as? NSNumber,
+                      let layer=info[kCGWindowLayer as String] as? NSNumber,let alpha=info[kCGWindowAlpha as String] as? NSNumber else { return nil }
+                return ReferenceWindowCandidate(layer:layer.intValue,pid:pid.int32Value,windowID:identifier.uint32Value,frame:frame,alpha:alpha.doubleValue)
+            }
+            guard let top=referenceNormalWindowAtPoint(candidates,point:point),top.pid == app.processIdentifier,top.windowID == windowID else { return false }
+            var hit:AXUIElement?
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&hit) == .success,var current=hit else { return false }
+            var seen:[AXUIElement]=[],roles:[String]=[]
+            for _ in 0..<8 {
+                var pid:pid_t=0
+                guard !seen.contains(where:{CFEqual($0,current)}),AXUIElementGetPid(current,&pid) == .success,pid == app.processIdentifier else { break }
+                seen.append(current);roles.append(text(current,kAXRoleAttribute))
+                if CFEqual(current,button) { actions.append(["name":"Original Add point ownership","matched":true,"roles":roles]);return true }
+                guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw) == AXUIElementGetTypeID() else { break }
+                current=unsafeBitCast(raw,to:AXUIElement.self)
+            }
+            actions.append(["name":"Original Add point ownership","matched":false,"roles":roles]);return false
+        }
+        guard pointOwned(first.add),CGPreflightPostEventAccess(),
+              let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
+              let down=referenceSingleClickEvent(type:.leftMouseDown,point:point),let up=referenceSingleClickEvent(type:.leftMouseUp,point:point) else { throw DiscoveryError.refused("owned original Add mouse readiness") }
+        move.post(tap:.cghidEventTap);await pause(60)
+        let fresh=try resolve(),freshActions=actionEvidence(fresh.add)
+        guard sameOriginalPrompt(first,fresh),freshActions["status"] as? Int32 == 0,(freshActions["names"] as? [String])?.isEmpty == true,
+              pointOwned(fresh.add),CGPreflightPostEventAccess() else { throw DiscoveryError.refused("original confirmation changed before click") }
+        down.post(tap:.cghidEventTap);up.post(tap:.cghidEventTap)
+        actions.append(["name":"Add original uBlock Extension","method":"CGEvent.cghid.leftMouse","pid":app.processIdentifier,
+            "windowID":windowID,"point":["x":point.x,"y":point.y],"sent":true,"supportedAXPressClaimed":false,"permissionWarnings":fresh.warnings])
     }
     @MainActor static func originalInstalled(_ app: NSRunningApplication, window: AXUIElement) throws -> Bool {
         let tree = try windowTree(app,window)
@@ -842,18 +932,15 @@ private struct FolderInput { let sheet:AXUIElement;let field:AXUIElement }
         guard selects.count == 1 else { throw DiscoveryError.refused("unique native Select") }
         try press(selects[0],app:app,name:"Select original folder",expectedURL:url,expectedHash:hash,contextWindow:freshPanel)
         let promptDeadline = ContinuousClock.now.advanced(by:.seconds(20))
-        var prompt:AXUIElement?
-        while ContinuousClock.now < promptDeadline { prompt = try promptContainer(app,window:window);if prompt != nil { break };await pause() }
+        var prompt:OriginalPrompt?
+        while ContinuousClock.now < promptDeadline { prompt = try originalPrompt(app,window:window);if prompt != nil { break };await pause() }
         try snapshot(app,"original-permissions")
         actions.append(["name":"Original prompt final match observation","evidence":lastPromptMatch])
         try await capture(app,"original-permissions",target:window)
         try check(prompt != nil,"unchanged-original-folder-selected")
         try check(!permissionTexts.isEmpty,"original-permission-prompt")
-        guard let freshPrompt = try promptContainer(app,window:window),focusMatches(app,window) else { throw DiscoveryError.refused("fresh original named permission dialog") }
-        let promptTree = nodes(app,roots:[freshPrompt])
-        let add = promptTree.filter { text($0,kAXRoleAttribute) == kAXButtonRole && labels($0).contains("Add Extension") }
-        guard lastTraversalComplete,add.count == 1 else { throw DiscoveryError.refused("unique Add within fresh original prompt") }
-        try press(add[0],app:app,name:"Add original uBlock Extension",expectedURL:url,expectedHash:hash,sourceButton:true,contextWindow:window)
+        guard let freshPrompt=try originalPrompt(app,window:window),focusMatches(app,window) else { throw DiscoveryError.refused("fresh original named permission dialog") }
+        try await clickOriginalAdd(app,window:window,expected:freshPrompt,url:url,hash:hash)
         let installDeadline = ContinuousClock.now.advanced(by:.seconds(30))
         var installed = false
         while ContinuousClock.now < installDeadline {

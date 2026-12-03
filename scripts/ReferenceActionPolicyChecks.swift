@@ -121,7 +121,36 @@ import CoreGraphics
                 parentIsPanel:parent,windowIsPanel:window,focused:focus)==wanted
             print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
         }
-        print("Reference action/row/geometry/window/event/popup/folder checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + 1 - failures, "pass;", failures, "fail")
+        // Role/PID/window identity are observed; 220 is a representative bounded
+        // subtree size. The native run must still enforce the actual 250 limit.
+        let promptCases:[(String,String,Int32,Bool,Int,Bool,Bool)]=[
+            ("observed-expected-window-prompt", "AXWindow",1582,true,220,true,true),
+            ("bounded-owned-group-retained", "AXGroup",1582,false,20,true,true),
+            ("other-window-rejected", "AXWindow",1582,false,220,true,false),
+            ("foreign-prompt-owner-rejected", "AXWindow",2000,true,220,true,false),
+            ("oversized-ancestor-rejected", "AXWindow",1582,true,251,true,false),
+            ("incomplete-ancestor-rejected", "AXWindow",1582,true,220,false,false),
+            ("application-scope-rejected", "AXApplication",1582,false,220,true,false),
+            ("empty-ancestor-rejected", "AXWindow",1582,true,0,true,false),
+        ]
+        for (name,role,pid,sameWindow,count,complete,wanted) in promptCases {
+            let good=referenceOriginalPromptAncestor(role:role,pid:pid,expectedPID:1582,isExpectedWindow:sameWindow,descendants:count,complete:complete)==wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        let addGeometry:[(String,CGRect,CGPoint?)]=[
+            ("observed-wide-Add-center",CGRect(x:589,y:439,width:114,height:28),CGPoint(x:646,y:453)),
+            ("off-window-Add-rejected",CGRect(x:890,y:439,width:114,height:28),nil),
+            ("negative-Add-width-rejected",CGRect(x:589,y:439,width:-114,height:28),nil),
+            ("nonfinite-Add-rejected",CGRect(x:Double.nan,y:439,width:114,height:28),nil),
+            ("oversized-Add-rejected",CGRect(x:300,y:439,width:500,height:28),nil),
+            ("narrow-non-Add-control-rejected",CGRect(x:589,y:439,width:12,height:28),nil),
+            ("short-non-Add-control-rejected",CGRect(x:589,y:439,width:114,height:10),nil),
+        ]
+        for (name,button,wanted) in addGeometry {
+            let good=referenceOriginalAddPoint(button:button,window:win)==wanted
+            print(good ? "PASS:" : "FAIL:",name);if !good { failures += 1 }
+        }
+        print("Reference action/row/geometry/window/event/popup/folder/prompt checks:", cases.count + rows.count + geometry.count + stacks.count + clickCases.count + popupCases.count + folderCases.count + promptCases.count + addGeometry.count + 1 - failures, "pass;", failures, "fail")
         exit(failures == 0 ? 0 : 1)
     }
 }

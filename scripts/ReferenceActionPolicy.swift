@@ -68,3 +68,15 @@ func referenceOwnedFolderFocus(expectedPID:Int32,panelPID:Int32,sheetPID:Int32,s
           parentIsPanel,windowIsPanel else { return false }
     return focused == .panel || focused == .sheet
 }
+
+func referenceOriginalPromptAncestor(role:String,pid:Int32,expectedPID:Int32,isExpectedWindow:Bool,descendants:Int,complete:Bool) -> Bool {
+    guard expectedPID>0,pid == expectedPID,complete,descendants>0,descendants<=250,
+          ["AXUnknown","AXGroup","AXScrollArea","AXSheet","AXWindow"].contains(role) else { return false }
+    return role != "AXWindow" || isExpectedWindow
+}
+func referenceOriginalAddPoint(button:CGRect,window:CGRect) -> CGPoint? {
+    guard [button.origin.x,button.origin.y,button.size.width,button.size.height,window.origin.x,window.origin.y,window.size.width,window.size.height].allSatisfy({$0.isFinite}),
+          window.size.width>=400,window.size.height>=300,button.size.width>=44,button.size.width<=320,
+          button.size.height>=20,button.size.height<=64,window.insetBy(dx:2,dy:2).contains(button) else { return nil }
+    return CGPoint(x:button.midX,y:button.midY)
+}
