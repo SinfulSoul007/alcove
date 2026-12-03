@@ -1,0 +1,9 @@
+# Ordinary More mouse interaction correction
+
+Prior case74589c877/run47034061723 is terminal11passes/MoreAXPressrefusal, not an extension failure. Exact controlled image/AX proves More is a visible24x24 source-backed icon button with no supported accessibility action. Keep all21 install/restart gates, exact7image names, signature/provenance/defaultprofile/prompt/package checks and no-Alcove/intro/blocking/update qualification unchanged.
+
+Change only the More interaction to an ordinary left mouse click at the center derived from its freshly re-resolved actual AX frame. Recheck exact one Extensions heading/More alignment within same Settings window, naturalforeground/focusedwindow, stagedbundle/ownerhash, absentAXEnabled+no rawvalue+no supportedaction only for this knownMore icon. Explicitfalse always refuses. Require button fully inside currentownedwindow, finitepoint/minsize, exact expected SettingsSCKwindowID and topmost CGwindow at point owning samePID/ID before movement and click. Record missingAXaction and geometry/method without claimingPresssupport. Follow-up newvisibleMorepopup remains mandatory; no guessed coordinates, privateAPI, hiddeninstaller or globalpermission change.
+
+Puregeometry cases include actual observedrect/window expectedcenter863,269, wrongorigin/offwindow/zero/NaN rejection. Compile/re-run current31checks plusgeometry; fresh boundedread-onlyreview; unique private-index diagnostic ref, one correctedGHAcase, authenticate/imageinspect. Original21native acceptance unchanged. Nootherimplementationchange; nohostGUI.
+
+Focused review fix: AXUIElementCopyElementAtPosition at the exact point must return More or its same-PID descendant, before move and after move immediately before mouse-down. Record successful lineage. Raw CGRect.size dimensions, including negative values, are checked before standardized geometry;2negative-sizeRED→GREEN. Final local40checks and optimized compile0; same21nativegates.

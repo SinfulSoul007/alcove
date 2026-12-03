@@ -239,6 +239,83 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         down.postToPid(app.processIdentifier); up.postToPid(app.processIdentifier)
         actions.append(["name": "ordinary-keyboard", "keyCode": key, "flags": flags.rawValue, "pid": app.processIdentifier])
     }
+    @MainActor static func clickExtensionsMore(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String) async throws {
+        func resolve() throws -> AXUIElement {
+            let tree = try windowTree(app,window)
+            let headings = tree.filter { [kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) && labels($0).contains("Extensions") }
+            guard headings.count == 1 else { throw DiscoveryError.refused("fresh Extensions heading for mouse") }
+            let heading = frameEvidence(headings[0])
+            let center = (heading["y"] as? Double ?? -.infinity)+(heading["height"] as? Double ?? 0)/2
+            let matches = tree.filter { element in
+                guard text(element,kAXRoleAttribute) == kAXButtonRole && labels(element).contains("More") else { return false }
+                let f = frameEvidence(element)
+                return abs((f["y"] as? Double ?? .infinity)+(f["height"] as? Double ?? 0)/2-center)<=12 &&
+                    (f["x"] as? Double ?? -.infinity)>(heading["x"] as? Double ?? .infinity)
+            }
+            guard matches.count == 1 else { throw DiscoveryError.refused("fresh unique source More icon") }
+            return matches[0]
+        }
+        func rect(_ element:AXUIElement) throws -> CGRect {
+            let f = frameEvidence(element)
+            guard let x=f["x"] as? Double,let y=f["y"] as? Double,let width=f["width"] as? Double,let height=f["height"] as? Double else { throw DiscoveryError.refused("mouse frame") }
+            return CGRect(x:x,y:y,width:width,height:height)
+        }
+        let more = try resolve()
+        let buttonFrame = try rect(more),windowFrame = try rect(window)
+        guard let point = referenceOwnedButtonCenter(button:buttonFrame,window:windowFrame),
+              let captured = images.last(where:{$0["file"] as? String == "extensions-before.png"}),
+              let expectedWindowID = captured["ownedWindowID"] as? CGWindowID else { throw DiscoveryError.refused("captured owned More geometry") }
+        func hitOwnedWindow() -> Bool {
+            guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else { return false }
+            for info in windows {
+                guard let alpha=info[kCGWindowAlpha as String] as? NSNumber,alpha.doubleValue>0,
+                      let b=info[kCGWindowBounds as String] as? [String:NSNumber],let x=b["X"],let y=b["Y"],let width=b["Width"],let height=b["Height"] else { continue }
+                let frame=CGRect(x:x.doubleValue,y:y.doubleValue,width:width.doubleValue,height:height.doubleValue)
+                if frame.contains(point) {
+                    return (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier &&
+                        (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value == expectedWindowID
+                }
+            }
+            return false
+        }
+        var hitEvidence:[[String:Any]] = []
+        func hitOwnedControl(_ element:AXUIElement) -> Bool {
+            var raw:AXUIElement?
+            guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&raw) == .success,
+                  var current=raw else { return false }
+            var lineage:[[String:Any]] = []
+            for _ in 0..<16 {
+                var pid:pid_t = 0
+                guard AXUIElementGetPid(current,&pid) == .success,pid == app.processIdentifier else { return false }
+                lineage.append(["pid":pid,"role":text(current,kAXRoleAttribute),"labels":labels(current)])
+                if CFEqual(current,element) { hitEvidence=lineage;return true }
+                if text(current,kAXRoleAttribute) == kAXWindowRole { return false }
+                guard let parent=attribute(current,kAXParentAttribute),CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
+                current=unsafeBitCast(parent,to:AXUIElement.self)
+            }
+            return false
+        }
+        func ready(_ element:AXUIElement) throws -> Bool {
+            let state=enabledEvidence(element),supported=actionEvidence(element)
+            let currentButton=try rect(element),currentWindow=try rect(window)
+            return app.bundleURL?.standardizedFileURL == url.standardizedFileURL && app.bundleIdentifier == "com.ardia.browser" &&
+                app.executableURL.map({(try? self.hash($0)) == hash}) == true && focusMatches(app,window) &&
+                state["hasRawValue"] as? Bool == false && [-25200,-25205].contains(state["status"] as? Int32 ?? Int32.min) &&
+                supported["status"] as? Int32 == AXError.success.rawValue && (supported["names"] as? [String])?.isEmpty == true &&
+                currentButton == buttonFrame && currentWindow == windowFrame && hitOwnedWindow() && hitOwnedControl(element)
+        }
+        guard try ready(more),let move=CGEvent(mouseEventSource:nil,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
+              let down=CGEvent(mouseEventSource:nil,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
+              let up=CGEvent(mouseEventSource:nil,mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left) else { throw DiscoveryError.refused("owned More mouse readiness") }
+        move.post(tap:.cghidEventTap);await pause(60)
+        let fresh=try resolve()
+        guard CFEqual(more,fresh),try ready(fresh) else { throw DiscoveryError.refused("More changed before mouse click") }
+        down.post(tap:.cghidEventTap);up.post(tap:.cghidEventTap)
+        actions.append(["name":"Extensions More ordinary mouse","method":"CGEvent.cghid.leftMouse","pid":app.processIdentifier,
+                        "windowID":expectedWindowID,"point":["x":point.x,"y":point.y],"frame":frameEvidence(fresh),
+                        "enabled":enabledEvidence(fresh),"supported":actionEvidence(fresh),"sent":true,
+                        "windowUnderPointVerified":true,"controlUnderPointVerified":true,"hitLineage":hitEvidence,"supportedAXPressClaimed":false])
+    }
     @MainActor static func popupMenu(_ app: NSRunningApplication) -> AXUIElement? {
         let root = AXUIElementCreateApplication(app.processIdentifier)
         var candidates = (attribute(root,kAXChildrenAttribute) as? [AXUIElement] ?? []).filter { text($0,kAXRoleAttribute) == kAXMenuRole }
@@ -360,7 +437,7 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         }
         guard more.count == 1, focusMatches(app,window) else { throw DiscoveryError.refused("unique live Extensions More") }
         guard popupMenu(app) == nil else { throw DiscoveryError.refused("preexisting popup") }
-        try press(more[0],app:app,name:"Extensions More",expectedURL:url,expectedHash:hash,sourceButton:true,contextWindow:window)
+        try await clickExtensionsMore(app,window:window,url:url,hash:hash)
         await pause(150); try snapshot(app,"unpacked-menu")
         let popupDeadline = ContinuousClock.now.advanced(by:.seconds(3))
         var popup:AXUIElement?
