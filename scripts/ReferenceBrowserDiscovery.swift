@@ -5,6 +5,7 @@ import CryptoKit
 
 private enum DiscoveryError: Error { case refused(String), timeout(String), capture, action(Int32) }
 private struct FolderInput { let sheet:AXUIElement;let field:AXUIElement }
+private struct ControlledFixture { let base:URL;let nonce:String;let urls:[String:URL];let rules:String }
 private struct OriginalRow { let root:AXUIElement;let label:AXUIElement;let toggle:AXUIElement }
 private struct OriginalPrompt {
     let root:AXUIElement
@@ -29,6 +30,7 @@ private struct OriginalPrompt {
     @MainActor static var snapshots: [[String: Any]] = []
     @MainActor static var actions: [[String: Any]] = []
     @MainActor static var originalFolder: URL!
+    @MainActor private static var fixtureState:URL!
     @MainActor static var lastTraversalComplete = false
     @MainActor static var permissionTexts: [String] = []
     @MainActor static var lastPromptMatch: [String:Any] = [:]
@@ -975,7 +977,7 @@ private struct OriginalPrompt {
         throw DiscoveryError.timeout("visible scroll target "+name)
     }
     @MainActor static func clickSourceControl(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String,
-                                              name:String,captureName:String,point:CGPoint,pageButton:Bool=false,resolve:() throws -> AXUIElement?) async throws {
+                                              name:String,captureName:String,point:CGPoint,pageButton:Bool=false,nativeToggle:Bool=false,resolve:() throws -> AXUIElement?) async throws {
         guard let first=try resolve(),let firstRect=rect(first),firstRect.contains(point),
               let image=(images+extensionImages).last(where:{$0["file"] as? String == captureName+".png"}),
               let windowID=image["ownedWindowID"] as? CGWindowID,image["ownedProcessID"] as? pid_t == app.processIdentifier else {
@@ -985,13 +987,14 @@ private struct OriginalPrompt {
         func fresh() throws -> AXUIElement {
             guard ownerReady(app,window:window,url:url,hash:hash),let element=try resolve(),CFEqual(first,element),
                   labels(element)==firstLabels,text(element,kAXRoleAttribute)==firstRole,rect(element)==firstRect,
-                  [kAXUnknownRole,kAXButtonRole].contains(firstRole),let wf=rect(window),wf.insetBy(dx:1,dy:1).contains(firstRect) else {
+                  (!pageButton || !nativeToggle),([kAXUnknownRole,kAXButtonRole].contains(firstRole) || nativeToggle && firstRole==kAXCheckBoxRole),
+                  let wf=rect(window),wf.insetBy(dx:1,dy:1).contains(firstRect) else {
                 throw DiscoveryError.refused("source control changed "+name)
             }
             let enabled=enabledEvidence(element)
             let present=enabled["status"] as? Int32 == 0 && enabled["isBoolean"] as? Bool == true && enabled["boolean"] as? Bool == true
             let absent=[Int32(-25200),Int32(-25205)].contains(enabled["status"] as? Int32 ?? Int32.min) && enabled["hasRawValue"] as? Bool == false
-            guard pageButton ? (present && firstRole==kAXButtonRole) : (present || absent) else { throw DiscoveryError.refused("source control explicitly enabled or absent "+name) }
+            guard pageButton ? (present && firstRole==kAXButtonRole) : nativeToggle ? (present && firstRole==kAXCheckBoxRole) : (present || absent) else { throw DiscoveryError.refused("source control explicitly enabled or absent "+name) }
             return element
         }
         func pointOwned(_ element:AXUIElement) -> Bool {
@@ -1019,8 +1022,8 @@ private struct OriginalPrompt {
         let firstFresh=try fresh(),supported=actionEvidence(firstFresh)
         guard supported["status"] as? Int32 == 0 else { throw DiscoveryError.refused("native action discovery "+name) }
         let names=supported["names"] as? [String] ?? []
-        if names.contains(kAXPressAction),firstRole == kAXButtonRole {
-            try press(firstFresh,app:app,name:name,expectedURL:url,expectedHash:hash,sourceButton:true,contextWindow:window);return
+        if names.contains(kAXPressAction),firstRole == kAXButtonRole || nativeToggle && firstRole==kAXCheckBoxRole {
+            try press(firstFresh,app:app,name:name,expectedURL:url,expectedHash:hash,sourceButton:firstRole==kAXButtonRole,contextWindow:window);return
         }
         func mayUsePointer(_ element:AXUIElement,_ supported:[String:Any]) -> Bool {
             if !pageButton { return supported["status"] as? Int32 == 0 && (supported["names"] as? [String])?.isEmpty == true }
@@ -1110,6 +1113,250 @@ private struct OriginalPrompt {
             }
         }
         throw DiscoveryError.timeout("normal reference welcome completion")
+    }
+    @MainActor private static func controlledFixture() throws -> ControlledFixture {
+        guard fixtureState.standardizedFileURL==evidence.deletingLastPathComponent().appendingPathComponent("fixture-state.json").standardizedFileURL,
+              let state=try JSONSerialization.jsonObject(with:Data(contentsOf:fixtureState)) as? [String:Any],
+              state["version"] as? Int==1,let nonce=state["nonce"] as? String,nonce.range(of:"^[0-9a-f]{32}$",options:.regularExpression) != nil,
+              let baseString=state["baseURL"] as? String,let base=URL(string:baseString),let c=URLComponents(url:base,resolvingAgainstBaseURL:false),
+              c.scheme=="http",c.host=="127.0.0.1",let port=c.port,port>0,port<=65535,c.user==nil,c.password==nil,c.query==nil,c.fragment==nil,c.path.isEmpty,
+              let rawURLs=state["urls"] as? [String:String] else { throw DiscoveryError.refused("owned loopback fixture configuration") }
+        let phases=["baseline","filtered","disabled","reenabled"]
+        var urls:[String:URL]=[:]
+        for phase in phases {
+            let expected=baseString+"/case/"+nonce+"/"+phase
+            guard rawURLs[phase]==expected,let parsed=URL(string:expected) else { throw DiscoveryError.refused("nonce fixture URL") }
+            urls[phase]=parsed
+        }
+        let rules="|"+baseString+"/resource/"+nonce+"/*/target.js|$script\n127.0.0.1##[data-alcove-filter=\""+nonce+"\"]\n"
+        guard state["rules"] as? String==rules else { throw DiscoveryError.refused("exact owned fixture rules") }
+        return ControlledFixture(base:base,nonce:nonce,urls:urls,rules:rules)
+    }
+    @MainActor private static func normalOpen(_ page:URL,app:NSRunningApplication,url:URL,hash:String,fixture:ControlledFixture,installedID:String) async throws {
+        let allowed=fixture.urls.values.contains(page) || referenceOriginalDashboardURL(page.absoluteString,installedID:installedID)
+        guard allowed,app.isActive,NSWorkspace.shared.frontmostApplication?.processIdentifier==app.processIdentifier,
+              app.bundleURL?.standardizedFileURL==url.standardizedFileURL,let executable=app.executableURL,
+              (try self.hash(executable))==hash else { throw DiscoveryError.refused("owned normal Open URL route") }
+        let configuration=NSWorkspace.OpenConfiguration();configuration.activates=true
+        let opened:NSRunningApplication=try await withCheckedThrowingContinuation { continuation in
+            NSWorkspace.shared.open([page],withApplicationAt:url,configuration:configuration) { running,error in
+                if let running { continuation.resume(returning:running) }
+                else { continuation.resume(throwing:error ?? DiscoveryError.refused("normal Open With URL")) }
+            }
+        }
+        guard opened.processIdentifier==app.processIdentifier,opened.bundleURL?.standardizedFileURL==url.standardizedFileURL,
+              let executable=opened.executableURL,(try self.hash(executable))==hash else { throw DiscoveryError.refused("same normally opened browser") }
+        actions.append(["name":"Normal Open With URL","url":page.absoluteString,"pid":app.processIdentifier,"method":"NSWorkspace.openURLs.withApplicationAt","launchArguments":[]])
+    }
+    @MainActor static func visibleArea(_ app:NSRunningApplication,window:AXUIElement,area:AXUIElement,expected:String,url:URL,hash:String,windowID:CGWindowID?=nil) throws -> Bool {
+        guard ownerReady(app,window:window,url:url,hash:hash),urlText(area)==expected,
+              (try windowTree(app,window)).contains(where:{CFEqual($0,area)}),let wf=rect(window),let frame=rect(area),
+              frame.width>=300,frame.height>=200,wf.contains(frame) else { return false }
+        let point=CGPoint(x:frame.midX,y:frame.midY)
+        let infos=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] ?? []
+        let candidates=infos.compactMap { info -> ReferenceWindowCandidate? in
+            guard let bounds=info[kCGWindowBounds as String] as? NSDictionary,let bounds=CGRect(dictionaryRepresentation:bounds),
+                  let pid=info[kCGWindowOwnerPID as String] as? NSNumber,let identifier=info[kCGWindowNumber as String] as? NSNumber,
+                  let layer=info[kCGWindowLayer as String] as? NSNumber,let alpha=info[kCGWindowAlpha as String] as? NSNumber else { return nil }
+            return ReferenceWindowCandidate(layer:layer.intValue,pid:pid.int32Value,windowID:identifier.uint32Value,frame:bounds,alpha:alpha.doubleValue)
+        }
+        guard let top=referenceNormalWindowAtPoint(candidates,point:point),top.pid==app.processIdentifier,
+              windowID.map({$0==top.windowID}) ?? (abs(top.frame.minX-wf.minX)<=1 && abs(top.frame.minY-wf.minY)<=1 && abs(top.frame.width-wf.width)<=1 && abs(top.frame.height-wf.height)<=1) else { return false }
+        var hit:AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(),Float(point.x),Float(point.y),&hit) == .success,var current=hit else { return false }
+        var seen:[AXUIElement]=[]
+        for _ in 0..<32 {
+            var pid:pid_t=0
+            guard !seen.contains(where:{CFEqual($0,current)}),AXUIElementGetPid(current,&pid) == .success,pid==app.processIdentifier else { break }
+            seen.append(current)
+            if CFEqual(current,area) { return true }
+            guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { break }
+            current=unsafeBitCast(raw,to:AXUIElement.self)
+        }
+        return false
+    }
+    @MainActor static func focusedArea(_ app:NSRunningApplication,expected:String,url:URL,hash:String) throws -> (AXUIElement,AXUIElement)? {
+        let ax=AXUIElementCreateApplication(app.processIdentifier)
+        guard let raw=attribute(ax,kAXFocusedWindowAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { return nil }
+        let window=unsafeBitCast(raw,to:AXUIElement.self)
+        guard ownerReady(app,window:window,url:url,hash:hash) else { return nil }
+        let tree=try windowTree(app,window),areas=tree.filter{text($0,kAXRoleAttribute)=="AXWebArea" && urlText($0)==expected}
+        guard areas.count==1,try visibleArea(app,window:window,area:areas[0],expected:expected,url:url,hash:hash) else { return nil }
+        return (window,areas[0])
+    }
+    @MainActor private static func observeFixture(_ phase:String,fixture:ControlledFixture,app:NSRunningApplication,url:URL,hash:String,installedID:String) async throws {
+        guard let page=fixture.urls[phase] else { throw DiscoveryError.refused("known fixture phase") }
+        try await normalOpen(page,app:app,url:url,hash:hash,fixture:fixture,installedID:installedID)
+        let deadline=ContinuousClock.now.advanced(by:.seconds(20))
+        while ContinuousClock.now<deadline {
+            if let (window,area)=try focusedArea(app,expected:page.absoluteString,url:url,hash:hash),
+               let state=try JSONSerialization.jsonObject(with:Data(contentsOf:fixtureState)) as? [String:Any],state["nonce"] as? String==fixture.nonce,
+               let phases=state["phases"] as? [String:[String:Any]],let row=phases[phase],let reports=row["reports"] as? [[String:Any]],reports.count==1 {
+                let report=reports[0]
+                if report["nonce"] as? String==fixture.nonce,report["phase"] as? String==phase,report["ready"] as? Bool==true,
+                   let allowed=report["allowedEvent"] as? String,let target=report["targetEvent"] as? String,let display=report["cosmeticDisplay"] as? String {
+                    let expected="Fixture "+fixture.nonce+" "+phase+" allowed="+allowed+" target="+target+" cosmetic="+display+" recorded"
+                    if (try windowTree(app,area)).flatMap(labels).contains(expected) {
+                        let name="fixture-"+phase
+                        try snapshot(app,name);try await capture(app,name,target:window,extensionImage:true)
+                        guard let identifier=extensionImages.last?["ownedWindowID"] as? CGWindowID,
+                              try visibleArea(app,window:window,area:area,expected:page.absoluteString,url:url,hash:hash,windowID:identifier),
+                              (try windowTree(app,area)).flatMap(labels).contains(expected) else { throw DiscoveryError.refused("fixture page changed during capture") }
+                        actions.append(["name":"Controlled fixture observed","phase":phase,"url":page.absoluteString,"nonce":fixture.nonce,
+                                        "windowID":identifier,"visibleText":expected,"report":report,"serverAllowedRequests":row["allowedRequests"] ?? NSNull(),
+                                        "serverTargetRequests":row["targetRequests"] ?? NSNull()])
+                        try extensionCheck(true,"fixture-"+phase+"-observed");return
+                    }
+                }
+            }
+            await pause(150)
+        }
+        throw DiscoveryError.timeout("visible controlled fixture "+phase)
+    }
+    @MainActor static func editorField(_ app:NSRunningApplication,window:AXUIElement,iframe:AXUIElement,url:URL,hash:String) -> AXUIElement? {
+        guard ownerReady(app,window:window,url:url,hash:hash),let raw=attribute(AXUIElementCreateApplication(app.processIdentifier),kAXFocusedUIElementAttribute),
+              CFGetTypeID(raw)==AXUIElementGetTypeID() else { return nil }
+        let field=unsafeBitCast(raw,to:AXUIElement.self),enabled=enabledEvidence(field)
+        guard [kAXTextAreaRole,kAXTextFieldRole].contains(text(field,kAXRoleAttribute)),attribute(field,kAXFocusedAttribute) as? Bool==true,
+              enabled["isBoolean"] as? Bool==true,enabled["boolean"] as? Bool==true else { return nil }
+        var current=field,seen:[AXUIElement]=[]
+        for _ in 0..<32 {
+            var pid:pid_t=0
+            guard !seen.contains(where:{CFEqual($0,current)}),AXUIElementGetPid(current,&pid) == .success,pid==app.processIdentifier else { return nil }
+            seen.append(current)
+            if CFEqual(current,iframe) { return field }
+            guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { return nil }
+            current=unsafeBitCast(raw,to:AXUIElement.self)
+        }
+        return nil
+    }
+    @MainActor private static func openControlledEditor(_ fixture:ControlledFixture,app:NSRunningApplication,url:URL,hash:String,installedID:String) async throws -> (AXUIElement,AXUIElement) {
+        guard let page=URL(string:"chrome-extension://"+installedID+"/dashboard.html#1p-filters.html") else { throw DiscoveryError.refused("actual original editor URL") }
+        try await normalOpen(page,app:app,url:url,hash:hash,fixture:fixture,installedID:installedID)
+        let expected="chrome-extension://"+installedID+"/1p-filters.html",deadline=ContinuousClock.now.advanced(by:.seconds(15))
+        while ContinuousClock.now<deadline {
+            if let (window,dashboard)=try focusedArea(app,expected:page.absoluteString,url:url,hash:hash) {
+                let tree=try windowTree(app,dashboard),areas=tree.filter{text($0,kAXRoleAttribute)=="AXWebArea" && urlText($0)==expected}
+                if areas.count==1,editorField(app,window:window,iframe:areas[0],url:url,hash:hash) != nil { return (window,areas[0]) }
+            }
+            await pause(150)
+        }
+        throw DiscoveryError.timeout("normal original editor focus after Open With")
+    }
+    @MainActor static func applyButton(_ app:NSRunningApplication,iframe:AXUIElement,enabled:Bool) throws -> AXUIElement? {
+        let tree=try windowTree(app,iframe)
+        let matches=tree.filter{text($0,kAXRoleAttribute)==kAXButtonRole && labels($0).contains("Apply changes")}
+        guard matches.count==1 else { return nil }
+        let state=enabledEvidence(matches[0])
+        return state["isBoolean"] as? Bool==true && state["boolean"] as? Bool==enabled ? matches[0] : nil
+    }
+    @MainActor static func copiedEditor(_ app:NSRunningApplication,window:AXUIElement,iframe:AXUIElement,url:URL,hash:String) async throws -> String {
+        guard let field=editorField(app,window:window,iframe:iframe,url:url,hash:hash) else { throw DiscoveryError.refused("fresh original editor before copy") }
+        try keyboard(0,flags:.maskCommand,app:app,url:url,hash:hash,window:window,field:field)
+        let pasteboard=NSPasteboard.general;pasteboard.clearContents();let count=pasteboard.changeCount
+        guard let fresh=editorField(app,window:window,iframe:iframe,url:url,hash:hash) else { throw DiscoveryError.refused("fresh original editor selected text") }
+        try keyboard(8,flags:.maskCommand,app:app,url:url,hash:hash,window:window,field:fresh)
+        let deadline=ContinuousClock.now.advanced(by:.seconds(3))
+        while ContinuousClock.now<deadline {
+            guard editorField(app,window:window,iframe:iframe,url:url,hash:hash) != nil else { throw DiscoveryError.refused("editor copy focus changed") }
+            if pasteboard.changeCount>count,let value=pasteboard.string(forType:.string) {
+                if let fresh=editorField(app,window:window,iframe:iframe,url:url,hash:hash) { try keyboard(124,app:app,url:url,hash:hash,window:window,field:fresh) }
+                pasteboard.clearContents();return value.replacingOccurrences(of:"\r\n",with:"\n").trimmingCharacters(in:.whitespacesAndNewlines)
+            }
+            await pause(30)
+        }
+        throw DiscoveryError.timeout("ordinary editor clipboard copy")
+    }
+    @MainActor static func raiseOwnedSettings(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String) async throws {
+        let root=AXUIElementCreateApplication(app.processIdentifier),windows=attribute(root,kAXWindowsAttribute) as? [AXUIElement] ?? []
+        var pid:pid_t=0
+        guard app.isActive,NSWorkspace.shared.frontmostApplication?.processIdentifier==app.processIdentifier,
+              app.bundleURL?.standardizedFileURL==url.standardizedFileURL,let executable=app.executableURL,(try self.hash(executable))==hash,
+              AXUIElementGetPid(window,&pid) == .success,pid==app.processIdentifier,windows.contains(where:{CFEqual($0,window)}),
+              text(window,kAXRoleAttribute)==kAXWindowRole,text(window,kAXTitleAttribute)=="Settings",
+              (actionEvidence(window)["names"] as? [String] ?? []).contains(kAXRaiseAction) else { throw DiscoveryError.refused("owned Settings raise") }
+        let result=AXUIElementPerformAction(window,kAXRaiseAction as CFString)
+        actions.append(["name":"Raise original extension Settings","result":result.rawValue,"pid":pid])
+        guard result == .success else { throw DiscoveryError.action(result.rawValue) }
+        let deadline=ContinuousClock.now.advanced(by:.seconds(3))
+        while ContinuousClock.now<deadline { if ownerReady(app,window:window,url:url,hash:hash) { return };await pause(50) }
+        throw DiscoveryError.timeout("focused original Settings")
+    }
+    @MainActor static func originalHeaderToggle(_ app:NSRunningApplication,window:AXUIElement,installedID:String,value:Int) throws -> AXUIElement? {
+        let tree=try windowTree(app,window),values=tree.flatMap(labels)
+        guard values.contains("ID "+installedID),values.contains("Version 1.77.4 · Unpacked") else { return nil }
+        let headings=tree.filter{[kAXTextAreaRole,kAXStaticTextRole].contains(text($0,kAXRoleAttribute)) && text($0,kAXValueAttribute)=="uBlock Origin"}
+        var matches:[AXUIElement]=[]
+        for heading in headings {
+            var current=heading
+            for _ in 0..<8 {
+                let part=nodes(app,roots:[current]);guard lastTraversalComplete else { throw DiscoveryError.refused("complete original toggle row") }
+                if part.count>80 || CFEqual(current,window) { break }
+                let texts=part.flatMap(labels),toggles=part.filter{text($0,kAXRoleAttribute)==kAXCheckBoxRole}
+                if texts.contains("uBlock Origin"),texts.contains("Version 1.77.4 · Unpacked"),toggles.count==1,
+                   (attribute(toggles[0],kAXValueAttribute) as? NSNumber)?.intValue==value {
+                    if !matches.contains(where:{CFEqual($0,toggles[0])}) { matches.append(toggles[0]) };break
+                }
+                guard let raw=attribute(current,kAXParentAttribute),CFGetTypeID(raw)==AXUIElementGetTypeID() else { break }
+                current=unsafeBitCast(raw,to:AXUIElement.self)
+            }
+        }
+        return matches.count==1 ? matches[0] : nil
+    }
+    @MainActor static func setOriginalEnabled(_ enabled:Bool,app:NSRunningApplication,settings:AXUIElement,installedID:String,url:URL,hash:String) async throws {
+        try await raiseOwnedSettings(app,window:settings,url:url,hash:hash)
+        let before=enabled ? 0 : 1,word=enabled ? "enable" : "disable",name="original-before-"+word
+        guard let toggle=try originalHeaderToggle(app,window:settings,installedID:installedID,value:before),let frame=rect(toggle) else { throw DiscoveryError.refused("actual original enabled header toggle") }
+        try snapshot(app,name);try await capture(app,name,target:settings,extensionImage:true)
+        try await clickSourceControl(app,window:settings,url:url,hash:hash,name:"Original "+word,captureName:name,
+                                     point:CGPoint(x:frame.midX,y:frame.midY),nativeToggle:true) {
+            try originalHeaderToggle(app,window:settings,installedID:installedID,value:before)
+        }
+        let deadline=ContinuousClock.now.advanced(by:.seconds(10))
+        while ContinuousClock.now<deadline {
+            if try originalHeaderToggle(app,window:settings,installedID:installedID,value:enabled ? 1 : 0) != nil {
+                let after="original-"+(enabled ? "enabled" : "disabled")
+                try snapshot(app,after);try await capture(app,after,target:settings,extensionImage:true)
+                try extensionCheck(true,after);return
+            }
+            await pause(100)
+        }
+        throw DiscoveryError.timeout("original "+word+" confirmed")
+    }
+    @MainActor private static func causalFiltering(_ app:NSRunningApplication,settings:AXUIElement,installedID:String,url:URL,hash:String) async throws {
+        let fixture=try controlledFixture(),canonicalRules=fixture.rules.trimmingCharacters(in:.whitespacesAndNewlines)
+        try await observeFixture("baseline",fixture:fixture,app:app,url:url,hash:hash,installedID:installedID)
+        let (editorWindow,iframe)=try await openControlledEditor(fixture,app:app,url:url,hash:hash,installedID:installedID)
+        guard try applyButton(app,iframe:iframe,enabled:false) != nil,let field=editorField(app,window:editorWindow,iframe:iframe,url:url,hash:hash) else { throw DiscoveryError.refused("unchanged actual filter editor") }
+        let pasteboard=NSPasteboard.general;pasteboard.clearContents()
+        guard pasteboard.setString(fixture.rules,forType:.string) else { throw DiscoveryError.refused("owned fixture rule clipboard") }
+        try keyboard(0,flags:.maskCommand,app:app,url:url,hash:hash,window:editorWindow,field:field)
+        guard let focused=editorField(app,window:editorWindow,iframe:iframe,url:url,hash:hash) else { throw DiscoveryError.refused("focused editor before paste") }
+        try keyboard(9,flags:.maskCommand,app:app,url:url,hash:hash,window:editorWindow,field:focused)
+        let changedDeadline=ContinuousClock.now.advanced(by:.seconds(5));var changed=false
+        while ContinuousClock.now<changedDeadline { if try applyButton(app,iframe:iframe,enabled:true) != nil { changed=true;break };await pause(80) }
+        guard changed,try await copiedEditor(app,window:editorWindow,iframe:iframe,url:url,hash:hash)==canonicalRules else { throw DiscoveryError.refused("actual editor rule copy readback") }
+        extensionIdentity["controlledRulesSHA256"]=SHA256.hash(data:Data(canonicalRules.utf8)).map{String(format:"%02x",$0)}.joined()
+        try snapshot(app,"original-rules-entered");try await capture(app,"original-rules-entered",target:editorWindow,extensionImage:true)
+        try extensionCheck(true,"original-rules-entered")
+        guard let apply=try applyButton(app,iframe:iframe,enabled:true),let frame=rect(apply) else { throw DiscoveryError.refused("actual enabled Apply changes") }
+        try await clickSourceControl(app,window:editorWindow,url:url,hash:hash,name:"Apply original controlled filters",captureName:"original-rules-entered",
+                                     point:CGPoint(x:frame.midX,y:frame.midY),pageButton:true) { try applyButton(app,iframe:iframe,enabled:true) }
+        let appliedDeadline=ContinuousClock.now.advanced(by:.seconds(8));var applied=false
+        while ContinuousClock.now<appliedDeadline { if try applyButton(app,iframe:iframe,enabled:false) != nil { applied=true;break };await pause(100) }
+        guard applied else { throw DiscoveryError.timeout("normal original filters applied") }
+        try snapshot(app,"original-rules-applied");try await capture(app,"original-rules-applied",target:editorWindow,extensionImage:true)
+        try extensionCheck(true,"original-rules-applied");await pause(1000)
+        try await observeFixture("filtered",fixture:fixture,app:app,url:url,hash:hash,installedID:installedID)
+        try await setOriginalEnabled(false,app:app,settings:settings,installedID:installedID,url:url,hash:hash)
+        try await observeFixture("disabled",fixture:fixture,app:app,url:url,hash:hash,installedID:installedID)
+        try await setOriginalEnabled(true,app:app,settings:settings,installedID:installedID,url:url,hash:hash)
+        let (restoredWindow,restoredFrame)=try await openControlledEditor(fixture,app:app,url:url,hash:hash,installedID:installedID)
+        guard try applyButton(app,iframe:restoredFrame,enabled:false) != nil,
+              try await copiedEditor(app,window:restoredWindow,iframe:restoredFrame,url:url,hash:hash)==canonicalRules else { throw DiscoveryError.refused("stored original rules after reenable") }
+        try snapshot(app,"original-rules-restored");try await capture(app,"original-rules-restored",target:restoredWindow,extensionImage:true)
+        try extensionCheck(true,"original-rules-restored")
+        try await observeFixture("reenabled",fixture:fixture,app:app,url:url,hash:hash,installedID:installedID)
     }
     @MainActor static func originalFilterControls(_ app:NSRunningApplication,window:AXUIElement,dashboard:AXUIElement,installedID:String,url:URL,hash:String) async throws {
         func button() throws -> AXUIElement? {
@@ -1288,6 +1535,7 @@ private struct OriginalPrompt {
         extensionIdentity["optionsOwnedWindowID"]=windowID
         try extensionCheck(true,"original-options-open")
         try await originalFilterControls(app,window:optionsWindow,dashboard:webArea,installedID:installedID,url:url,hash:hash)
+        try await causalFiltering(app,settings:window,installedID:installedID,url:url,hash:hash)
     }
     @MainActor static func installUIAbsent(_ app:NSRunningApplication,window:AXUIElement) throws -> Bool {
         let tree = try windowTree(app,window)
@@ -1497,10 +1745,12 @@ private struct OriginalPrompt {
         let environment = ProcessInfo.processInfo.environment
         guard environment["GITHUB_ACTIONS"] == "true", environment["RUNNER_OS"] == "macOS", environment["RUNNER_ENVIRONMENT"] == "github-hosted",
               let path = environment["ALCOVE_REFERENCE_APP"], let output = environment["ALCOVE_REFERENCE_OUTPUT"],
-              let expectedHash = environment["ALCOVE_REFERENCE_EXEC_SHA256"], let folder = environment["ALCOVE_REFERENCE_ORIGINAL_FOLDER"] else { exit(64) }
+              let expectedHash = environment["ALCOVE_REFERENCE_EXEC_SHA256"], let folder = environment["ALCOVE_REFERENCE_ORIGINAL_FOLDER"],
+              let fixturePath=environment["ALCOVE_REFERENCE_FIXTURE_STATE"] else { exit(64) }
         let appURL = URL(fileURLWithPath: path).standardizedFileURL
         evidence = URL(fileURLWithPath: output, isDirectory: true).standardizedFileURL
         originalFolder = URL(fileURLWithPath: folder, isDirectory: true).standardizedFileURL
+        fixtureState=URL(fileURLWithPath:fixturePath).standardizedFileURL
         NSApplication.shared.setActivationPolicy(.prohibited); setbuf(stdout, nil)
         Task { @MainActor in
             var errorText: String?

@@ -8,11 +8,13 @@ import posixpath
 import stat
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 from reference_provenance import snapshot
 from reference_observation import observations, run_cleanup
 from reference_original_provenance import observe_original
+from reference_blocking_fixture import observe_fixture_file
 
 if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_OS') != 'macOS' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted' or os.uname().machine != 'arm64':
     raise SystemExit('This native discovery runs only on the disposable ARM64 macOS CI runner')
@@ -24,7 +26,8 @@ paths = ['scripts/ReferenceBrowserDiscovery.swift','scripts/run-reference-browse
          'scripts/reference_provenance.py','scripts/check-reference-provenance.py',
          'scripts/reference_observation.py','scripts/check-reference-observation.py',
          'scripts/ReferenceActionPolicy.swift','scripts/ReferenceActionPolicyChecks.swift',
-         'scripts/reference_original_provenance.py','scripts/check-reference-original-provenance.py','.github/workflows/ci.yml']
+         'scripts/reference_original_provenance.py','scripts/check-reference-original-provenance.py','.github/workflows/ci.yml',
+         'scripts/reference_blocking_fixture.py','scripts/check_reference_blocking_fixture.py','scripts/check_reference_blocking_http.py']
 inputs = {p:sha(p) for p in paths}
 for path,digest in inputs.items():
     assert hashlib.sha256(subprocess.check_output(['git','show',f'{source}:{path}'])).hexdigest() == digest
@@ -143,22 +146,46 @@ with (ROOT/'policy.log').open('wb') as log:
 capture = ROOT/'capture'
 capture.mkdir(mode=0o700)
 env = {**os.environ,'ALCOVE_REFERENCE_APP':str(app),'ALCOVE_REFERENCE_OUTPUT':str(capture),
-       'ALCOVE_REFERENCE_EXEC_SHA256':owner_hash,'ALCOVE_REFERENCE_ORIGINAL_FOLDER':str(original_folder)}
+       'ALCOVE_REFERENCE_EXEC_SHA256':owner_hash,'ALCOVE_REFERENCE_ORIGINAL_FOLDER':str(original_folder),
+       'ALCOVE_REFERENCE_FIXTURE_STATE':str(ROOT/'fixture-state.json')}
 (ROOT/'prelaunch.json').write_text(json.dumps(dict(source=source,inputs=inputs,ownerSHA256=owner_hash,infoSHA256=sha(app/'Contents/Info.plist'),archiveBundle='Netnyahoo.app',stagedBundle='Ardia.app',signatureChecks=verification,normalLaunchArguments=[]),indent=2)+'\n')
 timed_out = False
-with (ROOT/'native.log').open('wb') as log:
-    child = subprocess.Popen([str(observer)],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+fixture_state=ROOT/'fixture-state.json'
+fixture_reaped=False
+with (ROOT/'fixture.log').open('wb') as fixture_log:
+    fixture_process=subprocess.Popen([sys.executable,'scripts/reference_blocking_fixture.py','--state-file',str(fixture_state)],
+        stdout=fixture_log,stderr=subprocess.STDOUT,start_new_session=True)
     try:
-        code = child.wait(timeout=240)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        child.terminate()
-        try: code = child.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            child.kill(); code = child.wait(timeout=5)
-# Cleanup can only target this newly staged bundle and exact owner hash.
-cleanup = run_cleanup([str(observer),'--cleanup'],env,30)
-(ROOT/'cleanup.log').write_text(cleanup['log'])
+        ready_deadline=time.monotonic()+10
+        while not fixture_state.exists() and time.monotonic()<ready_deadline:
+            assert fixture_process.poll() is None,'owned fixture exited before readiness'
+            time.sleep(.05)
+        assert fixture_state.exists() and not fixture_state.is_symlink(),'owned fixture readiness'
+        with (ROOT/'native.log').open('wb') as log:
+            child = subprocess.Popen([str(observer)],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+            try:
+                code = child.wait(timeout=240)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                child.terminate()
+                try: code = child.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill(); code = child.wait(timeout=5)
+    finally:
+        # Owned app cleanup must run before any fallible fixture parsing.
+        try:
+            cleanup=run_cleanup([str(observer),'--cleanup'],env,30)
+        finally:
+            if fixture_process.poll() is None:fixture_process.terminate()
+            try: fixture_exit=fixture_process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                fixture_process.kill();fixture_exit=fixture_process.wait(timeout=5)
+            fixture_reaped=True
+        (ROOT/'cleanup.log').write_text(cleanup['log'])
+fixture_observation=observe_fixture_file(fixture_state)
+fixture_after=fixture_observation['state']
+fixture_phase_qualification=fixture_observation['phaseQualification']
+fixture_good=fixture_observation['qualified']
 observation = observations(capture)
 cleanup_details = observation['cleanupDetails']
 data = observation['data']
@@ -166,10 +193,10 @@ images = data.get('images',[])
 images_good = observation['imagesAuthenticated']
 extension_images = data.get('extensionImages',[])
 extension_checks = data.get('extensionChecks',[])
-required_extension_checks = ['restored-original-row-visible','original-details-open','original-options-control-visible','reference-welcome-completed','normal-application-role-query','original-options-open','original-my-filters-open','original-filter-editor-focused']
+required_extension_checks = ['restored-original-row-visible','original-details-open','original-options-control-visible','reference-welcome-completed','normal-application-role-query','original-options-open','original-my-filters-open','original-filter-editor-focused','fixture-baseline-observed','original-rules-entered','original-rules-applied','fixture-filtered-observed','original-disabled','fixture-disabled-observed','original-enabled','original-rules-restored','fixture-reenabled-observed']
 extension_good = (extension_checks == required_extension_checks and observation['extensionImagesAuthenticated']
-    and isinstance(extension_images,list) and [x.get('file') for x in extension_images] == ['original-details.png','reference-welcome-outro.png','original-options.png','original-my-filters.png'])
-observation_errors = cleanup['errors'] + observation['errors']
+    and isinstance(extension_images,list) and [x.get('file') for x in extension_images] == ['original-details.png','reference-welcome-outro.png','original-options.png','original-my-filters.png','fixture-baseline.png','original-rules-entered.png','original-rules-applied.png','fixture-filtered.png','original-before-disable.png','original-disabled.png','fixture-disabled.png','original-before-enable.png','original-enabled.png','original-rules-restored.png','fixture-reenabled.png'])
+observation_errors = cleanup['errors'] + observation['errors'] + fixture_observation['errors']
 required = {'preexisting-access','normal-motion','fresh-process-context','matching-app','first-run-source-screen',
             'settings-menu-actionable','normal-settings-open','settings-capture','permission-unchanged','normal-shutdown','extensions-menu-actionable','extension-manager-open',
             'original-package-not-already-present','load-unpacked-menu','ordinary-folder-picker','unchanged-original-folder-selected',
@@ -181,7 +208,7 @@ unchanged = provenance['inputsUnchanged']
 native_checks = data.get('checks',[])
 checks_good = isinstance(native_checks,list) and all(isinstance(x,str) for x in native_checks) and set(native_checks)==required and len(native_checks)==len(required)
 good = (code == 0 and not timed_out and data.get('success') is True and checks_good
-        and extension_good and images_good and len(images) == 7 and sorted(x['file'] for x in images)==sorted(['source-setup.png','normal-settings.png','extensions-before.png','ordinary-picker.png','original-permissions.png','original-installed.png','original-restored.png']) and original_unchanged and unchanged
+        and fixture_good and fixture_reaped and fixture_exit in (-15,0) and extension_good and images_good and len(images) == 7 and sorted(x['file'] for x in images)==sorted(['source-setup.png','normal-settings.png','extensions-before.png','ordinary-picker.png','original-permissions.png','original-installed.png','original-restored.png']) and original_unchanged and unchanged
         and not observation_errors and cleanup['exit'] == 0 and cleanup_details.get('matchedBefore') == 0
         and cleanup_details.get('remaining') == 0 and data.get('cleanupTerminated') is True)
 receipt = dict(source=source,upstreamAppSource='2763e843ef099bfe511a3278ace3142fe7924e13',
@@ -193,9 +220,11 @@ receipt = dict(source=source,upstreamAppSource='2763e843ef099bfe511a3278ace3142f
                checks=data.get('checks',[]),error=data.get('error'),images=images,imagesAuthenticated=images_good,diagnosticImages=data.get('diagnosticImages',[]),
                extensionChecks=extension_checks,extensionImages=extension_images,extensionImagesAuthenticated=observation['extensionImagesAuthenticated'],
                extensionIdentity=data.get('extensionIdentity',{}),originalOptionsQualified=good,
+               originalBlockingQualified=good,fixtureState=fixture_after,fixtureStateSHA256=fixture_observation['sha256'],fixtureObservationErrors=fixture_observation['errors'],
+               fixturePhaseQualification=fixture_phase_qualification,fixtureReaped=fixture_reaped,fixtureExit=fixture_exit,
                good=good,alcoveRuntimeQualified=False,originalUBOQualified=False,introFlowQualified=False,ordinaryOriginalUBOInstalled='original-install-completed' in native_checks,
                originalPackageSHA256=original_digest,originalMemberCount=len(original_inputs),originalFilesUnchanged=original_unchanged,originalArchiveAfterSHA256=original_after['archiveAfterSHA256'],
-               scope='Normal signed reference-app ordinary original-uBlock installation, restart and options only; blocking, update delivery, intro and Alcove runtime remain pending')
+               scope='Signed reference original installation/restart/options and controlled baseline-filtered-disabled-reenabled request/cosmetic protocol only; general marketplace, private permissions, updates and Alcove host remain pending')
 (ROOT/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
 print((ROOT/'native.log').read_text(errors='replace'),flush=True)
 print('REFERENCE_DISCOVERY',json.dumps({k:receipt[k] for k in ['good','nativeExit','timedOut','checks','error']}),flush=True)
