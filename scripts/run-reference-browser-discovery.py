@@ -10,6 +10,7 @@ import subprocess
 import sys
 import urllib.request
 import zipfile
+from reference_provenance import snapshot
 
 if os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_OS') != 'macOS' or os.uname().machine != 'arm64':
     raise SystemExit('This native discovery runs only on the disposable ARM64 macOS CI runner')
@@ -17,7 +18,8 @@ ROOT = Path('.build/chromium-reference-host').resolve()
 ROOT.mkdir(parents=True,exist_ok=False)
 source = subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
 sha = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
-paths = ['scripts/ReferenceBrowserDiscovery.swift','scripts/run-reference-browser-discovery.py','.github/workflows/ci.yml']
+paths = ['scripts/ReferenceBrowserDiscovery.swift','scripts/run-reference-browser-discovery.py',
+         'scripts/reference_provenance.py','scripts/check-reference-provenance.py','.github/workflows/ci.yml']
 inputs = {p:sha(p) for p in paths}
 for path,digest in inputs.items():
     assert hashlib.sha256(subprocess.check_output(['git','show',f'{source}:{path}'])).hexdigest() == digest
@@ -56,13 +58,17 @@ with zipfile.ZipFile(archive_path) as archive:
             normalized = PurePosixPath(posixpath.normpath(str(p.parent/target)))
             assert normalized.parts[0] == 'Netnyahoo.app' and '..' not in normalized.parts
     subprocess.run(['ditto','-x','-k',str(archive_path),str(stage)],check=True)
-app = stage/'Netnyahoo.app'
+legacy_app = stage/'Netnyahoo.app'
+app = stage/'Ardia.app'
+assert not app.exists()
+legacy_app.rename(app)  # Canonical outer name; all signed bundle bytes are preserved.
 info = plistlib.loads((app/'Contents/Info.plist').read_bytes())
 assert info['CFBundleIdentifier'] == 'com.ardia.browser' and info['CFBundleShortVersionString'] == '0.2.49'
 assert info['ArdiaEngineKey'] == '659b17962c655ecf89557597240fd2b75ef2688c'
 assert info['ArdiaEngineSource'] == '4a1798f6c0b6fed46834c88ca51e9c8c278074c2'
 owner = app/'Contents/MacOS'/info['CFBundleExecutable']
 owner_hash = sha(owner)
+plist_hash = sha(app/'Contents/Info.plist')
 verification = []
 for index,command in enumerate([
     ['codesign','--verify','--strict','--deep','--verbose=2',str(app)],
@@ -93,6 +99,7 @@ capture = ROOT/'capture'
 capture.mkdir(mode=0o700)
 env = {**os.environ,'ALCOVE_REFERENCE_APP':str(app),'ALCOVE_REFERENCE_OUTPUT':str(capture),
        'ALCOVE_REFERENCE_EXEC_SHA256':owner_hash}
+(ROOT/'prelaunch.json').write_text(json.dumps(dict(source=source,inputs=inputs,ownerSHA256=owner_hash,infoSHA256=sha(app/'Contents/Info.plist'),archiveBundle='Netnyahoo.app',stagedBundle='Ardia.app',signatureChecks=verification,normalLaunchArguments=[]),indent=2)+'\n')
 timed_out = False
 with (ROOT/'native.log').open('wb') as log:
     child = subprocess.Popen([str(observer)],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
@@ -113,7 +120,8 @@ images = data.get('images',[])
 images_good = bool(images) and all(Path(x['file']).name == x['file'] and sha(capture/x['file']) == x['sha256'] for x in images)
 required = {'preexisting-access','normal-motion','fresh-process-context','matching-app','source-backed-intro',
             'intro-capture','intro-progress-capture','normal-skip','after-intro-capture','permission-unchanged','normal-shutdown'}
-unchanged = all(sha(p) == h for p,h in inputs.items()) and sha(owner) == owner_hash
+provenance = snapshot(inputs,owner,owner_hash)
+unchanged = provenance['inputsUnchanged']
 good = (code == 0 and not timed_out and data.get('success') is True and set(data.get('checks',[])) == required
         and len(data['checks']) == len(required) and len(images) == 3 and images_good and unchanged
         and cleanup.returncode == 0 and cleanup_details.get('matchedBefore') == 0
@@ -122,7 +130,7 @@ receipt = dict(source=source,upstreamAppSource='2763e843ef099bfe511a3278ace3142f
                engineSource=info['ArdiaEngineSource'],engineKey=info['ArdiaEngineKey'],
                releaseArchiveSHA256=expected_archive,releaseArchiveBytes=size,signatureChecks=verification,
                entitlements=entitlements,ownerSHA256=owner_hash,observerSHA256=sha(observer),
-               infoSHA256=sha(app/'Contents/Info.plist'),inputs=inputs,inputsUnchanged=unchanged,
+               infoSHA256=plist_hash,inputs=inputs,inputsUnchanged=unchanged,postlaunchProvenance=provenance,
                nativeExit=code,nativeReaped=True,timedOut=timed_out,cleanupExit=cleanup.returncode,cleanupDetails=cleanup_details,
                checks=data.get('checks',[]),error=data.get('error'),images=images,imagesAuthenticated=images_good,
                good=good,alcoveRuntimeQualified=False,originalUBOQualified=False,

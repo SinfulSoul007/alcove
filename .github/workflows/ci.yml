@@ -1,4 +1,4 @@
-name: Signed Chromium reference startup discovery
+name: Signed reference canonical-name startup
 on:
   workflow_dispatch:
 permissions:
@@ -22,12 +22,15 @@ jobs:
           defaults write com.apple.universalaccess reduceMotion -bool false
           defaults read com.apple.universalaccess reduceMotion
       - name: Verify and observe the unmodified signed reference app
-        run: python3 scripts/run-reference-browser-discovery.py
+        run: |
+          set -euo pipefail
+          python3 scripts/check-reference-provenance.py
+          python3 scripts/run-reference-browser-discovery.py
       - name: Retain only verification records and owned first-run observations
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: signed-reference-discovery-${{ github.run_id }}-${{ github.run_attempt }}
+          name: signed-reference-canonical-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
