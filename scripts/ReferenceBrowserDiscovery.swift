@@ -259,8 +259,10 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
               let down = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: true),
               let up = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: false) else { throw DiscoveryError.refused("owned keyboard context") }
         down.flags = flags; up.flags = flags
-        down.postToPid(app.processIdentifier); up.postToPid(app.processIdentifier)
-        actions.append(["name": "ordinary-keyboard", "keyCode": key, "flags": flags.rawValue, "pid": app.processIdentifier])
+        guard CGPreflightPostEventAccess() else { throw DiscoveryError.refused("preexisting keyboard synthesis access") }
+        down.post(tap:.cghidEventTap); up.post(tap:.cghidEventTap)
+        actions.append(["name": "ordinary-keyboard", "keyCode": key, "flags": flags.rawValue, "pid": app.processIdentifier,
+                        "method":"CGEvent.cghid.keyboard","postAccess":true])
     }
     @MainActor static func clickExtensionsMore(_ app:NSRunningApplication,window:AXUIElement,url:URL,hash:String) async throws {
         func resolve() throws -> AXUIElement {
@@ -643,6 +645,10 @@ private enum DiscoveryError: Error { case refused(String), timeout(String), capt
         let goDeadline = ContinuousClock.now.advanced(by:.seconds(5))
         var goField:AXUIElement?
         while ContinuousClock.now < goDeadline { goField = try? goToFolderField(app,panel:panel);if goField != nil { break };await pause() }
+        if goField == nil {
+            await captureDisposableDisplay("GoToFolder-readiness-failure")
+            try snapshot(app,"GoToFolder-readiness-failure")
+        }
         guard goField != nil else { throw DiscoveryError.refused("ordinary GoToFolder readiness") }
         let field = try goToFolderField(app,panel:panel)
         var fieldPID:pid_t = 0;var settable = DarwinBoolean(false)
