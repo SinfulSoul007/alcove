@@ -141,10 +141,10 @@ private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTi
             if preparing { store.awaitingInitialMetadata = true; store.savingEnabled = false }
             if restoring {
                 let ids = (0..<3).map { _ in UUID() }
-                store.savedWindowRestore = BrowserWindowRestoreState(records: ids.map {
-                    BrowserWindowRestoreRecord(selection: BrowserWindowSelection(id: $0, session: store.session),
-                                               frame: BrowserWindowFrame(x: 20, y: 20, width: 900, height: 640))
-                }, focusedWindowID: ids[0], assignments: [:])
+                store.savedWindowRestore = BrowserWindowRestoreState(records: ids.enumerated().map { index, id in
+                    BrowserWindowRestoreRecord(selection: BrowserWindowSelection(id: id, session: store.session),
+                                               frame: BrowserWindowFrame(x: 20 + Double(index * 30), y: 20 + Double(index * 30), width: 900, height: 640))
+                }, focusedWindowID: ids[1], assignments: [:])
             }
             return store
         }
@@ -263,5 +263,63 @@ private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTi
         _ = app.browserStore(in: replacement.window)
         check(provider.shutdownCount == 1 && provider.queriesAfterShutdown == 0,
               "Terminal cleanup is idempotent and lookup avoids a stopped native provider")
+    }
+    do {
+        let provider = PrimaryFixtureProvider()
+        let app = AppDelegate(primaryWindows: provider, makeStore: creator("waiting-reopen", preparing: true))
+        defer { app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)); provider.closeAll() }
+        app.openWindow(isPrivate: false)
+        let first = provider.history[0], owner = app.primaryOwners[provider.history[0].window]!
+        first.window.close()
+        app.openWindow(isPrivate: false)
+        guard provider.history.count == 2 else { throw PrimaryFixtureError.missingWindow }
+        let replacement = provider.history[1]
+        check(replacement.store === first.store && !owner.isClosed,
+              "Reopening a metadata-waiting native primary retains the same live writer")
+        replacement.store.awaitingInitialMetadata = false; replacement.store.savingEnabled = true
+        let source = SourceFixture(tabID: replacement.store.selectedID!, profileID: BrowserProfile.defaultID)
+        try replacement.store.attachPageSource(source, ownerID: source.ownerID)
+        _ = await wait { app.windows[first.window] == nil }
+        check(replacement.store.extensionWindows[.primary]?.window === replacement.window,
+              "Old native close cleanup preserves the replacement primary registration")
+        check(replacement.store.pageSource === source && !source.callbacks.isEmpty,
+              "Old native close cleanup preserves the replacement source attachment")
+        check(owner.leaseCount == 1 && app.windows[replacement.window] === replacement.store,
+              "Reopen handoff retires only the old physical lease")
+    }
+    do {
+        let provider = PrimaryFixtureProvider()
+        let app = AppDelegate(primaryWindows: provider, makeStore: creator("waiting-restore", preparing: true, restoring: true))
+        defer { app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)); provider.closeAll() }
+        app.openWindow(isPrivate: false)
+        let first = provider.history[0], owner = app.primaryOwners[provider.history[0].window]!
+        let saved = first.store.savedWindowRestore!
+        first.window.close()
+        first.store.awaitingInitialMetadata = false; first.store.savingEnabled = true
+        app.metadataDidLoad(owner)
+        _ = await wait { app.windows[first.window] == nil }
+        check(app.windows.count == 3 && owner.leaseCount == 3 && !owner.isClosed,
+              "Metadata arriving before deferred native close restores all saved windows")
+        let expectedIDs = Set(saved.records.map { $0.selection.id })
+        check(Set(app.windows.values.compactMap(\.windowGroupID)) == expectedIDs && first.store.savedWindowRestore == nil,
+              "Deferred-close restoration retains the exact saved window identities")
+        check(app.normalWindow.flatMap { app.windows[$0]?.windowGroupID } == saved.focusedWindowID,
+              "Deferred-close restoration preserves saved focus")
+        check(saved.records.allSatisfy { record in
+            guard let frame = record.frame, let window = app.windows.first(where: { $0.value.windowGroupID == record.selection.id })?.key else { return false }
+            return abs(window.frame.minX - frame.x) <= 1 && abs(window.frame.minY - frame.y) <= 1 && abs(window.frame.width - frame.width) <= 1 && abs(window.frame.height - frame.height) <= 1
+        }, "Deferred-close restoration preserves each saved frame")
+    }
+    do {
+        let provider = PrimaryFixtureProvider(); provider.failAfter = 1
+        let app = AppDelegate(primaryWindows: provider, makeStore: creator("failed-reopen"))
+        defer { app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)); provider.closeAll() }
+        app.openWindow(isPrivate: false)
+        let failed = provider.history[0], owner = app.primaryOwners[provider.history[0].window]!
+        app.openWindow(isPrivate: false)
+        check(provider.history.count == 2 && app.normalWindow !== failed.window && app.windows.count == 2,
+              "Reopen creates usable primary UI after a registered presentation failure")
+        check(owner.leaseCount == 2 && provider.entries[failed.window] != nil,
+              "A failed native presentation retains physical ownership while its replacement opens")
     }
 }
