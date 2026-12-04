@@ -2,7 +2,7 @@ import AppKit
 import CryptoKit
 import BrowserCore
 
-@MainActor private final class PrimaryFixtureWindowDelegate: NSObject, NSWindowDelegate {
+@MainActor final class PrimaryFixtureWindowDelegate: NSObject, NSWindowDelegate {
     var shouldClose: (@MainActor (NSWindow) -> Bool)?
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         EngineNativeEvents.perform { shouldClose?(sender) ?? true }
@@ -55,7 +55,7 @@ import BrowserCore
 private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTimeout }
 
 /// A real AppKit window with opaque engine-owned content/delegate. No Chromium.
-@MainActor private final class PrimaryFixtureProvider: BrowserPrimaryWindowProviding {
+@MainActor final class PrimaryFixtureProvider: BrowserPrimaryWindowProviding {
     @MainActor final class Entry {
         let window: NSWindow, store: BrowserStore, content: NSView, foreign: NSView
         let delegate = PrimaryFixtureWindowDelegate()
@@ -78,6 +78,7 @@ private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTi
     var entries: [NSWindow: Entry] = [:], history: [Entry] = []
     var creationCount = 0, failBefore: Int?, failAfter: Int?
     var stopped = false, shutdownCount = 0, queriesAfterShutdown = 0
+    var onCreate: ((NSWindow) -> Void)?, onCanPresent: (() -> Void)?
     func createWindow(store: BrowserStore, updates: UpdateController, callbacks: BrowserPrimaryWindowCallbacks) throws -> NSWindow {
         creationCount += 1
         if creationCount == failBefore { throw PrimaryFixtureError.requested }
@@ -102,6 +103,7 @@ private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTi
         try callbacks.register(window)
         if creationCount == failAfter { throw PrimaryFixtureError.requested }
         entry.presentationReady = true
+        let action = onCreate; onCreate = nil; action?(window)
         return window
     }
     func owns(_ window: NSWindow, store: BrowserStore) -> Bool {
@@ -109,7 +111,8 @@ private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTi
         return entries[window].map { $0.store === store && !$0.closed } ?? false
     }
     func canPresent(_ window: NSWindow, store: BrowserStore) -> Bool {
-        owns(window, store: store) && entries[window]?.presentationReady == true
+        let action = onCanPresent; onCanPresent = nil; action?()
+        return owns(window, store: store) && entries[window]?.presentationReady == true
     }
     func hasConfirmedClose(_ window: NSWindow) -> Bool { entries[window]?.closed == true }
     func retireWindow(_ window: NSWindow) {

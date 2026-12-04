@@ -294,6 +294,7 @@ extension BrowserStore {
     }
 
     func requestExtensionManager(from window: NSWindow? = nil, profileID: UUID? = nil, listing: ExtensionStoreLocation? = nil) {
+        guard pageEngine == .webKit else { message = "Extensions aren’t available in this preview yet."; return }
         let source=window ?? NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow
         guard let source,let reference=extensionWindows.values.first(where:{$0.window === source}) else {message=ExtensionHostError.closed.localizedDescription;return}
         let profile = profileID ?? activeProfileID
