@@ -34,7 +34,7 @@ def main():
     (include/'module.modulemap').write_text('module ArdiaCore [system] { header "ArdiaCore.h" export * }\n')
     cache = root/'.build/cache'; cache.mkdir(exist_ok=True)
     core = sorted((root/'Sources/BrowserCore').glob('*.swift'))
-    adapter = [root/'Sources/Browser/BrowserPageBackend.swift', root/'Sources/Browser/ChromiumPageBackend.swift']
+    adapter = [root/'Sources/Browser/BrowserPageBackend.swift', root/'Sources/Browser/ChromiumPageBackend.swift', root/'Sources/Browser/ChromiumProfiles.swift']
     inputs = {str(p): sha(p) for p in [header, image, *core, *adapter, Path(__file__).resolve()]}
     flags = ['-sdk', args.sdk, '-module-cache-path', str(cache), '-target', 'arm64-apple-macosx14.0']
     commands = [
@@ -53,18 +53,18 @@ def main():
             raise RuntimeError(f'Compiler exit {result.returncode}; see {log_path}')
     library = out/'libAlcoveChromiumPage.dylib'
     symbols = subprocess.check_output(['nm', '-a', str(library)], text=True)
-    assert 'ChromiumPageBackend' in symbols, 'Conditional adapter was not compiled'
+    assert 'ChromiumPageBackend' in symbols and 'ChromiumProfileProvider' in symbols, 'Conditional engine adapters were not compiled'
     dependencies = subprocess.check_output(['otool', '-L', str(library)], text=True)
     assert '/Chromium Framework.framework/' in dependencies, 'No actual Chromium linkage'
     assert all(sha(Path(path)) == digest for path, digest in inputs.items())
     receipt = dict(engineSource=ENGINE_SOURCE, headerSHA256=HEADER_SHA256,
         frameworkSHA256=FRAMEWORK_SHA256, commands=commands, compilerExits=[0, 0], inputsSHA256=inputs,
-        inputsUnchanged=True, adapterSymbolPresent=True, actualFrameworkLinked=True,
+        inputsUnchanged=True, adapterSymbolPresent=True, profileProviderSymbolPresent=True, actualFrameworkLinked=True,
         librarySHA256=sha(library), dependencies=dependencies, nativeEngineExecuted=False,
         browserExecuted=False, signaturesChanged=False, runtimeProtectionChanged=False)
     (out/'receipt.json').write_text(json.dumps(receipt, indent=2)+'\n')
     print(json.dumps({key: receipt[key] for key in ['engineSource', 'compilerExits', 'inputsUnchanged',
-        'adapterSymbolPresent', 'actualFrameworkLinked', 'nativeEngineExecuted']}, indent=2))
+        'adapterSymbolPresent', 'profileProviderSymbolPresent', 'actualFrameworkLinked', 'nativeEngineExecuted']}, indent=2))
 
 
 if __name__ == '__main__':
