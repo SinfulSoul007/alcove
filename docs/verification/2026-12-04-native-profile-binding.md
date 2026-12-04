@@ -100,7 +100,8 @@ hashes, actual framework linkage and profile-binding composition symbols. No
 browser or native engine executed on the host. All nine archive digests and every
 one of each worker's 671 tracked files before/after matched the tested Git tree.
 Final production code, scripts and resources match that candidate byte for byte;
-only documentation differs. Production CI and public main remain unchanged.
+documentation and the isolated diagnostic workflow differ. Production CI and
+public main remain unchanged.
 
 ## Decisions and limits
 
