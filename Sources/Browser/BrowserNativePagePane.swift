@@ -14,7 +14,7 @@ import SwiftUI
               host.presentation?.identity == identity, host.cachedWindow === window, host.requiresWindow,
               host.window === window, view.window === window, window.isVisible, !window.isMiniaturized,
               !host.isHiddenOrHasHiddenAncestor, !view.isHiddenOrHasHiddenAncestor,
-              !host.visibleRect.isEmpty, !view.visibleRect.isEmpty else { return false }
+              !host.visibleRect.intersection(host.bounds).isEmpty, !view.visibleRect.intersection(view.bounds).isEmpty else { return false }
         var ancestor: NSView? = view
         while let current = ancestor { if current.alphaValue <= 0 { return false }; ancestor = current.superview }
         return mounts[ObjectIdentifier(view)]?.host === host && host.mountedView === view &&
