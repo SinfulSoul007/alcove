@@ -4,7 +4,7 @@ Implementation: `879b98af812096f46889c61a6ead51dddc0b775a`.
 CI diagnostic: `a56b9a5a56e9552d2d284b2180d4a5f1f58edb08`.
 The diagnostic changes only `.github/workflows/ci.yml`; application sources and scripts are identical.
 
-[Run 47278570167](https://github.com/SinfulSoul007/alcove/actions/runs/47278570167) completed successfully. Both model jobs and the actual native compiler job passed. This focused run skipped the full browser matrix; the separate bootstrap full-suite run [47273678322](https://github.com/SinfulSoul007/alcove/actions/runs/47273678322) is still running on its original source.
+[Run 47278570167](https://github.com/SinfulSoul007/alcove/actions/runs/47278570167) completed successfully. Both model jobs and the actual native compiler job passed. This focused run skipped the full browser matrix; the separate bootstrap full-suite run [47273678322](https://github.com/SinfulSoul007/alcove/actions/runs/47273678322) has since completed both full regression jobs successfully on its original source; see the [bootstrap evidence](2026-12-03-chromium-bootstrap.md).
 
 | Check | Result |
 | --- | --- |

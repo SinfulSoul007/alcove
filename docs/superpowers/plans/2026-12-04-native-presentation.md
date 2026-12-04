@@ -38,11 +38,11 @@ internal lease.presentationProfile; PagePresentationOwner.isPageContextPresentab
 Session.presentationContext(for:); table.resolvePresentation(tabID:),
 presentationBinding(for:); Application.observe/removeObserver for UI lifetime invalidation. Command context identities stay unchanged.
 
-- [ ] Add failing production Foundation checks and presentation-test mode.
+- [x] Add failing production Foundation checks and presentation-test mode.
   Run: bash scripts/build.sh presentation-test. Expected: missing APIs (RED).
-- [ ] Implement exact-lifetime presentation lease/session/table authority and
+- [x] Implement exact-lifetime presentation lease/session/table authority and
   closing-window command rejection; keep create/acquire/navigation guards strict.
-- [ ] Run presentation-test and stored-page/native-window/startup/profile/window/
+- [x] Run presentation-test and stored-page/native-window/startup/profile/window/
   shared-navigation regressions. Expected: all checks pass, no native engine/apps.
 
 ### Task2: Source/model presentation
@@ -51,15 +51,15 @@ presentationBinding(for:); Application.observe/removeObserver for UI lifetime in
 BrowserPageBackend.swift; BrowserStoredPages.swift; new BrowserPagePresentation.swift;
 scripts/BrowserStoredPageChecks.swift; verify-chromium-page-backend.py.
 **Interfaces:** BrowserBoundPagePresentation(binding,view); source.presentation(...),
-isPresentable(_:) with conservative defaults; store.pagePresentation(forTabID:)
+isPresentable(_:), pure monotonic presentationVersion and explicit initialParent; store.pagePresentation(forTabID:)
 returns exact binding/attachment-scoped object with a revocable nativeView.
 
-- [ ] Add failing actual BrowserStore checks for display without command authority,
+- [x] Add failing actual BrowserStore checks for display without command authority,
   scope/generation/attachment/shutdown and reentrant presentation resolution.
   Run stored-page-source-test --compile-only (host), actual test only in CI.
-- [ ] Add actual native provider/read-view/source implementation and model-only
+- [x] Add actual native provider/read-view/source implementation and model-only
   final guards without changing existing metadata/navigation semantics.
-- [ ] Compile actual engine adapters and complete consumer. Expected: terminal0,
+- [x] Compile actual engine adapters and complete consumer. Expected: terminal0,
   actual framework linked, no execution, all input hashes unchanged.
 
 ### Task3: Native pane mounting and qualification
@@ -69,11 +69,11 @@ new scripts/NativePageHostChecks.swift; build.sh and chromium-profiles.yml.
 **Interfaces:** NativePageHost.bind(_:ownerID:), unbind(ownerID:),
 NativePagePane:NSViewRepresentable; exact host/binding ownership and view sizing.
 
-- [ ] Add failing native NSView checks on disposable CI for initial bounds,
+- [x] Add failing native NSView checks on disposable CI for initial bounds,
   repeat/update/resize, competing hosts, revoked transfer, stale dismantle,
   unrelated subviews and foreign ownership. No host UI execution.
-- [ ] Implement authority-scoped mounting and route BrowserUI's native path.
-- [ ] Verify focused CI on macOS15/26 including actual WebKit baseline and real
+- [x] Implement authority-scoped mounting and route BrowserUI's native path.
+- [x] Verify focused CI on macOS15/26 including actual WebKit baseline and real
   native compiler. Authenticate artifacts and worker source before/after.
-- [ ] Request fresh read-only review; reproduce/fix material findings; commit/push
+- [x] Request fresh read-only review; reproduce/fix material findings; commit/push
   and record exact qualification plus remaining full-browser gates.

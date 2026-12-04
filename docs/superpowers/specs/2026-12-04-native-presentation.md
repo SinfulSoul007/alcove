@@ -35,7 +35,11 @@ BrowserPageSource supplies a presentation binding and NSView separately from
 navigation resolution. BrowserStore returns a revocable presentation tied to its
 exact source attachment UUID and saved tab/window/profile/private assignment.
 A retained presentation cannot revive across detach/reattach, tab replacement or
-model shutdown. Validate model state after the final source query.
+model shutdown. Validate model state after the final source query. A pure monotonic source revision
+spans binding/view/scope/window changes and the final view query. Routine mounted
+input validates the current revision and attachment without enumerating native tabs.
+An already-parented engine view needs an explicit authorized initial-parent identity
+and its matching owning window; cache that window weakly.
 
 NativePageHost mounts only the current presented view, sizes it immediately to
 bounds and throughout resize, leaves first responder alone during routine updates,

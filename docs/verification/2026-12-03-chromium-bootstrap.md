@@ -4,7 +4,7 @@ Implementation: `7b7b1ba216b1726522ebd94675b3867a2d7bec54`.
 CI diagnostic: `1c347d77bae22e5d0c321b8d0ee49df8296149d7`.
 The diagnostic changes only `.github/workflows/ci.yml`; application sources and scripts are identical.
 
-[Run 47273678322](https://github.com/SinfulSoul007/alcove/actions/runs/47273678322) has completed the three component jobs and the macOS 26 full browser regression job successfully. The authenticated macOS 26 log contains 4,573 PASS assertions and no FAIL lines. The macOS 15 full regression job is still running; the overall run is not yet qualified.
+[Run 47273678322](https://github.com/SinfulSoul007/alcove/actions/runs/47273678322) completed successfully. All three component jobs and both full browser regression jobs passed. Authenticated logs contain 4,576 PASS assertions on macOS 15 and 4,573 on macOS 26, with no FAIL lines. The full suite applies to the original implementation source above; later native components have separate focused verification.
 
 | Check | Result |
 | --- | --- |
@@ -15,7 +15,7 @@ The diagnostic changes only `.github/workflows/ci.yml`; application sources and 
 | Native compiler inputs | All 56 match tracked source and pinned engine bytes |
 | Worker source | All 601 tracked files match exact Git blobs before and after checks in each artifact |
 | Full browser regression suite, macOS 26 | 4,573 PASS assertions, no FAIL lines; exact original source |
-| Full browser regression suite, macOS 15 | Still running on the original source |
+| Full browser regression suite, macOS 15 | 4,576 PASS assertions, no FAIL lines; exact original source |
 
 The Foundation checks cover browser/helper roles, scoped UTF-8 argv and pointer reordering, directory UID/mode/ACL validation, readiness/storage registration, exact profile-pool ownership, independent window observation, cancelled quit, terminal shutdown and interrupted creation. Review findings were reproduced as failing regressions before correction: terminal factory reentrancy, private-window ownership after creation failure, synchronous close cancellation, and explicit/inherited ACL grants. Deferred native work waits for callback delivery, leaves its stack and rechecks delivery before execution.
 
@@ -33,11 +33,12 @@ Local checks also passed 14 shared navigation assertions and 34 existing Foundat
 | 15812216959 | Actual native compiler receipts/logs and source manifests | `7e229c947e11307cf695b45cfb7886d14e8bcc8c8cf61270bc0107d537f1e308` |
 | 15812242000 | macOS 26 model logs and source manifests | `7539bc5bf6933e9d9ef25dff4511608aef3e5bcb30f354e4c283f366876a60ba` |
 | 15817977157 | macOS 26 full browser regression log and source manifests | `6874acac43bf99ba60d157259ff6c292867037ed664c05af400db4702b4b8a88` |
+| 15821060171 | macOS 15 full browser regression log and source manifests | `9291164b2a7d2004fb28bfebab09fe26033215d6e5049d64faa414c4c1dcc40a` |
 
 Archives match the repository/run, byte count and digest supplied by GitHub. Every worker source hash was compared independently with its Git blob. Successful job status comes from GitHub Actions check runs in the exact workflow check suite.
 
 ## Remaining qualification
 
-These model/compiler results do not qualify normal execution of the custom Chromium host, an Alcove Chromium browsing window, or a new downloadable Chromium release. The macOS 26 full suite has passed; the macOS 15 full suite is still running. Neither result qualifies custom-host Chromium execution.
+These model/compiler results do not qualify normal execution of the custom Chromium host, an Alcove Chromium browsing window, or a new downloadable Chromium release. Both full browser regression jobs passed. These checks do not qualify custom-host Chromium execution.
 
 Synchronous new-window ownership and stored-tab identity/model integration have since been verified separately; see [native-window requests](2026-12-03-native-window-requests.md) and [stored native pages](2026-12-03-stored-pages.md). Native UI mounting, URL/security routing, permissions, downloads, media/fullscreen, extension installation/popups and persistence remain integration gates. Genuine matching-Team signing remains a custom-host runtime gate. The unresolved sidebar visual tests, broader site/platform coverage, performance/energy benchmarks and release packaging requirements remain open. The public DMG still uses WebKit.
