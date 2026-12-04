@@ -60,7 +60,7 @@
   GUI execution. Verify compiler inputs are unchanged during each invocation.
 - [x] Request one fresh whole-change review, resolve material findings with
   regression evidence, then commit and push a scoped development checkpoint.
-- [ ] Run the focused existing CI on macOS 15/26 and authenticate results. Record
+- [x] Run the focused existing CI on macOS 15/26 and authenticate results. Record
   actual runtime and broader browser/release gates as unqualified.
 
 Expected: Foundation checks pass with no failures; compiler stages exit zero;
@@ -69,4 +69,7 @@ focused CI confirms its own scope. No claim of live native browser qualification
 Development checkpoint: `5d048540392b50bab209a125c2ce050866b44f13`, pushed on
 `feature/chromium-startup-window`. Exact-source diagnostic
 `491ea0991b71646c56df2f826cfeaf20c4ee69e3` changes only the workflow. Focused
-CI run `47341323967` is pending; the existing full regression run is not restarted.
+CI run `47341323967` completed successfully: all five focused jobs, 325 Core and
+127 browser-source plus 15 real WebKit and 15 fullscreen checks per OS. All five
+archives and 643 worker source files per job were authenticated. The existing
+full regression run is not restarted. See the verification document for scope.
