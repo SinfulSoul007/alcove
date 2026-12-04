@@ -44,14 +44,21 @@ Interfaces: BrowserPageBackend.nativeView/engine; BrowserStore.pageBackend(for:)
 - [x] Add weak WebKit adapter with existing profile/data-store and shutdown guards.
 - [x] Add conditional Chromium adapter using actual pinned tab/profile/owner membership and navigation APIs.
 - [x] Route sidebar/menu/quick navigation through freshly resolved page backends.
-- [ ] Compile existing app and compile Chromium-enabled adapter against authenticated header; run core/regression checks.
+- [x] Compile existing app and compile Chromium-enabled adapter against authenticated header; run core/regression checks.
 
 ### Task3: Review and native regression validation
 
 Files: diagnostic workflow/receipts as needed; no public release or default engine switch.
 
-- [ ] Fresh read-only review; fix material findings and verify.
-- [ ] Commit/push isolated branch and run applicable full repository/native regressions on disposable GitHub-hosted Macs.
-- [ ] Authenticate terminal evidence, record remaining runtime/migration/visual gates.
+- [x] Fresh read-only review; fix material findings and verify.
+- [x] Commit/push isolated branch and run applicable full repository/native regressions on disposable GitHub-hosted Macs.
+- [x] Authenticate terminal evidence, record remaining runtime/migration/visual gates.
 
-Verification status: initial114existingmodelchecks and14newroutingchecks pass; the full product and actual Chromium adapter compiled locally. NativeCI47218176134 reproduced14checks/4storagefailures as expected;49Chromiumcompilerinputs and580trackedsourcefiles authenticated. The storage-owner fix and a15thactualdeallocation check compile; fixed native/runtime and full regression qualification remain pending.
+Verification: [run 47220182433](https://github.com/SinfulSoul007/alcove/actions/runs/47220182433)
+completed successfully. Shared routing passes 14 checks, concrete WebKit ownership
+passes 15, and the full existing suite passes on macOS 15 and 26. Actual Chromium
+adapter compilation/linkage passes with 49 authenticated inputs. All 580 tracked
+worker files match the exact source before/after checks. The prior red run
+reproduced four storage-owner failures before correction. Chromium consumer
+runtime and the separate visual/release gates remain unqualified. See
+[evidence and limits](../../verification/2026-12-03-page-backend.md).

@@ -67,6 +67,7 @@ visual tests and broader browser/release requirements are unchanged.
 
 The separate full regression run
 [47220182433](https://github.com/SinfulSoul007/alcove/actions/runs/47220182433)
-was still pending macOS 15 at this record. Its macOS 26 artifact has 4,434 pass
-assertions, no failure lines, and all 580 source files authenticated; it does not
-qualify the separate visual release gates.
+completed on both systems. Its artifacts contain 4,437 pass assertions on macOS
+15 and 4,434 on macOS 26, no failure lines, and all 580 source files authenticated.
+See [page-backend evidence](2026-12-03-page-backend.md). Those regressions do not
+qualify the separate visual release gates or the Chromium consumer runtime.

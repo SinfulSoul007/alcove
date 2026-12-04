@@ -39,6 +39,6 @@ passes 43 window and 44 profile checks on both systems, plus the actual native
 compiler. All 592 worker source files match the exact diagnostic commit in all
 three authenticated artifacts. See [evidence and limits](../../verification/2026-12-03-chromium-windows.md).
 
-Keep the original full regression run47220182433 under observation. Its two
-macOS26 full-suite job passed; macOS15 remains active. Do not restart because
-observation expires. Full-suite artifact/source authentication remains separate.
+The original full regression run 47220182433 completed successfully on both
+systems. Its full-suite archives and all 580 source files were authenticated
+separately; the visual/release gates remain open.
