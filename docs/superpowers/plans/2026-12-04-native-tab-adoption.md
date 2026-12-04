@@ -53,10 +53,10 @@
 - BrowserWindowGroup's native claim path uses the actual shared source/physical owner, reserves one claim per tab, and saves only verified ownership or a proven unprepared tab. Native presentation uses cached owner identity, with existing metadata presentation retained when location is unavailable; cross-window mutation refuses that unknown state.
 - Source-change consumption reconciles recovered native assignment only for the exact current owner, without selecting a stale tab.
 
-- [ ] Write an existing-API regression: a live native page claimed through the real group cannot change saved assignment while it stays in its old physical owner. Observe behavioral RED in VM/CI before the fix; new location interfaces compile RED first if needed.
-- [ ] Implement native claims and cached owner discovery, preserving WK behavior and model/profile/registration validation before and after source calls. Prove no duplicate renderer and no metadata grant on busy/refused/unknown state; newer selection and replacement writer win.
-- [ ] Defer copied-selection claims until the new physical owner/source are ready. Test last-source-window close, late pending initial completion, sleeping tabs, profile mismatch and native capture/retirement denial.
-- [ ] Run source/AppKit checks in VM/CI (host compile-only); expect existing277 plus new assertions0 failures and unchanged WK/window/fullscreen/output/extension/Quick behavior. Commit qualified model step.
+- [x] Write an existing-API regression: a live native page claimed through the real group cannot change saved assignment while it stays in its old physical owner. Observe behavioral RED in VM/CI before the fix; new location interfaces compile RED first if needed.
+- [x] Implement native claims and cached owner discovery, preserving WK behavior and model/profile/registration validation before and after source calls. Prove no duplicate renderer and no metadata grant on busy/refused/unknown state; newer selection and replacement writer win.
+- [x] Defer copied-selection claims until the new physical owner/source are ready. Test last-source-window close, late pending initial completion, sleeping tabs, profile mismatch and native capture/retirement denial.
+- [x] Run source/AppKit checks in VM/CI (host compile-only); expect existing277 plus new assertions0 failures and unchanged WK/window/fullscreen/output/extension/Quick behavior. Commit qualified model step.
 
 ### Task 3: Actual SDK surface/source adoption and qualification
 
@@ -66,8 +66,8 @@
 - ChromiumWindowSurface maps the real pinned `canAdoptTab`/`adoptTab` outcomes; no invented API.
 - ChromiumStoredPages implements Task2 cached location/transfer using Task1 table/session. It rebinds the observation/backend to the actual destination; pending weak recovery survives temporary authority loss, defers native queries outside delivery and clears on terminal invalidation.
 
-- [ ] Implement actual adoption mapping and exact source record/backend handoff, including source-owner retirement during mutation. Honor SDK refusal/busy and borrowed/fullscreen restrictions.
-- [ ] Observe recovery through actual application state; notify/reconcile only a verified new owner generation. Tests cover primitive/model semantics; installed SDK behavior stays a genuine-runtime gate.
-- [ ] Compile/link the complete consumer against pinned authenticated engine inputs: three stages0, all input hashes unchanged, real adoption symbols/calls present, no engine execution.
-- [ ] Run affected Core/source/WK/fullscreen/Quick/extension/output suites on macOS15/26 and source checks in VM; authenticate exact inputs/artifacts/exits.
-- [ ] One fresh whole-change review, material findings one RED-to-GREEN fix pass, defer minors explicitly. Commit/push verified checkpoint, preserve production CI/mainWK and evidence; keep full browser goal active.
+- [x] Implement actual adoption mapping and exact source record/backend handoff, including source-owner retirement during mutation. Honor SDK refusal/busy and borrowed/fullscreen restrictions.
+- [x] Observe recovery through actual application state; notify/reconcile only a verified new owner generation. Tests cover primitive/model semantics; installed SDK behavior stays a genuine-runtime gate.
+- [x] Compile/link the complete consumer against pinned authenticated engine inputs: three stages0, all input hashes unchanged, real adoption symbols/calls present, no engine execution.
+- [x] Run affected Core/source/WK/fullscreen/Quick/extension/output suites on macOS15/26 and source checks in VM; authenticate exact inputs/artifacts/exits.
+- [x] One fresh whole-change review, material findings one RED-to-GREEN fix pass, defer minors explicitly. Commit/push verified checkpoint, preserve production CI/mainWK and evidence; keep full browser goal active.
