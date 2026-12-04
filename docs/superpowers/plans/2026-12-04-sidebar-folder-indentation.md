@@ -34,13 +34,19 @@ existing saved-row tab/folder IDs and add a distinct empty-folder ID.
   cold restore gives 11 points, and child-to-Ungrouped retains 11 incorrectly.
 - [x] Reject the wrapper-only candidate after its actual VM move still retains
   the wrong inset. Its diagnostic CI run is cancelled, not a passing fix.
-- [ ] Render the ordered tabs, folder headers and empty-folder placeholders
+- [x] Render the ordered tabs, folder headers and empty-folder placeholders
   through one ForEach; apply the current depth to the same tab construction.
-- [ ] Compile and build the candidate, then repeat the actual live moves in the
+- [x] Compile and build the candidate, then repeat the actual live moves in the
   VM. Check nested/favorite/collapse behavior and retain before/after captures.
-- [ ] Run the existing sidebar layout/interaction regressions on disposable Mac
-  infrastructure, review the small diff, then commit/push the verified fix.
+- [x] Authenticate the existing macOS 26 sidebar layout/interaction regressions,
+  complete the source review, and push the development checkpoint.
+- [ ] Observe and authenticate the queued macOS 15 job in CI 47332629195 before
+  claiming both supported test environments are qualified.
 
 This is a reversible layout correction. Use the observed live failure and
 existing integration checks; do not add a test that merely repeats the padding
 formula. Record any unverified visual or motion scope explicitly.
+
+Implementation checkpoint: `49c8e0fad508605c6a01c4295b0e56f824b7c5d2`.
+See `docs/verification/2026-12-04-sidebar-folder-indentation.md` for the passing
+scope and pending cross-OS gate.
