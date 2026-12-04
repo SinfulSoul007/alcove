@@ -21,8 +21,9 @@ production profile pool and window sessions; typed native run/delegate bridge.
 - [x] Preserve helpers, early callbacks, normal quit/cancel and terminal cleanup.
 - [x] Include actual bridge symbols/run linkage in the pinned native compile gate.
 - [x] Run applicable existing checks and complete consumer compilation.
-- [ ] Fresh review; reproduce/fix material findings, verify and commit/push.
-- [ ] Qualify on macOS15/26, authenticate exact source/artifacts and record limits.
+- [x] Fresh review; reproduce/fix material findings, verify and commit/push.
+- [x] Qualify components on macOS15/26, authenticate exact source/artifacts and record limits.
+- [ ] Finish the complete existing browser regression suite on both systems.
 
 No new public release or default-engine switch is part of this component. Do not
 weaken native protections to execute it. Both prior full browser regression jobs
