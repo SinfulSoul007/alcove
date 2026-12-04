@@ -34,7 +34,7 @@ def main():
     (include/'module.modulemap').write_text('module ArdiaCore [system] { header "ArdiaCore.h" export * }\n')
     cache = root/'.build/cache'; cache.mkdir(exist_ok=True)
     core = sorted((root/'Sources/BrowserCore').glob('*.swift'))
-    adapter = [root/'Sources/Browser'/name for name in ['BrowserPageBackend.swift', 'ChromiumPageBackend.swift', 'ChromiumProfiles.swift', 'ChromiumWindows.swift', 'ChromiumApplicationRuntime.swift']]
+    adapter = [root/'Sources/Browser'/name for name in ['BrowserPageBackend.swift', 'ChromiumPageBackend.swift', 'ChromiumProfiles.swift', 'ChromiumWindows.swift', 'ChromiumApplicationRuntime.swift', 'ChromiumStoredPages.swift']]
     consumer = sorted((root/'Sources/Browser').glob('*.swift'))
     inputs = {str(p): sha(p) for p in [header, image, *core, *consumer, Path(__file__).resolve()]}
     flags = ['-sdk', args.sdk, '-module-cache-path', str(cache), '-target', 'arm64-apple-macosx14.0']
@@ -57,7 +57,7 @@ def main():
             raise RuntimeError(f'Compiler exit {result.returncode}; see {log_path}')
     library = out/'libAlcoveChromiumPage.dylib'
     symbols = subprocess.check_output(['nm', '-a', str(library)], text=True)
-    assert all(name in symbols for name in ['ChromiumPageBackend', 'ChromiumProfileProvider', 'ChromiumWindowRuntime', 'ChromiumWindowSurface', 'ChromiumApplicationRuntime', 'createWindowForNativeBrowser']), 'Conditional engine adapters were not compiled'
+    assert all(name in symbols for name in ['ChromiumPageBackend', 'ChromiumProfileProvider', 'ChromiumWindowRuntime', 'ChromiumWindowSurface', 'ChromiumApplicationRuntime', 'createWindowForNativeBrowser', 'ChromiumStoredPages']), 'Conditional engine adapters were not compiled'
     dependencies = subprocess.check_output(['otool', '-L', str(library)], text=True)
     assert '/Chromium Framework.framework/' in dependencies, 'No actual Chromium linkage'
     consumer_dependencies = subprocess.check_output(['otool', '-L', str(out/'AlcoveCompileOnly')], text=True)
@@ -66,7 +66,7 @@ def main():
     receipt = dict(engineSource=ENGINE_SOURCE, headerSHA256=HEADER_SHA256,
         frameworkSHA256=FRAMEWORK_SHA256, commands=commands, compilerExits=[0, 0, 0], inputsSHA256=inputs,
         inputsUnchanged=True, adapterSymbolPresent=True, profileProviderSymbolPresent=True, windowRuntimeSymbolPresent=True,
-        windowSurfaceSymbolPresent=True, startupRuntimeSymbolPresent=True, nativeWindowRequestSymbolPresent=True, actualFrameworkLinked=True,
+        windowSurfaceSymbolPresent=True, startupRuntimeSymbolPresent=True, nativeWindowRequestSymbolPresent=True, storedPagesSymbolPresent=True, actualFrameworkLinked=True,
         librarySHA256=sha(library), dependencies=dependencies, completeConsumerCompiledAndLinked=True,
         consumerSourcesCount=len(consumer), consumerSHA256=sha(out/'AlcoveCompileOnly'),
         consumerDependencies=consumer_dependencies, shippingArtifact=False, nativeEngineExecuted=False,

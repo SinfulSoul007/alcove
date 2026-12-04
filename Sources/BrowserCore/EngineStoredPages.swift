@@ -1,0 +1,105 @@
+import Foundation
+
+/// A runtime mapping only. Saved models persist tabID, never native identities.
+public struct StoredPageBinding: Equatable, Sendable {
+    public let id: UUID
+    public let tabID: UUID
+    public let context: PageContext
+    public init(id: UUID = UUID(), tabID: UUID, context: PageContext) {
+        self.id = id; self.tabID = tabID; self.context = context
+    }
+}
+public enum StoredPageError: Error { case invalidTab, unavailable, wrongScope, busy }
+
+/// One table per logical tab model. Normal windows can share a model; separate
+/// private models must have separate tables even when they share native cookies.
+@MainActor public final class EngineStoredPages<Provider: EngineProfileProvider, Surface: EngineWindowSurface> where Provider.Profile == Surface.Profile {
+    public typealias Application = EngineApplication<Provider,Surface>
+    public typealias Session = EngineWindowSession<Provider,Surface>
+    public typealias Page = Surface.Page
+    private final class Record {
+        let binding: StoredPageBinding
+        weak var page: Page?
+        weak var owner: Session?
+        init(_ binding: StoredPageBinding, page: Page, owner: Session) {
+            self.binding = binding; self.page = page; self.owner = owner
+        }
+    }
+    public let isPrivate: Bool
+    private weak var application: Application?
+    private var slots: [UUID: Record] = [:]
+    private var identities: [ObjectIdentifier: UUID] = [:]
+    private var version: UInt64 = 0
+    public init(application: Application, isPrivate: Bool) {
+        self.application = application; self.isPrivate = isPrivate
+    }
+    private func owns(_ owner: Session) -> Bool {
+        application?.engineIsReady == true && application?.windows.contains(where: { $0 === owner }) == true
+    }
+    private func current(_ record: Record) -> (Page,Session)? {
+        guard let application, application.engineIsReady else { return nil }
+        let authority = application.authorityVersion
+        guard let owner = record.owner, owns(owner), let page = record.page,
+              ObjectIdentifier(page) == record.binding.context.pageID,
+              owner.context(for: page) == record.binding.context,
+              slots[record.binding.tabID] === record, application.authorityVersion == authority,
+              owns(owner), owner.context(for: page) == record.binding.context,
+              slots[record.binding.tabID] === record, application.authorityVersion == authority,
+              owns(owner) else { return nil }
+        return (page,owner)
+    }
+    public func bind(tabID: UUID, page: Page, in owner: Session) throws -> StoredPageBinding {
+        guard tabID != UUID(uuidString:"00000000-0000-0000-0000-000000000000") else { throw StoredPageError.invalidTab }
+        guard let application else { throw StoredPageError.unavailable }
+        let originalVersion = version, authority = application.authorityVersion
+        guard owns(owner), owner.phase == .open, let context = owner.context(for: page) else { throw StoredPageError.unavailable }
+        guard version == originalVersion, application.authorityVersion == authority, owns(owner), owner.phase == .open else { throw StoredPageError.unavailable }
+        guard context.isPrivate == isPrivate else { throw StoredPageError.wrongScope }
+        let identity = ObjectIdentifier(page)
+        if let oldID = identities[identity], let old = slots[oldID], old.page === page, oldID != tabID { throw StoredPageError.busy }
+        if let old = slots[tabID], let oldPage = old.page {
+            if oldPage === page {
+                guard old.binding.context.profileID == context.profileID, old.binding.context.isPrivate == context.isPrivate else { throw StoredPageError.wrongScope }
+                if old.binding.context == context, current(old) != nil { return old.binding }
+                if current(old) != nil { throw StoredPageError.busy }
+            } else if !oldPage.enginePageIsClosed { throw StoredPageError.busy }
+        }
+        guard version == originalVersion, application.authorityVersion == authority, owns(owner), owner.phase == .open,
+              owner.context(for: page) == context,
+              version == originalVersion, application.authorityVersion == authority,
+              owns(owner), owner.phase == .open else { throw StoredPageError.unavailable }
+        if let old = slots[tabID] { remove(old) }
+        if let oldID = identities[identity], let old = slots[oldID], old.page == nil { remove(old) }
+        let binding = StoredPageBinding(tabID: tabID, context: context)
+        slots[tabID] = Record(binding, page: page, owner: owner); identities[identity] = tabID; version &+= 1
+        return binding
+    }
+    public func resolve(tabID: UUID) -> (binding: StoredPageBinding, page: Page, owner: Session)? {
+        guard let record = slots[tabID], let (page,owner) = current(record) else { return nil }
+        return (record.binding,page,owner)
+    }
+    public func binding(for tabID: UUID) -> StoredPageBinding? {
+        guard let record = slots[tabID], current(record) != nil else { return nil }; return record.binding
+    }
+    public func page(for binding: StoredPageBinding) -> Page? {
+        guard let record = slots[binding.tabID], record.binding == binding else { return nil }; return current(record)?.0
+    }
+    public func owner(for binding: StoredPageBinding) -> Session? {
+        guard let record = slots[binding.tabID], record.binding == binding else { return nil }; return current(record)?.1
+    }
+    /// Identity only, including while a native move has no current presenter.
+    /// This grants no page access and deliberately calls no native getters.
+    public func knownTabID(for page: Page) -> UUID? {
+        guard let tabID = identities[ObjectIdentifier(page)], slots[tabID]?.page === page else { return nil }; return tabID
+    }
+    @discardableResult public func unbind(_ binding: StoredPageBinding) -> Bool {
+        guard let record = slots[binding.tabID], record.binding == binding else { return false }; remove(record); return true
+    }
+    private func remove(_ record: Record) {
+        guard slots[record.binding.tabID] === record else { return }
+        slots.removeValue(forKey: record.binding.tabID)
+        if identities[record.binding.context.pageID] == record.binding.tabID { identities.removeValue(forKey: record.binding.context.pageID) }
+        version &+= 1
+    }
+    public func invalidate() { slots.removeAll(); identities.removeAll(); version &+= 1 }
+}

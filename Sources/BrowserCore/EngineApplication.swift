@@ -6,7 +6,11 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
 @MainActor public final class EngineApplication<Provider: EngineProfileProvider, Surface: EngineWindowSurface>: EngineWindowAuthority where Provider.Profile == Surface.Profile {
     public typealias Session = EngineWindowSession<Provider,Surface>
     public let root: URL
-    public private(set) var phase = EngineApplicationPhase.idle
+    public private(set) var phase = EngineApplicationPhase.idle {
+        didSet { authorityVersion &+= 1 }
+    }
+    /// Detect authority changes across a synchronous native ownership query.
+    public private(set) var authorityVersion: UInt64 = 0
     public private(set) var role: EngineProcessRole?
     private var registered: Set<UUID> = []
     private var suspended: Set<UUID> = []
@@ -23,11 +27,11 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
     }
     public func setRegisteredStorage(_ ids: Set<UUID>) throws {
         guard !ids.contains(UUID(uuidString: "00000000-0000-0000-0000-000000000000")!) else { throw EngineApplicationError.invalidStorage }
-        registered = ids; suspended.formIntersection(ids)
+        registered = ids; suspended.formIntersection(ids); authorityVersion &+= 1
     }
     public func setStorageSuspended(_ id: UUID, _ value: Bool) throws {
         guard registered.contains(id) else { throw EngineApplicationError.invalidStorage }
-        if value { suspended.insert(id) } else { suspended.remove(id) }
+        if value { suspended.insert(id) } else { suspended.remove(id) }; authorityVersion &+= 1
     }
     public func begin(role: EngineProcessRole) throws {
         guard phase == .idle else { throw EngineApplicationError.invalidState }

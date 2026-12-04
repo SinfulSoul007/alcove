@@ -46,7 +46,6 @@ import BrowserCore
 
 extension BrowserStore {
     func pageBackend(for web: WKWebView) -> (any BrowserPageBackend)? { WebKitPageBackend(web: web, store: self) }
-    var primaryPageBackend: (any BrowserPageBackend)? { primaryWebsiteView.flatMap { pageBackend(for: $0) } }
 }
 
 @MainActor extension BrowserStore: PageBackendOwner {
