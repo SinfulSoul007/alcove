@@ -111,6 +111,9 @@ public struct EngineProfileDirectories: Sendable {
     public init(provider: Provider, authority: any EngineProfileAuthority, root: URL) throws {
         self.provider = provider; self.authority = authority; self.directories = try EngineProfileDirectories(root: root)
     }
+    public func hasOwner(_ owner: any EngineProfileAuthority, root: URL) -> Bool {
+        !stopped && authority === owner && directories.root == root.standardizedFileURL
+    }
     private func requireAvailable(_ key: EngineProfileKey) throws {
         guard !stopped else { throw EngineProfileError.closed }
         guard provider.isAvailable, authority?.engineIsReady == true else { throw EngineProfileError.unavailable }

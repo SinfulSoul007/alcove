@@ -35,10 +35,15 @@ run_engine_profile_checks() {
 }
 if [[ "${1:-}" == "engine-profile-test" ]]; then run_engine_profile_checks; exit; fi
 run_engine_window_checks() {
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowChecks.swift -o "$MANUAL/engine-window-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineWindowChecks.swift -o "$MANUAL/engine-window-checks"
     "$MANUAL/engine-window-checks"
 }
 if [[ "${1:-}" == "engine-window-test" ]]; then run_engine_window_checks; exit; fi
+run_engine_application_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineApplicationChecks.swift -o "$MANUAL/engine-application-checks"
+    "$MANUAL/engine-application-checks"
+}
+if [[ "${1:-}" == "engine-application-test" ]]; then run_engine_application_checks; exit; fi
 run_page_backend_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/PageBackendChecks.swift -o "$MANUAL/page-backend-checks"
     "$MANUAL/page-backend-checks"
@@ -806,6 +811,7 @@ if [[ "${1:-}" == "profile-store-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "test" ]]; then
+    run_engine_application_checks
     run_engine_window_checks
     run_engine_profile_checks
     run_page_backend_checks

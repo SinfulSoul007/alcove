@@ -114,7 +114,7 @@ extension ArdiaCoreTab {
 @MainActor final class ChromiumWindowRuntime {
     typealias Session = EngineWindowSession<ChromiumProfileProvider, ChromiumWindowSurface>
     let session: Session
-    private init(_ session: Session) { self.session = session }
+    init(_ session: Session) { self.session = session }
     static func create(initialBinding: EngineWindowBinding, pool: EngineProfilePool<ChromiumProfileProvider>,
                        engine: ArdiaCoreEngine, authority: any EngineWindowAuthority, contentRect: NSRect) async throws -> ChromiumWindowRuntime {
         let session = try await Session.create(initialBinding: initialBinding, pool: pool) {

@@ -1,0 +1,117 @@
+import Foundation
+
+public enum EngineApplicationPhase: Sendable { case idle, starting, helper, running, quitRequested, stopping, stopped }
+public enum EngineApplicationError: Error { case invalidState, unavailable, invalidStorage, poolMismatch }
+
+@MainActor public final class EngineApplication<Provider: EngineProfileProvider, Surface: EngineWindowSurface>: EngineWindowAuthority where Provider.Profile == Surface.Profile {
+    public typealias Session = EngineWindowSession<Provider,Surface>
+    public let root: URL
+    public private(set) var phase = EngineApplicationPhase.idle
+    public private(set) var role: EngineProcessRole?
+    private var registered: Set<UUID> = []
+    private var suspended: Set<UUID> = []
+    private var pool: EngineProfilePool<Provider>?
+    private var ownedWindows: [UUID: Session] = [:]
+    private var observations: [UUID: UUID] = [:]
+
+    public init(root: URL) throws { self.root = try EngineProfileDirectories(root: root).root }
+    public var engineIsReady: Bool { phase == .running && pool != nil }
+    public var engineIsAlive: Bool { phase == .running || phase == .quitRequested }
+    public var windows: [Session] { Array(ownedWindows.values) }
+    public func isStorageAvailable(_ key: EngineProfileKey) -> Bool {
+        engineIsReady && registered.contains(key.storageID) && !suspended.contains(key.storageID)
+    }
+    public func setRegisteredStorage(_ ids: Set<UUID>) throws {
+        guard !ids.contains(UUID(uuidString: "00000000-0000-0000-0000-000000000000")!) else { throw EngineApplicationError.invalidStorage }
+        registered = ids; suspended.formIntersection(ids)
+    }
+    public func setStorageSuspended(_ id: UUID, _ value: Bool) throws {
+        guard registered.contains(id) else { throw EngineApplicationError.invalidStorage }
+        if value { suspended.insert(id) } else { suspended.remove(id) }
+    }
+    public func begin(role: EngineProcessRole) throws {
+        guard phase == .idle else { throw EngineApplicationError.invalidState }
+        self.role = role; phase = role == .browser ? .starting : .helper
+    }
+    @discardableResult public func engineDidStart(makePool: @MainActor (any EngineWindowAuthority) throws -> EngineProfilePool<Provider>) throws -> Bool {
+        guard phase == .starting, role == .browser else { return false }
+        phase = .running
+        do {
+            let candidate = try makePool(self)
+            guard candidate.hasOwner(self, root: root) else { throw EngineApplicationError.poolMismatch }
+            guard phase == .running, pool == nil else {
+                candidate.shutdown(); throw EngineApplicationError.invalidState
+            }
+            pool = candidate; return true
+        } catch {
+            if phase != .stopped, phase != .stopping { phase = .stopping }
+            cleanup(); throw error
+        }
+    }
+    @discardableResult public func requestQuit() -> Bool {
+        guard engineIsReady else { return false }; phase = .quitRequested; return true
+    }
+    @discardableResult public func quitCancelled() -> Bool {
+        guard phase == .quitRequested || phase == .running else { return false }
+        phase = .running; pool?.reconcileRetiredProfiles(); return true
+    }
+    @discardableResult public func engineWillShutDown() -> Bool {
+        guard role == .browser, phase != .stopping, phase != .stopped else { return false }
+        phase = .stopping; cleanup(); return true
+    }
+    public func runReturned() {
+        guard phase != .stopped else { return }
+        phase = .stopped; cleanup(); registered.removeAll(); suspended.removeAll()
+    }
+    private func cleanup() {
+        // Revoke authority before either pool or windows can issue engine calls.
+        pool?.shutdown()
+        let windows = Array(ownedWindows.values)
+        for window in windows {
+            if let token = observations.removeValue(forKey: window.pageBackendOwnerID) { window.removeObserver(token) }
+        }
+        ownedWindows.removeAll()
+        for window in windows { window.engineStopped() }
+        pool = nil
+    }
+    public func createWindow(binding: EngineWindowBinding, makeSurface: @MainActor () throws -> Surface) async throws -> Session {
+        guard engineIsReady, let pool else { throw EngineApplicationError.unavailable }
+        // Session.create owns retirement when it throws; only retire a session
+        // returned successfully if this coordinator's later validation fails.
+        let session = try await Session.create(initialBinding: binding, pool: pool,
+                                               onCreated: { self.track($0) }, makeSurface: makeSurface)
+        do {
+            try Task.checkCancellation()
+            guard engineIsReady, self.pool === pool, session.phase == .open else { throw EngineApplicationError.unavailable }
+            return session
+        } catch {
+            retireUnreturned(session)
+            throw error
+        }
+    }
+    private func track(_ session: Session) {
+        let id = session.pageBackendOwnerID
+        ownedWindows[id] = session
+        observations[id] = session.observe { [weak self, weak session] in
+            guard let self, let session else { return }; self.reconcile(session)
+        }
+        if !engineIsAlive { session.engineStopped() }
+        reconcile(session)
+    }
+    private func reconcile(_ session: Session) {
+        guard session.phase == .closed || session.phase == .stopped else { return }
+        ownedWindows.removeValue(forKey: session.pageBackendOwnerID)
+        if let token = observations.removeValue(forKey: session.pageBackendOwnerID) { session.removeObserver(token) }
+    }
+    private func retireUnreturned(_ session: Session) {
+        guard engineIsAlive else { session.engineStopped(); return }
+        let close: @MainActor () -> Void = { [weak self, weak session] in
+            guard let session else { return }
+            if self?.engineIsAlive == true { _ = session.requestClose() }
+            else { session.engineStopped() }
+        }
+        if EngineNativeEvents.isDelivering {
+            EngineNativeEvents.scheduleAfterDelivery(close)
+        } else { close() }
+    }
+}

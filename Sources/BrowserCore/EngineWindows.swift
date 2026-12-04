@@ -25,10 +25,19 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
         }
         return try action()
     }
-    fileprivate static func afterDelivery(owner: UUID, action: @escaping @MainActor () -> Void) {
+    /// Leaves the native callback stack, and waits again if another delivery
+    /// is active when the queued main-actor work gets a turn.
+    public static func scheduleAfterDelivery(_ action: @escaping @MainActor () -> Void) {
+        afterDelivery(owner: UUID()) {
+            Task { @MainActor in
+                if isDelivering { scheduleAfterDelivery(action) } else { action() }
+            }
+        }
+    }
+    static func afterDelivery(owner: UUID, action: @escaping @MainActor () -> Void) {
         if isDelivering { deferred[owner] = action } else { action() }
     }
-    fileprivate static func cancel(owner: UUID) { deferred.removeValue(forKey: owner) }
+    static func cancel(owner: UUID) { deferred.removeValue(forKey: owner) }
 }
 
 @MainActor public protocol EngineWindowAuthority: EngineProfileAuthority {
@@ -79,6 +88,15 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
     public let isPrivate: Bool
     public private(set) var phase = EngineWindowPhase.open
     public var onChange: (@MainActor () -> Void)?
+    private var observers: [UUID: @MainActor () -> Void] = [:]
+    public func observe(_ callback: @escaping @MainActor () -> Void) -> UUID {
+        let token = UUID(); observers[token] = callback; return token
+    }
+    public func removeObserver(_ token: UUID) { observers.removeValue(forKey: token) }
+    private func notifyObservers() {
+        for callback in Array(observers.values) { callback() }
+        onChange?()
+    }
     private let pool: EngineProfilePool<Provider>
     private var bindings: [UUID: Binding] = [:]
     private var pending: [UUID: Pending] = [:]
@@ -101,22 +119,35 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
         surface.eventHandler = { event in self.receive(event) }
     }
     public static func create(initialBinding: EngineWindowBinding, pool: EngineProfilePool<Provider>,
+                              onCreated: (@MainActor (EngineWindowSession) -> Void)? = nil,
                               makeSurface: @MainActor () throws -> Surface) async throws -> EngineWindowSession {
         guard initialBinding.profileID != UUID(uuidString: "00000000-0000-0000-0000-000000000000") else { throw EngineWindowError.wrongScope }
         let lease = try await pool.acquire(initialBinding.key)
+        var created: EngineWindowSession?
         do {
             try Task.checkCancellation()
             guard lease.profile != nil else { throw EngineWindowError.unavailable }
             let surface = try makeSurface()
-            do {
-                try Task.checkCancellation()
-                guard surface.isAvailable, !surface.isClosed, lease.profile != nil else { throw EngineWindowError.unavailable }
-            } catch {
-                if surface.isAvailable, !surface.isClosed { surface.requestClose() }
-                throw error
+            guard surface.eventHandler == nil else { throw EngineWindowError.busy }
+            let session = EngineWindowSession(surface: surface, pool: pool, binding: initialBinding, lease: lease)
+            created = session; onCreated?(session)
+            try Task.checkCancellation()
+            guard session.phase == .open, surface.isAvailable, !surface.isClosed, lease.profile != nil else { throw EngineWindowError.unavailable }
+            return session
+        } catch {
+            if let created { created.retireFailedCreation() } else { lease.close() }
+            throw error
+        }
+    }
+    private func retireFailedCreation() {
+        if surface.isClosed { finish(.closed); return }
+        guard surface.isAvailable else { engineStopped(); return }
+        if EngineNativeEvents.isDelivering {
+            EngineNativeEvents.scheduleAfterDelivery { [weak self] in
+                guard let self else { return }
+                if self.surface.isAvailable { _ = self.requestClose() } else { self.engineStopped() }
             }
-            return EngineWindowSession(surface: surface, pool: pool, binding: initialBinding, lease: lease)
-        } catch { lease.close(); throw error }
+        } else { _ = requestClose() }
     }
     public func bind(_ binding: EngineWindowBinding) async throws {
         try Task.checkCancellation()
@@ -139,7 +170,7 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
             guard phase == .open, surface.isAvailable, !surface.isClosed,
                   pending[binding.profileID]?.ticket == ticket, lease.profile != nil else { throw EngineWindowError.closed }
             bindings[binding.profileID] = Binding(value: binding, lease: lease)
-            onChange?()
+            notifyObservers()
         } catch { lease.close(); throw error }
     }
     private func actualMember(_ page: Page, profile: Profile) -> Bool {
@@ -168,7 +199,7 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
               actualMember(page, profile: profile) else { return false }
         let identity = ObjectIdentifier(page)
         if let existing = owned[identity] { return existing.page === page && existing.profileID == profileID }
-        owned[identity] = OwnedPage(page: page, profileID: profileID); onChange?(); return true
+        owned[identity] = OwnedPage(page: page, profileID: profileID); notifyObservers(); return true
     }
     private func attribution(for page: Page, opener: Page?) -> UUID? {
         if let existing = owned[ObjectIdentifier(page)] { return existing.profileID }
@@ -233,17 +264,17 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
             }
             self.pendingSelection = nil
             guard let page = self.owned[request.context.pageID]?.page, self.context(for: page) == request.context else {
-                self.onChange?(); return
+                self.notifyObservers(); return
             }
             let version = self.selectionVersion
             _ = self.activate(page, context: request.context, intent: request.version)
-            if self.selectionIntentVersion == request.version, self.selectionVersion == version { self.onChange?() }
+            if self.selectionIntentVersion == request.version, self.selectionVersion == version { self.notifyObservers() }
         }
     }
     private func setActive(_ page: Page, context: PageContext) {
         let identity = ObjectIdentifier(page)
         guard activeID != identity || activeProfileID != context.profileID else { return }
-        activeID = identity; activeProfileID = context.profileID; selectionVersion &+= 1; onChange?()
+        activeID = identity; activeProfileID = context.profileID; selectionVersion &+= 1; notifyObservers()
     }
     @discardableResult public func closeCurrentOrWindow() -> Bool {
         guard phase == .open, !EngineNativeEvents.isDelivering else { return false }
@@ -253,7 +284,7 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
     }
     @discardableResult public func requestClose() -> Bool {
         guard !EngineNativeEvents.isDelivering, phase == .open, surface.isAvailable, !surface.isClosed else { return false }
-        phase = .closing; cancelPending(); onChange?()
+        phase = .closing; cancelPending(); notifyObservers()
         guard phase == .closing, surface.isAvailable, !surface.isClosed else { return false }
         surface.requestClose(); return true
     }
@@ -268,7 +299,7 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
         owned.removeAll(); activeID = nil; activeProfileID = nil
         let leases = bindings.values.map(\.lease); bindings.removeAll()
         for lease in leases { lease.close() }
-        pool.reconcileRetiredProfiles(); onChange?()
+        pool.reconcileRetiredProfiles(); notifyObservers(); observers.removeAll(); onChange = nil
     }
     /// The coordinator must mark engine authority unavailable before this call.
     public func engineStopped() { finish(.stopped) }
@@ -285,7 +316,7 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
             if let profile = page.enginePageProfile, actualMember(page, profile: profile) { return }
             owned.removeValue(forKey: ObjectIdentifier(record.page))
             if activeID == ObjectIdentifier(page) { activeID = nil }
-            onChange?()
+            notifyObservers()
         case .activated(let page):
             guard let context = context(for: page), let profile = page.enginePageProfile,
                   surface.activeProfile === profile else { return }
@@ -301,11 +332,11 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
             }
             let version = selectionVersion
             setActive(page, context: context)
-            if hadPending, selectionVersion == version { onChange?() }
+            if hadPending, selectionVersion == version { notifyObservers() }
         case .closeRequested:
-            if phase == .open { phase = .closing; cancelPending(); onChange?() }
+            if phase == .open { phase = .closing; cancelPending(); notifyObservers() }
         case .closeCancelled:
-            if phase == .closing { phase = .open; onChange?() }
+            if phase == .closing { phase = .open; notifyObservers() }
         case .closed: finish(.closed)
         case .nativeOwnershipChanged: pool.reconcileRetiredProfiles()
         }
