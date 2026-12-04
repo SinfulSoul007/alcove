@@ -86,8 +86,15 @@ import BrowserCore
 }
 
 @main struct BrowserStoredPageChecks {
-    @MainActor static func main() async throws {
-        _ = NSApplication.shared
+    @MainActor static func main() {
+        setbuf(stdout, nil)
+        NSApplication.shared.setActivationPolicy(.regular)
+        Task { @MainActor in
+            do { try await run() } catch { print("FAIL: \(error)"); exit(1) }
+        }
+        NSApp.run()
+    }
+    @MainActor static func run() async throws {
         var checks = 0, failures = 0
         func check(_ value:Bool,_ name:String) { checks += 1; if !value { failures += 1 }; print(value ? "PASS: \(name)" : "FAIL: \(name)") }
         func refused(_ name:String,_ action:@MainActor () throws -> Void) { do { try action(); check(false,name) } catch { check(true,name) } }
