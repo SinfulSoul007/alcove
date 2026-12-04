@@ -14,6 +14,7 @@ import BrowserCore
     var retired: Set<UUID> = [], released: [UUID] = [], stopped = false
     var reservedPrivateStorage: Set<UUID> = []
     var onSource: (() -> Void)?
+    var bindErrors: [String] = []
     var isReady: Bool { application.engineIsReady }
     var isAlive: Bool { application.engineIsAlive }
     init(root: URL) throws {
@@ -42,7 +43,8 @@ import BrowserCore
         if EngineNativeEvents.isDelivering { deliveryCalls += 1 }
         binds.append((ownerID, binding))
         guard let session = sessions[ownerID] else { throw BrowserPageSourceError.unavailable }
-        try await session.bind(binding)
+        do { try await session.bind(binding) }
+        catch { bindErrors.append(String(describing: error)); throw error }
     }
     func source(ownerID: UUID, modelID: ObjectIdentifier, isPrivate: Bool) throws -> any BrowserPageSource {
         if EngineNativeEvents.isDelivering { deliveryCalls += 1 }
@@ -212,9 +214,11 @@ import BrowserCore
     check(try await awaitProfileBinding { rapidRuntime.provider.pending.count == 1 }, "Rapid authority fixture starts an unresolved native account bind")
     rapidStore.awaitingInitialMetadata = true; rapidStore.awaitingInitialMetadata = false
     try await Task.sleep(for: .milliseconds(20))
-    if !rapidRuntime.provider.pending.isEmpty { rapidRuntime.complete(0) }
+    rapidRuntime.provider.delayed = false
+    while !rapidRuntime.provider.pending.isEmpty { rapidRuntime.complete(0) }
     check(try await awaitProfileBinding { rapidStore.nativeProfileBindingReady },
           "Rapid metadata lock and unlock drains a cancelled bind before retrying the same physical account")
+    print("TRACE rapid bind errors: \(rapidRuntime.bindErrors); remaining native loads: \(rapidRuntime.provider.pending.count); ready: \(rapidStore.nativeProfileBindingReady)")
     let stoppedStore = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("stop-pending"), keyProvider: { _ in key })
     let stoppedRuntime = try ProfileBindingFixture(root: root.appendingPathComponent("stop-engine/Chromium"))
     let stoppedCoordinator = BrowserProfileBindings(runtime: stoppedRuntime), stoppedOwner = try stoppedRuntime.add(stoppedStore)
