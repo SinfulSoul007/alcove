@@ -79,7 +79,7 @@ import BrowserCore
 }
 
 @main struct BrowserStoredPageChecks {
-    @MainActor static func main() throws {
+    @MainActor static func main() async throws {
         _ = NSApplication.shared
         var checks = 0, failures = 0
         func check(_ value:Bool,_ name:String) { checks += 1; if !value { failures += 1 }; print(value ? "PASS: \(name)" : "FAIL: \(name)") }
@@ -87,7 +87,7 @@ import BrowserCore
         let files = FileManager.default, root = files.temporaryDirectory.appendingPathComponent("alcove-source-"+UUID().uuidString)
         defer { try? files.removeItem(at:root) }
         let key = SymmetricKey(size:.bits256)
-        let store = BrowserStore(dataRoot:root.appendingPathComponent("regular"),keyProvider:{_ in key})
+        let store = BrowserStore(pageEngine:.chromium,dataRoot:root.appendingPathComponent("regular"),keyProvider:{_ in key})
         defer { store.shutdown() }
         let id = store.selectedID!, profile = BrowserProfile.defaultID, home = "https://saved.example/"
         store.update(id) { $0.url = home; $0.title = "Saved title"; $0.pinned = true; $0.pinnedTitle = "My pin"; $0.homeURL = home; $0.folder = "Docs"; $0.favorite = true }
@@ -136,7 +136,7 @@ import BrowserCore
             check(store.tab(id)?.title == "Reopened title" && store.primaryPageBackend == nil,"A changed \(name) cannot publish or resolve another stored page")
         }
         source.binding = valid; source.page.context = valid.context
-        let privateStore = BrowserStore(isPrivate:true,dataRoot:root.appendingPathComponent("private"),keyProvider:{_ in key})
+        let privateStore = BrowserStore(isPrivate:true,pageEngine:.chromium,dataRoot:root.appendingPathComponent("private"),keyProvider:{_ in key})
         defer { privateStore.shutdown() }
         privateStore.session = store.session
         let privateSource = SourceFixture(tabID:id,profileID:profile,isPrivate:true)
@@ -144,7 +144,7 @@ import BrowserCore
         privateSource.metadata.title = "Private title"; privateSource.emit(.title)
         check(privateStore.tab(id)?.title == "Private title" && store.tab(id)?.title == "Reopened title",
               "Independent private models can reuse saved IDs without changing the regular model")
-        let withWebKit = BrowserStore(isPrivate:true,dataRoot:root.appendingPathComponent("webkit"),keyProvider:{_ in key})
+        let withWebKit = BrowserStore(isPrivate:true,pageEngine:.webKit,dataRoot:root.appendingPathComponent("webkit"),keyProvider:{_ in key})
         let webID = withWebKit.selectedID!; _ = withWebKit.view(for:webID)
         let webSource = SourceFixture(tabID:webID,profileID:profile,isPrivate:true)
         refused("A store with existing WebKit pages cannot silently switch native sources") { try withWebKit.attachPageSource(webSource,ownerID:webSource.ownerID) }
@@ -155,12 +155,12 @@ import BrowserCore
         check(store.tab(id)?.title == "Reopened title" && source.callbacks.isEmpty,"Shutdown during source resolution prevents a late metadata write and removes its observer")
         captured(valid,.title)
         check(active.navigationSnapshot == nil && !active.navigate(.reload),"A retained native source cannot navigate a shut down browser model")
-        let registering = BrowserStore(isPrivate:true,dataRoot:root.appendingPathComponent("registration"),keyProvider:{_ in key})
+        let registering = BrowserStore(isPrivate:true,pageEngine:.chromium,dataRoot:root.appendingPathComponent("registration"),keyProvider:{_ in key})
         let registeringSource = SourceFixture(tabID:registering.selectedID!,profileID:profile,isPrivate:true)
         registeringSource.onObserve = { registering.shutdown() }
         refused("Shutdown during observer registration cannot report successful attachment") { try registering.attachPageSource(registeringSource,ownerID:registeringSource.ownerID) }
         check(registeringSource.callbacks.isEmpty,"Reentrant registration cleanup does not leak a metadata observer")
-        let reconnecting = BrowserStore(isPrivate:true,dataRoot:root.appendingPathComponent("reconnecting"),keyProvider:{_ in key})
+        let reconnecting = BrowserStore(isPrivate:true,pageEngine:.chromium,dataRoot:root.appendingPathComponent("reconnecting"),keyProvider:{_ in key})
         let reconnectingSource = SourceFixture(tabID:reconnecting.selectedID!,profileID:profile,isPrivate:true)
         reconnectingSource.onObserve = {
             reconnecting.detachPageSource()
@@ -173,7 +173,7 @@ import BrowserCore
               "Reentrant reconnection keeps only the new observer and its usable attachment")
         reconnecting.shutdown()
         check(reconnectingSource.callbacks.isEmpty,"Shutdown removes the surviving reentrant observer")
-        let reattached = BrowserStore(isPrivate:true,dataRoot:root.appendingPathComponent("reattached"),keyProvider:{_ in key})
+        let reattached = BrowserStore(isPrivate:true,pageEngine:.chromium,dataRoot:root.appendingPathComponent("reattached"),keyProvider:{_ in key})
         defer { reattached.shutdown() }
         let reattachedID = reattached.selectedID!, reattachedSource = SourceFixture(tabID:reattachedID,profileID:profile,isPrivate:true)
         try reattached.attachPageSource(reattachedSource,ownerID:reattachedSource.ownerID)
@@ -193,7 +193,7 @@ import BrowserCore
         let afterDetach = dispatching.performNavigation(.reload,expectedContext:reattachedSource.binding.context)
         check(!afterDetach && reattachedSource.page.calls.isEmpty,
               "Detachment during the final source query revokes direct navigation dispatch")
-        let displaying = BrowserStore(isPrivate:true,dataRoot:root.appendingPathComponent("displaying"),keyProvider:{_ in key})
+        let displaying = BrowserStore(isPrivate:true,pageEngine:.chromium,dataRoot:root.appendingPathComponent("displaying"),keyProvider:{_ in key})
         defer { displaying.shutdown() }
         let displayID = displaying.selectedID!, displaySource = SourceFixture(tabID:displayID,profileID:profile,isPrivate:true)
         try displaying.attachPageSource(displaySource,ownerID:displaySource.ownerID)
@@ -233,6 +233,7 @@ import BrowserCore
         displaySource.onPresentable = { displaying.shutdown() }
         check(finalDisplay.nativeView == nil,"The final display-authority query cannot publish a view after model shutdown")
         try runNativePageHostChecks(root:root.appendingPathComponent("native-host"),key:key,check:check)
+        try await runBrowserNativeRootChecks(root:root.appendingPathComponent("native-root"),key:key,check:check)
         print("\(checks) browser-source checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }

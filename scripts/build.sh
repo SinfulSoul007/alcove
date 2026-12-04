@@ -105,7 +105,7 @@ if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
 run_browser_stored_page_checks() {
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/BrowserStoredPageChecks.swift scripts/NativePageHostChecks.swift -o "$MANUAL/browser-stored-page-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/BrowserStoredPageChecks.swift scripts/NativePageHostChecks.swift scripts/BrowserNativeRootChecks.swift -o "$MANUAL/browser-stored-page-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-stored-page-checks"; fi
 }
 if [[ "${1:-}" == "stored-page-source-test" ]]; then run_browser_stored_page_checks "$@"; exit; fi

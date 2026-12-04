@@ -32,7 +32,8 @@ enum BrowserPageSourceError: Error { case unavailable, wrongScope, busy }
 
 extension BrowserStore {
     func attachPageSource(_ source:any BrowserPageSource,ownerID:UUID) throws {
-        guard source.isPrivate == isPrivate, source.engine == .chromium else { throw BrowserPageSourceError.wrongScope }
+        guard source.isPrivate == isPrivate, source.engine == .chromium, pageEngine == source.engine,
+              BrowserNativeWindowHost.currentOwner(for:self).map({ $0 == ownerID }) ?? true else { throw BrowserPageSourceError.wrongScope }
         guard !isShuttingDown, !awaitingInitialMetadata, !profileInUse, isPrivate || savingEnabled,
               views.isEmpty, peekPages.isEmpty, source.hasOwner(ownerID) else { throw BrowserPageSourceError.unavailable }
         // Source queries can synchronously call back into the model.

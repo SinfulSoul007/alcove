@@ -146,6 +146,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     @Published var peekPages: [PeekContext: PeekState] = [:] { didSet { reconcileSearchInputContext(); if boostPicker != nil { reconcileBoostPicker() };extensionBrowserStateChanged() } }
     @Published var siteIcons: [UUID: NSImage] = [:]
     let isPrivate: Bool
+    let pageEngine: BrowserPageEngine
     let privateDataStore: WKWebsiteDataStore?
     var privateUserContentController:WKUserContentController?
     var privateExtensionReopenJob:PrivateExtensionReopenJob?
@@ -161,10 +162,14 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
     var extensionHosting: (any BrowserExtensionHosting)? {
         get {
+            guard pageEngine == .webKit else { return nil }
             if let writer = windowGroup?.root, writer !== self, !isShuttingDown { return writer.ownedExtensionHosting }
             return ownedExtensionHosting
         }
-        set { ownedExtensionHosting = newValue }
+        set {
+            guard pageEngine == .webKit else { newValue?.shutdown(); ownedExtensionHosting = nil; return }
+            ownedExtensionHosting = newValue
+        }
     }
     @Published var extensionStates: [UUID: ExtensionProfileState] = [:] {
         didSet { windowGroup?.extensionStatusDidChange(from: self) }
@@ -356,15 +361,18 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
     }
 
-    init(isPrivate: Bool = false, dataRoot: URL? = nil, keyProvider: ((Bool) throws -> SymmetricKey)? = nil,
+    init(isPrivate: Bool = false, pageEngine: BrowserPageEngine? = nil, dataRoot: URL? = nil, keyProvider: ((Bool) throws -> SymmetricKey)? = nil,
          metadataKeyAccess: MetadataKeyAccess? = nil, windowGroup: BrowserWindowGroup? = nil,
          websiteProtection:WebsiteProtectionService? = nil) {
         self.isPrivate = isPrivate
+        let inheritedEngine = windowGroup?.root?.pageEngine
+        precondition(inheritedEngine == nil || pageEngine == nil || inheritedEngine == pageEngine,"A window group cannot mix browser engines")
+        self.pageEngine = inheritedEngine ?? pageEngine ?? .webKit
         self.windowGroup = windowGroup
         self.websiteProtection = websiteProtection ?? windowGroup?.root?.websiteProtection ?? .shared
         self.metadataKeyAccess = metadataKeyAccess ?? .shared
-        privateDataStore = isPrivate ? .nonPersistent() : nil
-        privateUserContentController = isPrivate ? WKUserContentController() : nil
+        privateDataStore = isPrivate && self.pageEngine == .webKit ? .nonPersistent() : nil
+        privateUserContentController = isPrivate && self.pageEngine == .webKit ? WKUserContentController() : nil
         let requestedRoot = dataRoot ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("OpenBrowser", isDirectory: true)
         let root = isPrivate ? requestedRoot : requestedRoot.standardizedFileURL.resolvingSymlinksInPath()
         sessionURL = root.appendingPathComponent("session-v2.sealed")
@@ -386,6 +394,9 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
     }
     func startArchiveTimer() {
+        // Native lifecycle coordination must retire its actual pages before it
+        // owns an archive schedule; the WK scheduler cannot do that work.
+        guard pageEngine == .webKit else { return }
         let writer = metadataWriter
         if writer !== self { writer.startArchiveTimer(); return }
         guard !isShuttingDown, archiveTimer?.isValid != true, !isPrivate || !allQuickPages.isEmpty else { return }
@@ -739,6 +750,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func view(for id: UUID, configuration: WKWebViewConfiguration? = nil,
               restoringInteractionState interactionState: Any? = nil, retaining sourceID: UUID? = nil,
               deferringInitialNavigation: Bool = false) -> WKWebView {
+        precondition(pageEngine == .webKit,"WebKit page creation requires a WebKit store")
         if EaselRoute.isNative(tab(id)?.url ?? "") {
             let isolated = WKWebViewConfiguration()
             isolated.websiteDataStore = .nonPersistent()
@@ -767,6 +779,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         return web
     }
     func registerView(_ web: WKWebView, for id: UUID, profile: UUID) {
+        guard pageEngine == .webKit else { return }
         guard !EaselRoute.isNative(tab(id)?.url ?? "") else { return }
         if let previous = views[id], previous !== web { discardView(id) }
         accessOrder.removeAll { $0 == id }; accessOrder.append(id)
