@@ -3,6 +3,8 @@ import BrowserCore
 
 extension BrowserStore {
     func cancelNativePageWork() {
+        nativeInitialClaimTask?.cancel(); nativeInitialClaimTask = nil
+        pendingNativeInitialClaim = nil; pendingNativeInitialSelection = nil
         suspendNativePagePreparation()
         nativeTabCloseRequests.removeAll()
     }

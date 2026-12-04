@@ -237,7 +237,7 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
             try store.attachPageSource(source, ownerID: owner)
             guard current(owner, generation: generation, expected: expected) else { return }
             entry.completed = expected; entry.task = nil
-            store.nativeProfileBindingReady = true; store.scheduleNativePages()
+            store.nativeProfileBindingReady = true; store.resumeNativeInitialClaim(); store.scheduleNativePages()
         } catch { failed(owner, generation: generation, expected: expected) }
     }
     private func failed(_ owner: UUID, generation: UUID, expected: Snapshot) {

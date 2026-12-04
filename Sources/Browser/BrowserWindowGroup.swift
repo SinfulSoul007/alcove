@@ -37,6 +37,7 @@ final class BrowserWindowGroup {
     private var members: [UUID: Member] = [:]
     private var frames: [UUID: BrowserWindowFrame] = [:]
     private var broadcasting = false
+    private var nativeClaims: Set<UUID> = []
 
     init(root: BrowserStore, restoring saved: BrowserWindowRestoreState? = nil) throws {
         workspace = try BrowserWindowWorkspace(session: root.session,
@@ -77,11 +78,16 @@ final class BrowserWindowGroup {
                      popupProfileID: UUID? = nil) throws -> BrowserStore {
         guard let root, !root.isShuttingDown else { throw BrowserWindowOwnerError.closed }
         if let source, !isMember(source) { throw BrowserWindowOwnerError.closed }
+        let deferClaim = root.pageEngine == .chromium && claimSelection
         let selection = try workspace.openWindow(copying: source?.windowGroupID ?? workspace.focusedWindowID,
-                                                  focus: focus, claimSelection: claimSelection, popupProfileID: popupProfileID)
+                                                  focus: focus, claimSelection: deferClaim ? false : claimSelection, popupProfileID: popupProfileID)
         let store = attachPrimary(selection.id, root: root, popupProfileID: popupProfileID)
         publishWorkspace(workspace)
-        if claimSelection, let tab = store.selectedID, workspace.assignedWindow(for: tab) == selection.id {
+        if deferClaim {
+            store.pendingNativeInitialClaim = store.selectedID
+            store.pendingNativeInitialSelection = store.tabSelectionGeneration
+        }
+        if !deferClaim, claimSelection, let tab = store.selectedID, workspace.assignedWindow(for: tab) == selection.id {
             claimPresentation(tabID: tab, in: store)
         }
         root.save()
@@ -166,6 +172,7 @@ final class BrowserWindowGroup {
 
     @discardableResult
     func claimPresentation(tabID: UUID, in store: BrowserStore, allowPopupTransfer: Bool = false) -> Bool {
+        if store.pageEngine == .chromium { return claimNativePresentation(tabID: tabID, in: store, allowPopupTransfer: allowPopupTransfer) }
         guard let id = store.windowGroupID, isMember(store),
               let profile = spaceProfile(forTab: tabID), !store.profileUnavailable(profile),
               store.extensionPopupProfileID == nil || store.extensionPopupProfileID == profile else { return false }
@@ -208,6 +215,7 @@ final class BrowserWindowGroup {
     }
 
     func canClaimPresentation(tabID: UUID, in store: BrowserStore) -> Bool {
+        if store.pageEngine == .chromium { return claimNativePresentation(tabID: tabID, in: store, preflightOnly: true) }
         guard containsPrimary(store), let profile = spaceProfile(forTab: tabID), !store.profileUnavailable(profile),
               store.extensionPopupProfileID == nil || store.extensionPopupProfileID == profile else { return false }
         let captureOwners = stores.filter { member in member !== store && member.easelLivePages.values.contains(where: { $0.key.tabID == tabID }) }
@@ -216,6 +224,84 @@ final class BrowserWindowGroup {
         guard let web = live.views[tabID], web.fullscreenState == .notInFullscreen,
               (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed != true else { return false }
         return live.canMoveView(tabID, profile: profile, to: store)
+    }
+
+    /// Native ownership is changed before saving its workspace projection.
+    /// A source's final window may close synchronously inside transferPage.
+    private func claimNativePresentation(tabID: UUID, in store: BrowserStore,
+                                         allowPopupTransfer: Bool = false, preflightOnly: Bool = false) -> Bool {
+        guard !EngineNativeEvents.isDelivering, !nativeClaims.contains(tabID),
+              let id = store.windowGroupID, let profile = spaceProfile(forTab: tabID),
+              store.acceptsNativeClaim(tabID: tabID, profileID: profile, in: self),
+              let source = store.pageSource, let owner = store.pageSourceOwnerID,
+              let attachment = store.pageSourceAttachmentID, source.engine == .chromium, !source.isPrivate else { return false }
+        let writer = root, selection = store.tabSelectionGeneration, before = revision
+        func matches() -> Bool {
+            root === writer && store.acceptsNativeClaim(tabID: tabID, profileID: profile, in: self) &&
+            store.pageSource === source && store.pageSourceOwnerID == owner && store.pageSourceAttachmentID == attachment &&
+            (BrowserNativeWindowHost.currentOwner(for: store).map { $0 == owner } ?? true) &&
+            stores.allSatisfy { member in
+                member.pageSource == nil || member.pageSource === source
+            }
+        }
+        guard matches(), source.hasOwner(owner), matches() else { return false }
+        nativeClaims.insert(tabID); defer { nativeClaims.remove(tabID) }
+        let location = source.pageLocation(tabID: tabID, profileID: profile)
+        guard matches(), revision == before, store.tabSelectionGeneration == selection else { return false }
+        let previousID: UUID?
+        switch location {
+        case .unavailable:
+            // Idempotent metadata display does not authorize a cross-window move.
+            return workspace.assignedWindow(for: tabID) == id
+        case .unprepared:
+            previousID = workspace.assignedWindow(for: tabID)
+            guard store.extensionPopupProfileID == nil || previousID == id || allowPopupTransfer,
+                  stores.allSatisfy({ !$0.nativePreparingTabIDs.contains(tabID) && $0.nativeTabCloseRequests[tabID] == nil &&
+                      !$0.easelLivePages.values.contains(where: { $0.key.tabID == tabID }) }),
+                  source.pageLocation(tabID: tabID, profileID: profile) == .unprepared, matches() else { return false }
+        case .prepared(let binding):
+            guard binding.tabID == tabID, binding.context.profileID == profile, !binding.context.isPrivate,
+                  let previous = stores.first(where: { containsPrimary($0) && $0.pageSource === source && $0.pageSourceOwnerID == binding.context.ownerID }),
+                  previous.acceptsNativeClaim(tabID: tabID, profileID: profile, in: self) else { return false }
+            previousID = previous.windowGroupID
+            guard store.extensionPopupProfileID == nil || previous === store || allowPopupTransfer else { return false }
+            if previous !== store {
+                guard source.canTransferPage(binding, to: owner), matches(), revision == before,
+                      store.tabSelectionGeneration == selection,
+                      previous.acceptsNativeClaim(tabID: tabID, profileID: profile, in: self),
+                      source.pageLocation(tabID: tabID, profileID: profile) == .prepared(binding) else { return false }
+                if preflightOnly { return true }
+                let moved: StoredPageBinding
+                do { moved = try source.transferPage(binding, to: owner) } catch { return false }
+                guard moved.tabID == tabID, moved.context.ownerID == owner, moved.context.profileID == profile,
+                      moved.context.pageID == binding.context.pageID, !moved.context.isPrivate,
+                      matches(), source.isCurrent(moved), matches(),
+                      source.pageLocation(tabID: tabID, profileID: profile) == .prepared(moved) else { return false }
+            } else {
+                guard source.isCurrent(binding), matches(),
+                      source.pageLocation(tabID: tabID, profileID: profile) == .prepared(binding) else { return false }
+            }
+        }
+        guard matches() else { return false }
+        if preflightOnly { return true }
+        guard workspace.claim(tabID, for: id) else { return false }
+        for member in stores {
+            if member !== store { member.removeFromSplit(tabID) }
+            member.revision += 1
+        }
+        if previousID != id {
+            if let previousID, let previous = members[previousID]?.store, previous.recentTabSwitcher?.sourceTabID == tabID { previous.cancelRecentTabSwitcher() }
+            root?.save()
+        }
+        return store.tabSelectionGeneration == selection
+    }
+
+    func reconcileNativePresentation(_ binding: StoredPageBinding, in store: BrowserStore, source: any BrowserPageSource) {
+        guard !nativeClaims.contains(binding.tabID), store.pageSource === source,
+              store.pageSourceOwnerID == binding.context.ownerID, !binding.context.isPrivate,
+              store.acceptsNativeClaim(tabID: binding.tabID, profileID: binding.context.profileID, in: self),
+              source.pageLocation(tabID: binding.tabID, profileID: binding.context.profileID) == .prepared(binding) else { return }
+        _ = claimNativePresentation(tabID: binding.tabID, in: store)
     }
 
     func revealPresenter(tabID: UUID, from source: BrowserStore) {
@@ -242,7 +328,16 @@ final class BrowserWindowGroup {
     }
 
     private func liveStore(forTab tabID: UUID) -> BrowserStore? {
-        stores.first(where: { $0.views[tabID] != nil })
+        if root?.pageEngine == .chromium, let profile = spaceProfile(forTab: tabID) {
+            for store in stores {
+                guard let source = store.pageSource,
+                      case .prepared(let binding) = source.pageLocation(tabID: tabID, profileID: profile),
+                      binding.tabID == tabID, binding.context.profileID == profile, !binding.context.isPrivate else { continue }
+                if let owner = stores.first(where: { containsPrimary($0) && $0.pageSource === source && $0.pageSourceOwnerID == binding.context.ownerID }) { return owner }
+            }
+            return nil
+        }
+        return stores.first(where: { $0.views[tabID] != nil })
     }
 
     private func spaceProfile(forTab tabID: UUID) -> UUID? {

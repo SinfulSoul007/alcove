@@ -53,6 +53,10 @@ import BrowserCore
         let action = onHasOwner; onHasOwner = nil; action?()
         return active && self.ownerID == ownerID
     }
+    func pageLocation(tabID:UUID,profileID:UUID) -> BrowserPageLocation {
+        guard active, tabID == binding.tabID, profileID == binding.context.profileID else { return .unavailable }
+        return .prepared(binding)
+    }
     func resolve(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPage? {
         let action = onResolve; onResolve = nil; action?()
         guard active, tabID == binding.tabID else { return nil }

@@ -142,6 +142,10 @@ extension BrowserStore {
         guard let web = currentView, web.isLoading else { return nil }; return web.estimatedProgress
     }
     private func consumePageChange(_ source:any BrowserPageSource,attachmentID:UUID,binding:StoredPageBinding,fields:BrowserPageFields) {
+        if fields.contains(.presentation), pageSource === source, pageSourceAttachmentID == attachmentID {
+            windowGroup?.reconcileNativePresentation(binding, in: self, source: source)
+            resumeNativeInitialClaim()
+        }
         if fields.contains(.presentation), acceptsNewRuntimeWork, nativeProfileAuthorityValid, pageSource === source, pageSourceAttachmentID == attachmentID {
             revision += 1
         }

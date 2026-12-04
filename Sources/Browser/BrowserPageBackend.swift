@@ -25,6 +25,9 @@ struct BrowserBoundPage {
     let backend: any BrowserPageBackend
     let metadata: BrowserPageMetadata
 }
+enum BrowserPageLocation: Equatable {
+    case unprepared, prepared(StoredPageBinding), unavailable
+}
 struct BrowserBoundPagePresentation {
     let binding: StoredPageBinding
     let view: NSView
@@ -50,6 +53,10 @@ struct BrowserPageFields: OptionSet, Sendable {
     /// native view or owning window changes. No native queries in this getter.
     var presentationVersion: UInt64 { get }
     func hasOwner(_ ownerID: UUID) -> Bool
+    /// Cached identity only; this must perform no native queries.
+    func pageLocation(tabID: UUID, profileID: UUID) -> BrowserPageLocation
+    func canTransferPage(_ binding: StoredPageBinding, to ownerID: UUID) -> Bool
+    func transferPage(_ binding: StoredPageBinding, to ownerID: UUID) throws -> StoredPageBinding
     func resolve(tabID: UUID, profileID: UUID, ownerID: UUID) -> BrowserBoundPage?
     func isCurrent(_ binding: StoredPageBinding) -> Bool
     func presentation(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPagePresentation?
@@ -63,6 +70,9 @@ struct BrowserPageFields: OptionSet, Sendable {
                     completion:@escaping @MainActor (PageRetirementResult) -> Void) -> Bool
 }
 extension BrowserPageSource {
+    func pageLocation(tabID: UUID, profileID: UUID) -> BrowserPageLocation { .unavailable }
+    func canTransferPage(_ binding: StoredPageBinding, to ownerID: UUID) -> Bool { false }
+    func transferPage(_ binding: StoredPageBinding, to ownerID: UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }
     func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }
     func selectPage(_ binding:StoredPageBinding) -> Bool { false }
     func retirePage(tabID:UUID,profileID:UUID,ownerID:UUID,

@@ -231,6 +231,9 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var nativePageWorkGeneration = UUID()
     var nativeTabCloseRequests: [UUID:UUID] = [:]
     var nativePreparingTabIDs: Set<UUID> = []
+    var pendingNativeInitialClaim: UUID?
+    var pendingNativeInitialSelection: UUID?
+    var nativeInitialClaimTask: Task<Void,Never>?
     @Published var websiteProcessRecoveries: [ObjectIdentifier: WebsiteProcessRecovery] = [:]
     var readerSessions: [ObjectIdentifier: ReaderSession] = [:]
     var websitePromptRequests: [UUID: WebsitePromptRequest] = [:]
@@ -484,9 +487,11 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func select(_ id: UUID) {
         guard session.spaces[spaceIndex].tabs.contains(where: { $0.id == id }) else { return }
         tabSelectionGeneration = UUID()
+        let selection = tabSelectionGeneration
         if deferFullscreenSelection(id) { return }
         if focusedID != id { dismissCommand(); cancelRecentTabSwitcher() }
         if let windowGroup, !windowGroup.claimPresentation(tabID: id, in: self) { return }
+        guard tabSelectionGeneration == selection else { return }
         if splitLayout?.tabIDs.contains(id) == true {
             focusPane(id)
             return
