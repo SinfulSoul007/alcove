@@ -6,10 +6,13 @@ import BrowserCore
     var present: (EnginePermissionRequest,Target,@escaping @MainActor (EnginePermissionChoice) -> Void) -> (@MainActor () -> Void)?
     static func makeAlert(_ request:EnginePermissionRequest,isPrivate:Bool) -> NSAlert {
         let alert = NSAlert(); alert.messageText = "Website Access"
-        alert.informativeText = isPrivate ? "Changes apply only to this private browsing session." : "Allow and Block are saved for this site. You can change site permissions later."
+        let restoringFiles = request.id.hasPrefix("r") && request.permissions == [.fileSystem]
+        let savedChoice = !isPrivate && !restoringFiles
+        alert.informativeText = restoringFiles ? "Allow this site to reopen files and folders you previously chose. Access is granted for this request." :
+            (isPrivate ? "Changes apply only to this private browsing session." : "Allow and Block are saved for this site. You can change site permissions later.")
         alert.addButton(withTitle:"Not Now").keyEquivalent = "\u{1b}"
-        alert.addButton(withTitle:isPrivate ? "Allow" : "Allow for This Site").keyEquivalent = ""
-        alert.addButton(withTitle:isPrivate ? "Block" : "Block for This Site").keyEquivalent = ""
+        alert.addButton(withTitle:savedChoice ? "Allow for This Site" : "Allow").keyEquivalent = ""
+        alert.addButton(withTitle:savedChoice ? "Block for This Site" : "Block").keyEquivalent = ""
         let scroll = NSScrollView(frame:NSRect(x:0,y:0,width:440,height:170))
         scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
         let text = NSTextView(frame:scroll.bounds)
