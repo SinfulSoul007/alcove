@@ -34,6 +34,14 @@ jobs:
           .build/display-clock-evidence/clock-checks | tee .build/display-clock-evidence/clock.log
           xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -target arm64-apple-macosx14.0 -parse-as-library -warnings-as-errors diagnostics/sidebar-display-clock/CaptureRuntime.swift diagnostics/sidebar-display-clock/RuntimeChecks.swift -o .build/display-clock-evidence/runtime-checks
           .build/display-clock-evidence/runtime-checks | tee .build/display-clock-evidence/runtime.log
+      - name: Enable normal motion only in the disposable runner
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          defaults read com.apple.universalaccess reduceMotion
       - name: Measure actual owned live-page pixels
         run: |
           set -o pipefail
