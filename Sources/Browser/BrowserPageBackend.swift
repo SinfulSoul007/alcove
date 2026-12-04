@@ -84,3 +84,15 @@ extension BrowserPageSource {
     }
     func isPresentable(_ binding:StoredPageBinding) -> Bool { isCurrent(binding) }
 }
+
+@MainActor protocol BrowserPageHandoffHost: AnyObject {
+    func permitsNativeHandoff(_ view: NSView, binding: StoredPageBinding) -> Bool
+}
+@MainActor enum BrowserPageHandoff {
+    static func permits(_ view: NSView, binding: StoredPageBinding, from window: NSWindow, engineParent: NSView) -> Bool {
+        guard view.window == nil || view.window === window else { return false }
+        guard let parent = view.superview else { return view.window == nil }
+        if parent === engineParent { return view.window === window }
+        return view.window === window && (parent as? any BrowserPageHandoffHost)?.permitsNativeHandoff(view, binding: binding) == true
+    }
+}

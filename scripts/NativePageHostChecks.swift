@@ -50,6 +50,15 @@ import BrowserCore
           "An offscreen host defers a view belonging to an actual native window")
     rootView.addSubview(host)
     check(replacement.superview === host,"Entering the exact native owner window mounts its engine-managed page")
+    check(BrowserPageHandoff.permits(replacement,binding:source.binding,from:window,engineParent:engineContainer),
+          "A native tab can leave its exact current app-owned mount")
+    let foreignBinding = StoredPageBinding(tabID:id,context:source.binding.context)
+    check(!BrowserPageHandoff.permits(replacement,binding:foreignBinding,from:window,engineParent:engineContainer),
+          "A different saved generation cannot authorize a mounted native page handoff")
+    let borrowedParent = NSView(); rootView.addSubview(borrowedParent)
+    let borrowed = NSView(); borrowedParent.addSubview(borrowed)
+    check(!BrowserPageHandoff.permits(borrowed,binding:source.binding,from:window,engineParent:engineContainer),
+          "A borrowed or unknown native parent cannot be detached by tab adoption")
     let focused = window.makeFirstResponder(replacement), beforeFocus = replacement.moves
     _ = host.bind(renewed,ownerID:owner)
     check(focused && window.firstResponder === replacement && replacement.moves == beforeFocus,

@@ -31,6 +31,17 @@ import BrowserCore
     }
     private let retirements = EngineStoredPageRecords<Retirement>(binding: { $0.binding })
     private var preparations: Set<UUID> = []
+    private var moves: Set<UUID> = []
+    @MainActor private final class PendingMove {
+        let binding: StoredPageBinding
+        weak var page: ArdiaCoreTab?
+        weak var owner: Session?
+        init(_ binding:StoredPageBinding,page:ArdiaCoreTab,owner:Session) {
+            self.binding = binding; self.page = page; self.owner = owner
+        }
+    }
+    private var pendingMoves: [UUID:PendingMove] = [:]
+    private var recoveryScheduled = false
 
     @MainActor private final class Observation: NSObject, @preconcurrency ArdiaCoreTabDelegate {
         weak var source: ChromiumStoredPages?
@@ -63,7 +74,7 @@ import BrowserCore
     init(application:Application,isPrivate:Bool) {
         self.application = application; self.isPrivate = isPrivate
         table = Table(application:application,isPrivate:isPrivate)
-        lifetimeObservation = application.observe { [weak self] in self?.presentationChanged(); self?.refreshRetirements() }
+        lifetimeObservation = application.observe { [weak self] in self?.presentationChanged(); self?.refreshRetirements(); self?.scheduleMoveRecovery() }
     }
     deinit {
         let application = application, token = lifetimeObservation
@@ -76,6 +87,68 @@ import BrowserCore
     private func hasPresentationOwner(_ ownerID:UUID) -> Bool {
         guard !invalidated, application?.engineIsAlive == true else { return false }
         return application?.windows.contains { $0.pageBackendOwnerID == ownerID && $0.isPrivate == isPrivate && ($0.phase == .open || $0.phase == .closing) } == true
+    }
+    func pageLocation(tabID: UUID, profileID: UUID) -> BrowserPageLocation {
+        guard !invalidated, application?.engineIsAlive == true,
+              !moves.contains(tabID), pendingMoves[tabID] == nil,
+              !preparations.contains(tabID), retirements[tabID] == nil else { return .unavailable }
+        guard let record = records[tabID] else { return .unprepared }
+        guard record.page != nil, record.binding.context.profileID == profileID else { return .unavailable }
+        return .prepared(record.binding)
+    }
+    private func transferScope(_ binding:StoredPageBinding,to ownerID:UUID) -> (ArdiaCoreTab,Session)? {
+        guard !invalidated,!isPrivate,!EngineNativeEvents.isDelivering,application?.engineIsReady == true,
+              !moves.contains(binding.tabID),pendingMoves[binding.tabID] == nil,
+              !preparations.contains(binding.tabID),retirements[binding.tabID] == nil,
+              records[binding.tabID]?.binding == binding,
+              let resolved = table.resolve(tabID:binding.tabID),resolved.binding == binding,
+              records[binding.tabID]?.page === resolved.page,
+              let destination = application?.windows.first(where: { $0.pageBackendOwnerID == ownerID && !$0.isPrivate }),
+              destination.phase == .open,resolved.owner.phase == .open else { return nil }
+        let view = resolved.page.view, window = resolved.owner.surface.nativeWindow
+        guard BrowserPageHandoff.permits(view,binding:binding,from:window,engineParent:resolved.owner.surface.owner.hostView),
+              !invalidated,application?.engineIsReady == true,records[binding.tabID]?.binding == binding,
+              table.page(for:binding) === resolved.page else { return nil }
+        return (resolved.page,destination)
+    }
+    func canTransferPage(_ binding:StoredPageBinding,to ownerID:UUID) -> Bool {
+        guard let (_,destination) = transferScope(binding,to:ownerID),table.canTransfer(binding,to:destination) else { return false }
+        return transferScope(binding,to:ownerID)?.1 === destination
+    }
+    func transferPage(_ binding:StoredPageBinding,to ownerID:UUID) throws -> StoredPageBinding {
+        guard let (page,destination) = transferScope(binding,to:ownerID) else { throw StoredPageError.unavailable }
+        moves.insert(binding.tabID); defer { moves.remove(binding.tabID) }
+        let moved = try table.transfer(binding,to:destination)
+        guard !invalidated,application?.engineIsAlive == true,destination.phase == .open else { throw StoredPageError.unavailable }
+        let pendingMove = PendingMove(moved,page:page,owner:destination)
+        pendingMoves[binding.tabID] = pendingMove
+        // A temporary authority loss after native mutation retains identity
+        // only. Preparation stays blocked until the exact page is rebound.
+        recoverMove(pendingMove)
+        presentationChanged(binding:moved)
+        return moved
+    }
+    private func scheduleMoveRecovery() {
+        guard !invalidated,!pendingMoves.isEmpty,!recoveryScheduled else { return }
+        recoveryScheduled = true
+        EngineNativeEvents.scheduleAfterDelivery { [weak self] in
+            guard let self else { return }; self.recoveryScheduled = false
+            for pendingMove in Array(self.pendingMoves.values) { self.recoverMove(pendingMove) }
+        }
+    }
+    private func recoverMove(_ move:PendingMove) {
+        let tabID = move.binding.tabID
+        guard !invalidated,pendingMoves[tabID] === move,application?.engineIsReady == true,
+              !EngineNativeEvents.isDelivering,let page = move.page,let owner = move.owner,
+              owner.phase == .open,application?.windows.contains(where: { $0 === owner }) == true,
+              let resolved = table.resolve(tabID:tabID),resolved.binding == move.binding,
+              resolved.owner === owner,resolved.page === page else { return }
+        do {
+            let rebound = try bind(tabID:tabID,page:page,in:ChromiumWindowRuntime(owner))
+            guard !invalidated,pendingMoves[tabID] === move,rebound == move.binding,isCurrent(rebound) else { return }
+            pendingMoves.removeValue(forKey:tabID)
+            presentationChanged(binding:rebound)
+        } catch { /* Keep only the weak identity until the next authority change. */ }
     }
     @discardableResult func bind(tabID:UUID,page:ArdiaCoreTab,in window:ChromiumWindowRuntime) throws -> StoredPageBinding {
         guard hasOwner(window.session.pageBackendOwnerID), let context = window.session.context(for:page),
@@ -100,7 +173,7 @@ import BrowserCore
         guard !invalidated,!EngineNativeEvents.isDelivering,application?.engineIsReady == true,
               let owner = application?.windows.first(where: { $0.pageBackendOwnerID == ownerID && $0.isPrivate == isPrivate }),
               owner.phase == .open,owner.surface.isAvailable,retirements[tabID] == nil,
-              !preparations.contains(tabID) else { throw StoredPageError.unavailable }
+              !preparations.contains(tabID),!moves.contains(tabID),pendingMoves[tabID] == nil else { throw StoredPageError.unavailable }
         if let record = records[tabID] {
             guard let current = table.resolve(tabID:tabID),current.owner === owner,current.binding == record.binding,
                   current.page === record.page,current.binding.context.profileID == profileID else { throw StoredPageError.busy }
@@ -121,6 +194,7 @@ import BrowserCore
     }
     func selectPage(_ binding:StoredPageBinding) -> Bool {
         guard !invalidated,application?.engineIsReady == true,retirements[binding.tabID] == nil,
+              !moves.contains(binding.tabID),pendingMoves[binding.tabID] == nil,
               let page = table.page(for:binding),let owner = table.owner(for:binding),owner.phase == .open,
               records[binding.tabID]?.binding == binding,records[binding.tabID]?.page === page else { return false }
         if owner.activePage === page { return isCurrent(binding) }
@@ -134,6 +208,7 @@ import BrowserCore
     func retirePage(tabID:UUID,profileID:UUID,ownerID:UUID,
                     completion:@escaping @MainActor (PageRetirementResult) -> Void) -> Bool {
         guard !invalidated,let application,application.engineIsReady,retirements[tabID] == nil,!preparations.contains(tabID),
+              !moves.contains(tabID),pendingMoves[tabID] == nil,
               let owner = application.windows.first(where: { $0.pageBackendOwnerID == ownerID && $0.isPrivate == isPrivate }),
               owner.phase == .open,owner.surface.isAvailable else { return false }
         guard let record = records[tabID] else { completion(.closed); return true }
@@ -188,7 +263,7 @@ import BrowserCore
         guard table.unbind(binding) else { return false }
         presentationChanged(binding:binding)
         if let record = records.removeValue(forKey:binding.tabID) { retire(record) }
-        pending.removeValue(forKey:binding.tabID); return true
+        pending.removeValue(forKey:binding.tabID); pendingMoves.removeValue(forKey:binding.tabID); return true
     }
     func isCurrent(_ binding:StoredPageBinding) -> Bool {
         !invalidated && table.binding(for:binding.tabID) == binding && records[binding.tabID]?.binding == binding
@@ -268,6 +343,7 @@ import BrowserCore
         let requests = retirements.retireOwner(ownerID)
         table.retireOwner(ownerID)
         pending = pending.filter { $0.value.0.context.ownerID != ownerID }
+        pendingMoves = pendingMoves.filter { $0.value.binding.context.ownerID != ownerID }
         // All cache revocation precedes callbacks/delegate queries; a surviving
         // owner may now bind the same saved tab under a new physical generation.
         for request in requests { request.transaction.invalidate() }
@@ -276,7 +352,7 @@ import BrowserCore
     }
     func invalidate() {
         invalidated = true
-        preparations.removeAll()
+        preparations.removeAll(); moves.removeAll(); pendingMoves.removeAll(); recoveryScheduled = false
         for request in Array(retirements.values) { request.transaction.invalidate() }
         retirements.removeAll()
         presentationVersion &+= 1

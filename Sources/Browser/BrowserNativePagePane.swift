@@ -1,8 +1,9 @@
 import AppKit
+import BrowserCore
 import SwiftUI
 
 /// Owns only its presented page, never Chrome's window/content/delegate.
-@MainActor final class NativePageHost: NSView {
+@MainActor final class NativePageHost: NSView, BrowserPageHandoffHost {
     private struct Mount { weak var host: NativePageHost?; weak var view: NSView? }
     private static var mounts: [ObjectIdentifier:Mount] = [:]
     private weak var mountedView: NSView?
@@ -34,6 +35,11 @@ import SwiftUI
         let original = intent
         guard mountedView === view, presentation?.nativeView !== view, intent == original else { return false }
         clearOwnedContent(); return true
+    }
+    func permitsNativeHandoff(_ view:NSView,binding:StoredPageBinding) -> Bool {
+        !updating && mountedView === view && view.superview === self &&
+        cachedIdentity?.binding == binding && presentation?.binding == binding &&
+        Self.mounts[ObjectIdentifier(view)]?.host === self
     }
     private func canMount(_ page:BrowserBoundPagePresentation) -> Bool {
         guard page.view !== self, !isDescendant(of:page.view) else { return false }

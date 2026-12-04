@@ -68,6 +68,17 @@ extension ArdiaCoreTab {
     }
     func close(_ page: ArdiaCoreTab) { if owns(page) { page.close() } }
     func requestClose() { if isAvailable { owner.close() } }
+    private func adoptionResult(_ result: ArdiaCoreAdoption) -> EnginePageAdoption {
+        switch result { case .adopted: return .adopted; case .busy: return .busy; case .refused: return .refused; @unknown default: return .refused }
+    }
+    func canAdopt(_ page: ArdiaCoreTab) -> EnginePageAdoption {
+        guard !EngineNativeEvents.isDelivering, isAvailable, authority?.engineIsReady == true else { return .refused }
+        return adoptionResult(owner.canAdoptTab(page))
+    }
+    func adopt(_ page: ArdiaCoreTab) -> EnginePageAdoption {
+        guard !EngineNativeEvents.isDelivering, isAvailable, authority?.engineIsReady == true else { return .refused }
+        return adoptionResult(owner.adoptTab(page))
+    }
 
     func window(_ window: ArdiaCoreWindow, didInsert tab: ArdiaCoreTab, opener: ArdiaCoreTab?, disposition: String) {
         guard window === owner, isAvailable else { return }
