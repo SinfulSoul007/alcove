@@ -40,6 +40,10 @@ Store installation requires its own permission, install, update and removal
 flows; it is not granted automatically by embedding a rendering library.
 See [uBlock's installation documentation](https://github.com/gorhill/uBlock#ublock-origin)
 and [Chrome's MV2 timeline](https://developer.chrome.com/docs/extensions/develop/migrate/mv2-deprecation-timeline).
+Original uBlock Origin is no longer in the Chrome Web Store. Its upstream
+package and update source must therefore be handled separately from ordinary
+store installs. Maintain MV2 on a current engine; freezing an old Chrome release
+is not an acceptable update strategy.
 
 Keep the interface independent of engine services: tabs, folders, favorites,
 Spaces, themes and onboarding should survive the engine migration. Runtime

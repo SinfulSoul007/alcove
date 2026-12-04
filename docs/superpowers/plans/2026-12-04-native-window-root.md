@@ -35,12 +35,12 @@ NativePageHostChecks.swift and new BrowserNativeRootChecks.swift; build.sh.
 pageEngine optional with group inheritance; WK service/erasure/edit checks;
 source attach matches role and a mounted root owner when present.
 
-- [ ] Write failing actual-store role/private/group/no-side-effect checks.
+- [x] Write failing actual-store role/private/group/no-side-effect checks.
   Run stored-page-source-test --compile-only on host; actual GUI tests only CI.
   Expected RED missing pageEngine/root APIs.
-- [ ] Implement role initialization and guards, update native fixtures to declare
+- [x] Implement role initialization and guards, update native fixtures to declare
   their engine while preserving actual WebKit baseline coverage.
-- [ ] Verify default source compile and appropriate Foundation regressions.
+- [x] Verify default source compile and appropriate Foundation regressions.
 
 ### Task2: Actual native root presentation
 
@@ -49,12 +49,17 @@ BrowserStoredPages.swift, BrowserNativeRootChecks.swift and build.sh.
 **Interfaces:** BrowserNativeWindowHost(window:container:ownerID:store:updates:),
 unmount(), currentOwner(for:), isMounted; ChromiumWindowPresentation(runtime:store:updates:).
 
-- [ ] Add root checks for actual NSHostingView bounds, native window identity,
+- [x] Add root checks for actual NSHostingView bounds, native window identity,
   metadata startup/source owner, competing roots, stale teardown, confirmed
   close/store shutdown, unrelated children and weak lifetime. Expected RED.
-- [ ] Implement owned-subtree mounting and actual runtime wrapper. Preserve
+- [x] Implement owned-subtree mounting and actual runtime wrapper. Preserve
   engine delegate/content and validate after lifecycle callbacks.
-- [ ] Compile actual native consumer and run focused macOS15/26 GUI/model/WK CI.
+- [x] Compile actual native consumer and run focused macOS15/26 GUI/model/WK CI.
   Authenticate source/artifacts and reproduce/fix material review findings.
-- [ ] Commit/push the implementation and exact qualification evidence, with full
+- [x] Commit/push the implementation and exact qualification evidence, with full
   native activation and browser goal still open.
+
+Review follow-up includes `NativeChromeToolbarLeases.swift`, explicit BrowserUI
+chrome injection, `NativeWindowRootReviewChecks.swift`, both standalone fullscreen
+build recipes and real fullscreen CI coverage. Qualification and remaining
+activation gates are recorded in `docs/verification/2026-12-04-native-window-root.md`.

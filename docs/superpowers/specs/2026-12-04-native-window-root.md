@@ -25,7 +25,7 @@ presentation never creates a fallback for a native store, even before source att
 
 ## Root mounting
 
-BrowserNativeWindowHost owns only its own mounting view/NSHostingView<BrowserUI>.
+BrowserNativeWindowHost owns only its own mounting view/NSHostingView containing BrowserUI.
 Use the existing update/theme/sidebar/onboarding/metadata-startup UI. Require a
 native store, a container in the exact provided NSWindow, a matching existing
 source owner when attached, and exclusive live root ownership for both container
