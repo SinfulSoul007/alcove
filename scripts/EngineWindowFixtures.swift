@@ -29,6 +29,7 @@ import BrowserCore
     var delayed = false
     var pending: [(String, @MainActor (Result<WindowProfile, Error>) -> Void)] = []
     var released: [ObjectIdentifier] = []
+    var preservesPrivateProfile = false
     var onRelease: (@MainActor () -> Void)?
     init(_ root: URL) { self.root = root }
     func loadRegular(directory: String, completion: @escaping @MainActor (Result<WindowProfile, Error>) -> Void) {
@@ -43,7 +44,8 @@ import BrowserCore
         privates[path.path] = value; completion(.success(value))
     }
     func releasePrivate(_ profile: WindowProfile) {
-        onRelease?(); released.append(ObjectIdentifier(profile)); profile.engineProfileState.isDestroyed = true
+        onRelease?(); released.append(ObjectIdentifier(profile))
+        if !preservesPrivateProfile { profile.engineProfileState.isDestroyed = true }
     }
 }
 @MainActor final class WindowPage: EnginePageObject {

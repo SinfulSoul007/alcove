@@ -3,14 +3,17 @@ import BrowserCore
 
 extension BrowserStore {
     func cancelNativePageWork() {
+        suspendNativePagePreparation()
+        nativeTabCloseRequests.removeAll()
+    }
+    func suspendNativePagePreparation() {
         nativePageWorkGeneration = UUID()
         nativePagePreparationTask?.cancel(); nativePagePreparationTask = nil
-        nativeTabCloseRequests.removeAll()
         nativePreparingTabIDs.removeAll()
     }
     /// Model-only final check after potentially reentrant source/native calls.
     private func matchesNativeSource(_ source:any BrowserPageSource,ownerID:UUID,attachmentID:UUID) -> Bool {
-        pageEngine == .chromium && acceptsNewRuntimeWork && !awaitingInitialMetadata &&
+        pageEngine == .chromium && acceptsNewRuntimeWork && nativeProfileAuthorityValid && !awaitingInitialMetadata &&
         !profileInUse && (isPrivate || savingEnabled) && pageSource === source &&
         pageSourceOwnerID == ownerID && pageSourceAttachmentID == attachmentID &&
         (BrowserNativeWindowHost.currentOwner(for:self).map { $0 == ownerID } ?? true)
@@ -26,7 +29,7 @@ extension BrowserStore {
             !session.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) })
     }
     func scheduleNativePages() {
-        guard pageEngine == .chromium, let source = pageSource, let ownerID = pageSourceOwnerID,
+        guard nativeProfileBindingReady, pageEngine == .chromium, let source = pageSource, let ownerID = pageSourceOwnerID,
               let attachmentID = pageSourceAttachmentID,
               matchesNativeSource(source,ownerID:ownerID,attachmentID:attachmentID) else { return }
         let generation = UUID(); nativePageWorkGeneration = generation
