@@ -33,9 +33,9 @@ scripts/PageRetirementChecks.swift; scripts/build.sh and focused CI.
 **Interface:** PageRetirement(authority:current:removed:ask:close:completion:),
 start(), refresh(), invalidate(); result closed/cancelled/unavailable.
 
-- [ ] Write checks for synchronous/delayed consent, cancellation, duplicate
+- [x] Write checks for synchronous/delayed consent, cancellation, duplicate
   replies, changed authority/document, removal confirmation and reentrancy.
-- [ ] Observe RED, implement the production transaction, then run the checks.
+- [x] Observe RED, implement the production transaction, then run the checks.
 
 ### Task 2: Store and actual native source
 
@@ -47,12 +47,19 @@ selectPage(_:), retirePage(tabID:profileID:ownerID:completion:).
 BrowserStore schedules native visible pages and routes native close through the
 same metadata close commit used by WebKit, after confirmed retirement only.
 
-- [ ] Add actual-store regression checks; observe missing native lifecycle
+- [x] Add actual-store regression checks; observe missing native lifecycle
   behavior before implementing the hooks.
-- [ ] Implement exact attachment/profile/owner generation checks, native page
+- [x] Implement exact attachment/profile/owner generation checks, native page
   preparation/selection and close transactions, consuming Task 1 in the real
   Chromium source. Preserve saved targets and cancellation.
-- [ ] Run local Foundation regressions and compile-only source/native consumers;
-  run focused and complete existing browser checks on disposable macOS CI.
-- [ ] Reproduce/fix material review findings, authenticate exact source/results,
-  then commit/push the component with unresolved activation gates documented.
+- [x] Run local Foundation regressions and compile-only source/native consumers;
+  authenticate focused checks on disposable macOS 15 and 26 CI.
+- [x] Reproduce/fix material review findings and push a development checkpoint
+  with unresolved activation gates documented.
+- [ ] Authenticate the complete browser regression jobs already running in
+  CI 47324115804 before qualifying the shared lifecycle changes for integration.
+
+Checkpoint: `dec706b0047f144d0c45f987675d6dcc95bf29f7` is pushed to
+`feature/chromium-tab-lifecycle`. The focused checks are qualified; the two full
+regression jobs were still running when the checkpoint was made. See
+`docs/verification/2026-12-04-native-tab-lifecycle.md` for the scoped evidence.
