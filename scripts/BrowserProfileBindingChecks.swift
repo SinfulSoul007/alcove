@@ -1,0 +1,239 @@
+import AppKit
+import CryptoKit
+import BrowserCore
+
+@MainActor private final class ProfileBindingFixture: BrowserProfileBindingRuntime {
+    typealias Application = EngineApplication<WindowProfiles, WindowSurface>
+    private struct Model { weak var store: BrowserStore? }
+    let application: Application, provider: WindowProfiles
+    var sessions: [UUID: Application.Session] = [:]
+    private var models: [UUID: Model] = [:]
+    var sources: [UUID: SourceFixture] = [:]
+    var published: Set<UUID> = [], publications = 0, sourceCalls = 0, deliveryCalls = 0
+    var binds: [(UUID, EngineWindowBinding)] = [], sourceModels: [ObjectIdentifier] = []
+    var retired: Set<UUID> = [], released: [UUID] = [], stopped = false
+    var reservedPrivateStorage: Set<UUID> = []
+    var onSource: (() -> Void)?
+    var bindErrors: [String] = []
+    var isReady: Bool { application.engineIsReady }
+    var isAlive: Bool { application.engineIsAlive }
+    init(root: URL) throws {
+        application = try Application(root: root); provider = WindowProfiles(root)
+        try application.begin(role: .browser)
+        try application.engineDidStart { authority in
+            self.provider.authority = authority
+            return try EngineProfilePool(provider: self.provider, authority: authority, root: root)
+        }
+    }
+    func add(_ store: BrowserStore) throws -> UUID {
+        let session = try application.createStartupWindow(isPrivate: store.isPrivate) { WindowSurface() }
+        let owner = session.pageBackendOwnerID
+        sessions[owner] = session; models[owner] = Model(store: store); return owner
+    }
+    func observe(_ callback: @escaping @MainActor () -> Void) -> UUID { application.observe(callback) }
+    func removeObserver(_ id: UUID) { application.removeObserver(id) }
+    func publishStorage(_ ids: Set<UUID>) throws {
+        published = ids; publications += 1; try application.setRegisteredStorage(ids)
+    }
+    func windowState(ownerID: UUID, isPrivate: Bool) -> BrowserProfileWindowState {
+        guard let session = sessions[ownerID], session.isPrivate == isPrivate else { return .unavailable }
+        switch session.phase { case .open: return .open; case .closing: return .closing; case .closed: return .closed; case .stopped: return .unavailable }
+    }
+    func bind(_ binding: EngineWindowBinding, ownerID: UUID) async throws {
+        if EngineNativeEvents.isDelivering { deliveryCalls += 1 }
+        binds.append((ownerID, binding))
+        guard let session = sessions[ownerID] else { throw BrowserPageSourceError.unavailable }
+        do { try await session.bind(binding) }
+        catch { bindErrors.append(String(describing: error)); throw error }
+    }
+    func source(ownerID: UUID, modelID: ObjectIdentifier, isPrivate: Bool) throws -> any BrowserPageSource {
+        if EngineNativeEvents.isDelivering { deliveryCalls += 1 }
+        sourceCalls += 1; sourceModels.append(modelID)
+        let action = onSource; onSource = nil; action?()
+        if let source = sources[ownerID] { return source }
+        guard let store = models[ownerID]?.store, let tab = store.selectedID else { throw BrowserPageSourceError.unavailable }
+        let source = SourceFixture(tabID: tab, profileID: store.activeProfileID, isPrivate: isPrivate, ownerID: ownerID)
+        sources[ownerID] = source; return source
+    }
+    func releaseSource(ownerID: UUID) { released.append(ownerID); sources.removeValue(forKey: ownerID)?.active = false }
+    func reservePrivateStorage(excluding: Set<UUID>) throws -> UUID {
+        if EngineNativeEvents.isDelivering { deliveryCalls += 1 }
+        let id = UUID(); precondition(!excluding.contains(id)); reservedPrivateStorage.insert(id); return id
+    }
+    func retirePrivateStorage(_ id: UUID) { retired.insert(id) }
+    func stop() { stopped = true }
+    func complete(_ index: Int) {
+        let pending = provider.pending.remove(at: index)
+        let profile = WindowProfile(provider.root.appendingPathComponent(pending.0))
+        provider.regular[pending.0] = profile; pending.1(.success(profile))
+    }
+}
+
+@MainActor private func awaitProfileBinding(_ predicate: () -> Bool) async throws -> Bool {
+    for _ in 0..<500 { if predicate() { return true }; try await Task.sleep(for: .milliseconds(2)) }
+    return predicate()
+}
+
+@MainActor func runBrowserProfileBindingChecks(root: URL, key: SymmetricKey,
+                                               check: (Bool, String) -> Void) async throws {
+    let store = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("normal"), keyProvider: { _ in key })
+    let runtime = try ProfileBindingFixture(root: root.appendingPathComponent("engine/Chromium"))
+    let coordinator = BrowserProfileBindings(runtime: runtime)
+    defer { coordinator.stop(); runtime.application.runReturned(); store.shutdown() }
+    check(runtime.publications == 0 && runtime.binds.isEmpty, "Constructing profile coordination performs no engine or metadata publication")
+    let owner = try runtime.add(store)
+    try coordinator.register(store: store, ownerID: owner)
+    check(try await awaitProfileBinding { store.nativeProfileBindingReady }, "An unlocked blank native window becomes ready without eagerly loading a profile")
+    check(runtime.binds.isEmpty && runtime.published == [BrowserProfile.defaultID], "Blank chrome publishes only durable accounts and loads no default engine profile")
+    do { try coordinator.register(store: store, ownerID: owner); check(false, "An exact physical owner cannot be registered twice") }
+    catch { check(true, "An exact physical owner cannot be registered twice") }
+    store.session.spaces[store.spaceIndex].tabs[0].url = "https://example.com"
+    check(try await awaitProfileBinding { !runtime.binds.isEmpty && store.nativeProfileBindingReady }, "A visible website binds its exact persisted account before page preparation")
+    check(runtime.binds.first?.1.key == EngineProfileKey(storageID: BrowserProfile.defaultID, isPrivate: false), "Normal profile binding never substitutes the engine's last-used profile")
+    let attached = store.pageSource, retained = store.pageBackend(forTabID: store.selectedID!)
+    store.savingEnabled = false
+    check(!store.nativeProfileAuthorityValid && !runtime.published.contains(BrowserProfile.defaultID) && retained?.nativeView == nil,
+          "A failed metadata save revokes cached page access and account publication synchronously")
+    store.savingEnabled = true
+    check(try await awaitProfileBinding { store.nativeProfileBindingReady }, "Restored metadata authority can resume the same native owner")
+    let operations = ProfileDataOperations.shared
+    _ = operations.begin(BrowserProfile.defaultID)
+    check(!runtime.published.contains(BrowserProfile.defaultID) && !store.nativeProfileAuthorityValid,
+          "A pending account operation never has a registered-before-suspended authority gap")
+    operations.finish(BrowserProfile.defaultID)
+    check(try await awaitProfileBinding { store.nativeProfileBindingReady }, "An account operation's completion restores availability after its exclusion is removed")
+    let binds = runtime.binds.count, sourceCalls = runtime.sourceCalls, publications = runtime.publications
+    store.session.spaces[store.spaceIndex].tabs[0].title = "Updated title"
+    try await Task.sleep(for: .milliseconds(20))
+    check(runtime.binds.count == binds && runtime.sourceCalls == sourceCalls && runtime.publications == publications,
+          "Page title updates do not reload profiles, recreate sources or republish unchanged authority")
+    _ = runtime.sessions[owner]?.requestClose()
+    check(!store.nativeProfileBindingReady && store.nativeProfileAuthorityValid && store.pageSource === attached,
+          "A cancellable physical-window close preserves its source and presentation authority")
+    runtime.sessions[owner]?.surface.eventHandler?(.closeCancelled)
+    check(try await awaitProfileBinding { store.nativeProfileBindingReady }, "Window close cancellation resumes its original profile binding")
+    _ = runtime.application.requestQuit()
+    check(!store.nativeProfileBindingReady && store.nativeProfileAuthorityValid && store.pageSource === attached,
+          "A cancellable engine quit pauses preparation without detaching the visible page source")
+    _ = runtime.application.quitCancelled()
+    check(try await awaitProfileBinding { store.nativeProfileBindingReady }, "Quit cancellation resumes native profile preparation without a second source")
+    EngineNativeEvents.perform {
+        store.savingEnabled = false
+        check(!store.nativeProfileAuthorityValid && runtime.published.isEmpty, "Native delivery revokes account authority immediately through cache-only publication")
+        store.savingEnabled = true
+    }
+    check(try await awaitProfileBinding { store.nativeProfileBindingReady } && runtime.deliveryCalls == 0,
+          "Profile loading and source attachment leave native callback delivery")
+    let alien = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("alien"), keyProvider: { _ in key })
+    defer { alien.shutdown() }
+    let alienOwner = try runtime.add(alien)
+    do { try coordinator.register(store: alien, ownerID: alienOwner); check(false, "A second metadata directory cannot authorize accounts in the same runtime") }
+    catch { check(!runtime.sourceModels.contains(ObjectIdentifier(alien)), "A second metadata directory cannot authorize accounts in the same runtime") }
+    var privateKeyReads = 0
+    let firstPrivate = BrowserStore(isPrivate: true, pageEngine: .chromium, dataRoot: root.appendingPathComponent("private-a"), keyProvider: { _ in privateKeyReads += 1; return key })
+    let secondPrivate = BrowserStore(isPrivate: true, pageEngine: .chromium, dataRoot: root.appendingPathComponent("private-b"), keyProvider: { _ in privateKeyReads += 1; return key })
+    defer { firstPrivate.shutdown(); secondPrivate.shutdown() }
+    for value in [firstPrivate, secondPrivate] { value.session.spaces[0].tabs[0].url = "https://example.org" }
+    let privateA = try runtime.add(firstPrivate), privateB = try runtime.add(secondPrivate)
+    try coordinator.register(store: firstPrivate, ownerID: privateA); try coordinator.register(store: secondPrivate, ownerID: privateB)
+    check(try await awaitProfileBinding { firstPrivate.nativeProfileBindingReady && secondPrivate.nativeProfileBindingReady }, "Independent private windows bind without unlocking normal metadata")
+    let privateBindings = runtime.binds.filter { $0.0 == privateA || $0.0 == privateB }.map(\.1)
+    check(privateKeyReads == 0 && privateBindings.count == 2 && Set(privateBindings.map(\.key.storageID)).count == 2 && privateBindings.allSatisfy { $0.key.isPrivate && $0.key.storageID != BrowserProfile.defaultID },
+          "Private windows have distinct transient physical parents and never read a normal metadata key")
+    runtime.sessions[privateA]?.surface.confirmClose()
+    check(try await awaitProfileBinding { runtime.released.contains(privateA) }, "Confirmed closure retires only the exact physical source registration")
+    check(runtime.retired.count == 1 && secondPrivate.nativeProfileBindingReady && !firstPrivate.nativeProfileAuthorityValid,
+          "Retiring one private parent leaves the other private owner ready")
+
+    let delayed = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("delayed"), keyProvider: { _ in key })
+    let delayedRuntime = try ProfileBindingFixture(root: root.appendingPathComponent("delayed-engine/Chromium"))
+    let delayedCoordinator = BrowserProfileBindings(runtime: delayedRuntime), delayedOwner = try delayedRuntime.add(delayed)
+    defer { delayedCoordinator.stop(); delayedRuntime.application.runReturned(); delayed.shutdown() }
+    delayedRuntime.provider.delayed = true; delayed.session.spaces[0].tabs[0].url = "https://example.net"
+    try delayedCoordinator.register(store: delayed, ownerID: delayedOwner)
+    check(try await awaitProfileBinding { delayedRuntime.provider.pending.count == 1 }, "A profile load can remain pending without attaching a source")
+    let second = try delayed.createProfile(name: "Second account")
+    delayed.session.spaces[delayed.spaceIndex].tabs[0].url = "https://second.example.net"
+    check(try await awaitProfileBinding { delayedRuntime.provider.pending.count == 2 }, "A newer Space account can supersede an unresolved profile load")
+    if delayedRuntime.provider.pending.count == 2 {
+    delayedRuntime.complete(1)
+    check(try await awaitProfileBinding { delayed.nativeProfileBindingReady }, "The newest account completion enables its exact owner")
+    let completedCalls = delayedRuntime.sourceCalls
+    delayedRuntime.complete(0); try await Task.sleep(for: .milliseconds(20))
+    check(delayed.nativeProfileBindingReady && delayedRuntime.sourceCalls == completedCalls && delayedRuntime.binds.last?.1.profileID == second,
+          "An out-of-order old profile result cannot attach or revive the superseded account")
+    delayedRuntime.onSource = { delayed.savingEnabled = false }
+    delayed.savingEnabled = false; delayed.savingEnabled = true
+    check(try await awaitProfileBinding { !delayed.savingEnabled } && !delayed.nativeProfileAuthorityValid && !delayed.nativeProfileBindingReady,
+          "Reentrant authority loss during source resolution prevents attachment and preparation")
+    }
+    let writer = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("projections"), keyProvider: { _ in key })
+    let group = try BrowserWindowGroup(root: writer)
+    let firstProjection = try group.openPrimary(copying: nil), secondProjection = try group.openPrimary(copying: firstProjection)
+    let sharedRuntime = try ProfileBindingFixture(root: root.appendingPathComponent("shared-engine/Chromium"))
+    let shared = BrowserProfileBindings(runtime: sharedRuntime)
+    let firstOwner = try sharedRuntime.add(firstProjection), secondOwner = try sharedRuntime.add(secondProjection)
+    defer { shared.stop(); sharedRuntime.application.runReturned(); firstProjection.shutdown(); secondProjection.shutdown(); writer.shutdown() }
+    try shared.register(store: firstProjection, ownerID: firstOwner); try shared.register(store: secondProjection, ownerID: secondOwner)
+    check(try await awaitProfileBinding { firstProjection.nativeProfileBindingReady && secondProjection.nativeProfileBindingReady } && sharedRuntime.sourceModels.allSatisfy { $0 == ObjectIdentifier(writer) },
+          "Normal window projections request sources for the exact shared metadata writer model")
+    shared.retire(store: firstProjection, ownerID: firstOwner)
+    check(secondProjection.nativeProfileAuthorityValid && sharedRuntime.published.contains(BrowserProfile.defaultID),
+          "Closing a writer's physical window does not revoke its surviving normal projection")
+    writer.awaitingInitialMetadata = true
+    check(!secondProjection.nativeProfileAuthorityValid && sharedRuntime.published.isEmpty,
+          "A surviving projection still observes its writer's metadata lock after the first owner retires")
+    writer.awaitingInitialMetadata = false
+    check(try await awaitProfileBinding { secondProjection.nativeProfileBindingReady }, "Unlocking the shared writer restores its surviving window")
+    let replacement = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("projections"), keyProvider: { _ in key })
+    let replacementGroup = try BrowserWindowGroup(root: replacement)
+    defer { replacement.shutdown(); withExtendedLifetime(replacementGroup) {} }
+    secondProjection.windowGroup = replacementGroup
+    check(!secondProjection.nativeProfileAuthorityValid && sharedRuntime.published.isEmpty,
+          "Replacing a writer with the same metadata path and tab identifiers cannot reuse old page authority")
+
+    let wrongStore = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("wrong-source"), keyProvider: { _ in key })
+    let wrongRuntime = try ProfileBindingFixture(root: root.appendingPathComponent("wrong-engine/Chromium"))
+    let wrong = BrowserProfileBindings(runtime: wrongRuntime), wrongOwner = try wrongRuntime.add(wrongStore)
+    defer { wrong.stop(); wrongRuntime.application.runReturned(); wrongStore.shutdown() }
+    wrongRuntime.sources[wrongOwner] = SourceFixture(tabID: wrongStore.selectedID!, profileID: wrongStore.activeProfileID)
+    try wrong.register(store: wrongStore, ownerID: wrongOwner)
+    check(try await awaitProfileBinding { wrongStore.message != nil } && wrongStore.pageSource == nil && !wrongStore.nativeProfileBindingReady,
+          "A runtime source for another physical owner cannot be attached after a valid profile bind")
+    let failedCalls = wrongRuntime.sourceCalls
+    wrongStore.session.spaces[0].tabs[0].title = "No retry storm"
+    try await Task.sleep(for: .milliseconds(20))
+    check(wrongRuntime.sourceCalls == failedCalls, "A failed binding does not retry itself on unrelated model or runtime observations")
+
+    let rapidStore = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("rapid-metadata"), keyProvider: { _ in key })
+    let rapidRuntime = try ProfileBindingFixture(root: root.appendingPathComponent("rapid-engine/Chromium"))
+    let rapid = BrowserProfileBindings(runtime: rapidRuntime), rapidOwner = try rapidRuntime.add(rapidStore)
+    defer { rapid.stop(); rapidRuntime.application.runReturned(); rapidStore.shutdown() }
+    rapidRuntime.provider.delayed = true; rapidStore.session.spaces[0].tabs[0].url = "https://example.com"
+    try rapid.register(store: rapidStore, ownerID: rapidOwner)
+    check(try await awaitProfileBinding { rapidRuntime.provider.pending.count == 1 }, "Rapid authority fixture starts an unresolved native account bind")
+    rapidStore.awaitingInitialMetadata = true; rapidStore.awaitingInitialMetadata = false
+    try await Task.sleep(for: .milliseconds(20))
+    rapidRuntime.provider.delayed = false
+    while !rapidRuntime.provider.pending.isEmpty { rapidRuntime.complete(0) }
+    check(try await awaitProfileBinding { rapidStore.nativeProfileBindingReady },
+          "Rapid metadata lock and unlock drains a cancelled bind before retrying the same physical account")
+    print("TRACE rapid bind errors: \(rapidRuntime.bindErrors); remaining native loads: \(rapidRuntime.provider.pending.count); ready: \(rapidStore.nativeProfileBindingReady)")
+    let stoppedStore = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("stop-pending"), keyProvider: { _ in key })
+    let stoppedRuntime = try ProfileBindingFixture(root: root.appendingPathComponent("stop-engine/Chromium"))
+    let stoppedCoordinator = BrowserProfileBindings(runtime: stoppedRuntime), stoppedOwner = try stoppedRuntime.add(stoppedStore)
+    defer { stoppedCoordinator.stop(); stoppedRuntime.application.runReturned(); stoppedStore.shutdown() }
+    stoppedRuntime.provider.delayed = true; stoppedStore.session.spaces[0].tabs[0].url = "https://example.com"
+    try stoppedCoordinator.register(store: stoppedStore, ownerID: stoppedOwner)
+    check(try await awaitProfileBinding { stoppedRuntime.provider.pending.count == 1 }, "Terminal profile fixture reaches an unresolved real pool acquisition")
+    stoppedRuntime.application.runReturned()
+    stoppedRuntime.complete(0); try await Task.sleep(for: .milliseconds(20))
+    check(stoppedRuntime.sourceCalls == 0 && stoppedStore.pageSource == nil && !stoppedStore.nativeProfileAuthorityValid && stoppedRuntime.provider.regular.values.allSatisfy { $0.engineProfileReadCount == 0 },
+          "A profile completion after run-loop return performs no source attachment or native profile query")
+    coordinator.stop()
+    let stoppedPublications = runtime.publications, stoppedCalls = runtime.sourceCalls
+    store.savingEnabled = false; store.savingEnabled = true; _ = runtime.application.requestQuit(); _ = runtime.application.quitCancelled()
+    try await Task.sleep(for: .milliseconds(20))
+    check(runtime.stopped && runtime.publications == stoppedPublications && runtime.sourceCalls == stoppedCalls && store.pageSource == nil,
+          "Stopped profile coordination removes observers and cannot revive a page source")
+}

@@ -23,8 +23,8 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var websiteProtectionTickets:[UUID:WebsiteProtectionTicket]=[:]
     weak var windowGroup: BrowserWindowGroup? { didSet { profileStateDidChange() } }
     let profileStateNotifications = BrowserProfileStateNotifications()
-    var windowGroupID: UUID?
-    var extensionPopupProfileID: UUID?
+    var windowGroupID: UUID? { didSet { profileStateDidChange() } }
+    var extensionPopupProfileID: UUID? { didSet { profileStateDidChange() } }
     var savedWindowRestore: BrowserWindowRestoreState?
     var metadataWriter: BrowserStore { windowGroup?.root ?? self }
     private var cachedSidebarLists: SidebarSpaceLists?
@@ -110,6 +110,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             extensionBrowserStateChanged()
             if windowGroupID != nil && extensionPopupProfileID == nil { save() }
             scheduleNativePages()
+            profileStateDidChange()
         }
     }
     @Published var message: String? { didSet { boostFailureNotice = nil; navigationFailureNotice = nil } }
