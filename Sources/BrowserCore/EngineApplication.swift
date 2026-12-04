@@ -89,6 +89,17 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
             throw error
         }
     }
+    public func createNativeWindow(binding: EngineWindowBinding, profile: Provider.Profile,
+                                   makeSurface: @MainActor () throws -> Surface) throws -> Session {
+        guard engineIsReady, let pool else { throw EngineApplicationError.unavailable }
+        let session = try Session.createNative(initialBinding: binding, pool: pool, profile: profile,
+                                               onCreated: { self.track($0) }, makeSurface: makeSurface)
+        do {
+            try Task.checkCancellation()
+            guard engineIsReady, self.pool === pool, session.phase == .open else { throw EngineApplicationError.unavailable }
+            return session
+        } catch { retireUnreturned(session); throw error }
+    }
     private func track(_ session: Session) {
         let id = session.pageBackendOwnerID
         ownedWindows[id] = session

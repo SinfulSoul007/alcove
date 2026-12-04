@@ -127,6 +127,34 @@ public struct EngineProfileDirectories: Sendable {
         let id = UUID(); leases[id] = (key, ObjectIdentifier(profile))
         return EngineProfileLease(key: key, id: id, profile: profile, owner: self)
     }
+    /// Only for an actual profile supplied by the live native engine. No load,
+    /// fallback directory or asynchronous wait is permitted in this path.
+    public func acquireNative(_ key: EngineProfileKey, profile: Profile) throws -> EngineProfileLease<Profile> {
+        try Task.checkCancellation(); try requireAvailable(key)
+        guard valid(profile, for: key) else { throw EngineProfileError.wrongScope }
+        if let current = ready[key] {
+            guard current === profile else { throw EngineProfileError.wrongScope }
+        } else {
+            if key.isPrivate {
+                let parentKey = EngineProfileKey(storageID: key.storageID, isPrivate: false)
+                try requireAvailable(parentKey)
+                guard let parent = ready[parentKey], valid(parent, for: parentKey),
+                      !retired.values.contains(where: { !$0.engineProfileState.isDestroyed && directories.scope(of: $0.engineProfileState) == key }) else {
+                    throw EngineProfileError.busy
+                }
+            }
+            if let record = pending[key] {
+                // Match ordinary completion: do not cancel the parent task.
+                // Native arrival can be reentrant inside that task's loader.
+                finish(key, ticket: record.ticket, result: .success(profile))
+            } else { ready[key] = profile; orphans.removeValue(forKey: ObjectIdentifier(profile)) }
+        }
+        try requireAvailable(key)
+        guard ready[key] === profile, valid(profile, for: key) else { throw EngineProfileError.wrongScope }
+        let lease = makeLease(key, profile: profile)
+        guard lease.profile === profile else { lease.close(); throw EngineProfileError.unavailable }
+        return lease
+    }
     public func acquire(_ key: EngineProfileKey) async throws -> EngineProfileLease<Profile> {
         try Task.checkCancellation(); try requireAvailable(key)
         let lease: EngineProfileLease<Profile>

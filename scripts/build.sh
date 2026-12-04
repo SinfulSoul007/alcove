@@ -44,6 +44,11 @@ run_engine_application_checks() {
     "$MANUAL/engine-application-checks"
 }
 if [[ "${1:-}" == "engine-application-test" ]]; then run_engine_application_checks; exit; fi
+run_native_window_request_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/NativeWindowRequestChecks.swift -o "$MANUAL/native-window-request-checks"
+    "$MANUAL/native-window-request-checks"
+}
+if [[ "${1:-}" == "engine-native-window-test" ]]; then run_native_window_request_checks; exit; fi
 run_page_backend_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/PageBackendChecks.swift -o "$MANUAL/page-backend-checks"
     "$MANUAL/page-backend-checks"
@@ -811,6 +816,7 @@ if [[ "${1:-}" == "profile-store-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "test" ]]; then
+    run_native_window_request_checks
     run_engine_application_checks
     run_engine_window_checks
     run_engine_profile_checks

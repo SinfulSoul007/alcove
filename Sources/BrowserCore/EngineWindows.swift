@@ -123,6 +123,20 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
                               makeSurface: @MainActor () throws -> Surface) async throws -> EngineWindowSession {
         guard initialBinding.profileID != UUID(uuidString: "00000000-0000-0000-0000-000000000000") else { throw EngineWindowError.wrongScope }
         let lease = try await pool.acquire(initialBinding.key)
+        return try finishCreation(initialBinding: initialBinding, pool: pool, lease: lease,
+                                  onCreated: onCreated, makeSurface: makeSurface)
+    }
+    public static func createNative(initialBinding: EngineWindowBinding, pool: EngineProfilePool<Provider>, profile: Profile,
+                                    onCreated: (@MainActor (EngineWindowSession) -> Void)? = nil,
+                                    makeSurface: @MainActor () throws -> Surface) throws -> EngineWindowSession {
+        guard initialBinding.profileID != UUID(uuidString: "00000000-0000-0000-0000-000000000000") else { throw EngineWindowError.wrongScope }
+        let lease = try pool.acquireNative(initialBinding.key, profile: profile)
+        return try finishCreation(initialBinding: initialBinding, pool: pool, lease: lease,
+                                  onCreated: onCreated, makeSurface: makeSurface)
+    }
+    private static func finishCreation(initialBinding: EngineWindowBinding, pool: EngineProfilePool<Provider>,
+                                       lease: EngineProfileLease<Profile>, onCreated: (@MainActor (EngineWindowSession) -> Void)?,
+                                       makeSurface: @MainActor () throws -> Surface) throws -> EngineWindowSession {
         var created: EngineWindowSession?
         do {
             try Task.checkCancellation()
@@ -135,19 +149,20 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
             guard session.phase == .open, surface.isAvailable, !surface.isClosed, lease.profile != nil else { throw EngineWindowError.unavailable }
             return session
         } catch {
-            if let created { created.retireFailedCreation() } else { lease.close() }
+            if let created { created.retireFailedCreation() }
+            else if EngineNativeEvents.isDelivering { EngineNativeEvents.scheduleAfterDelivery { lease.close() } }
+            else { lease.close() }
             throw error
         }
     }
     private func retireFailedCreation() {
+        if EngineNativeEvents.isDelivering {
+            EngineNativeEvents.scheduleAfterDelivery { [weak self] in self?.retireFailedCreation() }
+            return
+        }
         if surface.isClosed { finish(.closed); return }
         guard surface.isAvailable else { engineStopped(); return }
-        if EngineNativeEvents.isDelivering {
-            EngineNativeEvents.scheduleAfterDelivery { [weak self] in
-                guard let self else { return }
-                if self.surface.isAvailable { _ = self.requestClose() } else { self.engineStopped() }
-            }
-        } else { _ = requestClose() }
+        _ = requestClose()
     }
     public func bind(_ binding: EngineWindowBinding) async throws {
         try Task.checkCancellation()

@@ -57,6 +57,17 @@ enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyIn
         }
         return ChromiumWindowRuntime(session)
     }
+    /// The engine will attach its already-created Browser after the native UI
+    /// callback returns this window. Ownership/handlers must exist first.
+    func createWindowForNativeBrowser(binding: EngineWindowBinding, profile: ArdiaCoreProfile,
+                                      contentRect: NSRect) throws -> ChromiumWindowRuntime {
+        guard inRunLoop, application.engineIsReady, let engine,
+              ArdiaCoreEngine.shared === engine else { throw ChromiumApplicationError.unavailable }
+        let session = try application.createNativeWindow(binding: binding, profile: profile) {
+            try ChromiumWindowSurface(engine: engine, authority: self.application, contentRect: contentRect)
+        }
+        return ChromiumWindowRuntime(session)
+    }
     /// UI termination must still pass the normal NSApplication delegate decision.
     @discardableResult func requestQuit() -> Bool {
         guard inRunLoop, engine != nil, NSApp != nil, application.requestQuit() else { return false }

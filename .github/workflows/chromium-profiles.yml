@@ -28,6 +28,7 @@ jobs:
       - name: Check production startup, profile and window ownership
         run: |
           set -o pipefail
+          bash scripts/build.sh engine-native-window-test 2>&1 | tee .build/chromium-profile-evidence/native-window.log
           bash scripts/build.sh engine-application-test 2>&1 | tee .build/chromium-profile-evidence/startup.log
           bash scripts/build.sh engine-profile-test 2>&1 | tee .build/chromium-profile-evidence/profile.log
           bash scripts/build.sh engine-window-test 2>&1 | tee .build/chromium-profile-evidence/window.log
@@ -58,7 +59,7 @@ jobs:
           git ls-files -z | xargs -0 shasum -a 256 > .build/chromium-profile-evidence/source-before.sha256
       - name: Prepare authenticated compile-only engine inputs
         run: python3 scripts/prepare-chromium-page-inputs.py
-      - name: Compile and link the actual native adapters without executing Chromium
+      - name: Compile native adapters and the complete consumer without executing Chromium
         run: |
           sdk="$(xcrun --show-sdk-path)"
           python3 scripts/verify-chromium-page-backend.py --sdk "$sdk" --header .build/chromium-page-inputs/ArdiaCore.h --framework-parent .build/chromium-page-inputs/framework
