@@ -69,7 +69,7 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
 
 /// Owns profile leases until native close confirmation, not a close request.
 /// Engine exit must first revoke its authority/shut down the shared profile pool.
-@MainActor public final class EngineWindowSession<Provider: EngineProfileProvider, Surface: EngineWindowSurface>: PageBackendOwner where Provider.Profile == Surface.Profile {
+@MainActor public final class EngineWindowSession<Provider: EngineProfileProvider, Surface: EngineWindowSurface>: PagePresentationOwner where Provider.Profile == Surface.Profile {
     public typealias Profile = Provider.Profile
     public typealias Page = Surface.Page
     private struct Binding {
@@ -201,8 +201,24 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
                            pageID: ObjectIdentifier(page), isPrivate: isPrivate)
     }
     public func isPageContextAvailable(_ context: PageContext) -> Bool {
+        guard phase == .open, let version = pool.presentationAuthorityVersion, let record = owned[context.pageID] else { return false }
+        return self.context(for:record.page) == context && phase == .open && pool.presentationAuthorityVersion == version
+    }
+    public func presentationContext(for page: Page) -> PageContext? {
+        guard phase == .open || phase == .closing, let version = pool.presentationAuthorityVersion,
+              let record = owned[ObjectIdentifier(page)], record.page === page,
+              let binding = bindings[record.profileID], let profile = binding.lease.presentationProfile,
+              actualMember(page,profile:profile), phase == .open || phase == .closing,
+              pool.presentationAuthorityVersion == version, owned[ObjectIdentifier(page)]?.page === page,
+              bindings[record.profileID]?.lease === binding.lease, binding.lease.presentationProfile === profile,
+              actualMember(page,profile:profile), phase == .open || phase == .closing,
+              pool.presentationAuthorityVersion == version, owned[ObjectIdentifier(page)]?.page === page,
+              bindings[record.profileID]?.lease === binding.lease else { return nil }
+        return PageContext(ownerID:pageBackendOwnerID,profileID:record.profileID,pageID:ObjectIdentifier(page),isPrivate:isPrivate)
+    }
+    public func isPageContextPresentable(_ context: PageContext) -> Bool {
         guard let record = owned[context.pageID] else { return false }
-        return self.context(for: record.page) == context
+        return presentationContext(for:record.page) == context
     }
     public var activePage: Page? {
         guard pendingSelection == nil, let activeID, let page = owned[activeID]?.page, context(for: page) != nil,

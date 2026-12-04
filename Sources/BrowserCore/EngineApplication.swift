@@ -10,13 +10,19 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
         didSet { authorityVersion &+= 1 }
     }
     /// Detect authority changes across a synchronous native ownership query.
-    public private(set) var authorityVersion: UInt64 = 0
+    public private(set) var authorityVersion: UInt64 = 0 { didSet { notifyObservers() } }
     public private(set) var role: EngineProcessRole?
     private var registered: Set<UUID> = []
     private var suspended: Set<UUID> = []
     private var pool: EngineProfilePool<Provider>?
     private var ownedWindows: [UUID: Session] = [:]
     private var observations: [UUID: UUID] = [:]
+    private var lifecycleObservers: [UUID:@MainActor () -> Void] = [:]
+    public func observe(_ callback:@escaping @MainActor () -> Void) -> UUID {
+        let id = UUID(); lifecycleObservers[id] = callback; return id
+    }
+    public func removeObserver(_ id:UUID) { lifecycleObservers.removeValue(forKey:id) }
+    private func notifyObservers() { for callback in Array(lifecycleObservers.values) { callback() } }
 
     public init(root: URL) throws { self.root = try EngineProfileDirectories(root: root).root }
     public var engineIsReady: Bool { phase == .running && pool != nil }
@@ -24,6 +30,9 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
     public var windows: [Session] { Array(ownedWindows.values) }
     public func isStorageAvailable(_ key: EngineProfileKey) -> Bool {
         engineIsReady && registered.contains(key.storageID) && !suspended.contains(key.storageID)
+    }
+    public func isStoragePresentable(_ key: EngineProfileKey) -> Bool {
+        engineIsAlive && pool != nil && registered.contains(key.storageID) && !suspended.contains(key.storageID)
     }
     public func setRegisteredStorage(_ ids: Set<UUID>) throws {
         guard !ids.contains(UUID(uuidString: "00000000-0000-0000-0000-000000000000")!) else { throw EngineApplicationError.invalidStorage }
@@ -41,6 +50,7 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
         guard phase == .starting, role == .browser else { return false }
         phase = .running
         do {
+            guard phase == .running else { throw EngineApplicationError.invalidState }
             let candidate = try makePool(self)
             guard candidate.hasOwner(self, root: root) else { throw EngineApplicationError.poolMismatch }
             guard phase == .running, pool == nil else {
@@ -53,11 +63,13 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
         }
     }
     @discardableResult public func requestQuit() -> Bool {
-        guard engineIsReady else { return false }; phase = .quitRequested; return true
+        guard engineIsReady else { return false }; phase = .quitRequested; return phase == .quitRequested
     }
     @discardableResult public func quitCancelled() -> Bool {
         guard phase == .quitRequested || phase == .running else { return false }
-        phase = .running; pool?.reconcileRetiredProfiles(); return true
+        phase = .running
+        guard phase == .running else { return false }
+        pool?.reconcileRetiredProfiles(); return phase == .running
     }
     @discardableResult public func engineWillShutDown() -> Bool {
         guard role == .browser, phase != .stopping, phase != .stopped else { return false }
@@ -114,9 +126,11 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
         reconcile(session)
     }
     private func reconcile(_ session: Session) {
-        guard session.phase == .closed || session.phase == .stopped else { return }
-        ownedWindows.removeValue(forKey: session.pageBackendOwnerID)
-        if let token = observations.removeValue(forKey: session.pageBackendOwnerID) { session.removeObserver(token) }
+        if session.phase == .closed || session.phase == .stopped {
+            ownedWindows.removeValue(forKey: session.pageBackendOwnerID)
+            if let token = observations.removeValue(forKey: session.pageBackendOwnerID) { session.removeObserver(token) }
+        }
+        notifyObservers()
     }
     private func retireUnreturned(_ session: Session) {
         guard engineIsAlive else { session.engineStopped(); return }

@@ -2,9 +2,14 @@ import Foundation
 import BrowserCore
 
 @MainActor final class WindowProfile: EngineProfileObject {
-    var engineProfileState: EngineProfileState
+    private var state: EngineProfileState
+    private(set) var engineProfileReadCount = 0
+    var engineProfileState: EngineProfileState {
+        get { engineProfileReadCount += 1; return state }
+        set { state = newValue }
+    }
     init(_ url: URL, privateMode: Bool = false) {
-        engineProfileState = EngineProfileState(storageURL: url, isPrivate: privateMode, isDestroyed: false)
+        state = EngineProfileState(storageURL: url, isPrivate: privateMode, isDestroyed: false)
     }
 }
 @MainActor final class WindowAuthority: EngineProfileAuthority {
@@ -17,6 +22,7 @@ import BrowserCore
     var available = true
     weak var authority: (any EngineProfileAuthority)?
     var isAvailable: Bool { available && (authority?.engineIsReady ?? true) }
+    var isPresentationAvailable: Bool { available && (authority?.engineIsAlive ?? true) }
     let root: URL
     var regular: [String: WindowProfile] = [:]
     var privates: [String: WindowProfile] = [:]

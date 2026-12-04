@@ -401,6 +401,10 @@ struct BrowserUI: View {
         else if let id, let tab = store.tab(id), EaselRoute.isNative(tab.url) {
             EaselPane(store: store, tabID: id).id(EaselPaneIdentity(tabID: id, profileID: store.profileID(for: id), easelID: EaselRoute.parse(tab.url)?.id))
         }
+        else if let id, let tab = store.tab(id), !tab.url.isEmpty, store.pageSource != nil {
+            if let page = store.pagePresentation(forTabID:id) { NativePagePane(presentation:page).id(id) }
+            else { Text("This page is unavailable.").foregroundStyle(.secondary).frame(maxWidth:.infinity,maxHeight:.infinity) }
+        }
         else if let id, let tab = store.tab(id), !tab.url.isEmpty,
                 let webView = store.primaryPageView(for: id) {
             WebPane(webView: webView, store: store, splitDestination: store.splitDropTarget(id),

@@ -21,15 +21,19 @@ import BrowserCore
                               pageID: ObjectIdentifier(tab), isPrivate: profile.offTheRecord)
         guard ownedTab() != nil else { return nil }
     }
-    private func ownedTab() -> ArdiaCoreTab? {
-        guard let authority, authority.pageBackendOwnerID == context.ownerID, authority.isPageContextAvailable(context),
+    private func permits(_ authority:any PageBackendOwner,presentation:Bool) -> Bool {
+        if presentation, let presenter = authority as? any PagePresentationOwner { return presenter.isPageContextPresentable(context) }
+        return authority.isPageContextAvailable(context)
+    }
+    private func ownedTab(presentation:Bool = false) -> ArdiaCoreTab? {
+        guard let authority, authority.pageBackendOwnerID == context.ownerID, permits(authority,presentation:presentation),
               let tab, let profile, let owner,
               !tab.closed, !profile.destroyed, tab.profile === profile,
               profile.offTheRecord == context.isPrivate, ObjectIdentifier(tab) == context.pageID,
-              owner.tabs(for: profile).contains(where: { $0 === tab }) else { return nil }
+              owner.tabs(for: profile).contains(where: { $0 === tab }), permits(authority,presentation:presentation) else { return nil }
         return tab
     }
-    var nativeView: NSView? { ownedTab()?.view }
+    var nativeView: NSView? { ownedTab(presentation:true)?.view }
     var navigationSnapshot: PageNavigationSnapshot? {
         guard let tab = ownedTab() else { return nil }
         return PageNavigationSnapshot(context: context,

@@ -33,19 +33,20 @@ public enum StoredPageError: Error { case invalidTab, unavailable, wrongScope, b
     public init(application: Application, isPrivate: Bool) {
         self.application = application; self.isPrivate = isPrivate
     }
-    private func owns(_ owner: Session) -> Bool {
-        application?.engineIsReady == true && application?.windows.contains(where: { $0 === owner }) == true
+    private func owns(_ owner: Session, presentation: Bool = false) -> Bool {
+        (presentation ? application?.engineIsAlive == true : application?.engineIsReady == true) && application?.windows.contains(where: { $0 === owner }) == true
     }
-    private func current(_ record: Record) -> (Page,Session)? {
-        guard let application, application.engineIsReady else { return nil }
+    private func current(_ record: Record, presentation: Bool = false) -> (Page,Session)? {
+        guard let application, presentation ? application.engineIsAlive : application.engineIsReady else { return nil }
         let authority = application.authorityVersion
-        guard let owner = record.owner, owns(owner), let page = record.page,
+        guard slots[record.binding.tabID] === record, let owner = record.owner, owns(owner,presentation:presentation), let page = record.page,
               ObjectIdentifier(page) == record.binding.context.pageID,
-              owner.context(for: page) == record.binding.context,
+              (presentation ? owner.presentationContext(for:page) : owner.context(for:page)) == record.binding.context,
               slots[record.binding.tabID] === record, application.authorityVersion == authority,
-              owns(owner), owner.context(for: page) == record.binding.context,
+              owns(owner,presentation:presentation),
+              (presentation ? owner.presentationContext(for:page) : owner.context(for:page)) == record.binding.context,
               slots[record.binding.tabID] === record, application.authorityVersion == authority,
-              owns(owner) else { return nil }
+              owns(owner,presentation:presentation) else { return nil }
         return (page,owner)
     }
     public func bind(tabID: UUID, page: Page, in owner: Session) throws -> StoredPageBinding {
@@ -80,6 +81,13 @@ public enum StoredPageError: Error { case invalidTab, unavailable, wrongScope, b
     }
     public func binding(for tabID: UUID) -> StoredPageBinding? {
         guard let record = slots[tabID], current(record) != nil else { return nil }; return record.binding
+    }
+    public func resolvePresentation(tabID: UUID) -> (binding: StoredPageBinding, page: Page, owner: Session)? {
+        guard let record = slots[tabID], let (page,owner) = current(record,presentation:true) else { return nil }
+        return (record.binding,page,owner)
+    }
+    public func presentationBinding(for tabID: UUID) -> StoredPageBinding? {
+        guard let record = slots[tabID], current(record,presentation:true) != nil else { return nil }; return record.binding
     }
     public func page(for binding: StoredPageBinding) -> Page? {
         guard let record = slots[binding.tabID], record.binding == binding else { return nil }; return current(record)?.0
