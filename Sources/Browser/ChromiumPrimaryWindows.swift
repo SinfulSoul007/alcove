@@ -17,9 +17,13 @@ import BrowserCore
     }
     let engine = BrowserPageEngine.chromium
     private let runtime: ChromiumApplicationRuntime
+    private let profiles: BrowserProfileBindings
     private var entries: [NSWindow: Entry] = [:]
     private var stopped = false
-    init(runtime: ChromiumApplicationRuntime) { self.runtime = runtime }
+    init(runtime: ChromiumApplicationRuntime) {
+        self.runtime = runtime
+        profiles = BrowserProfileBindings(runtime: ChromiumProfileBindingsRuntime(runtime: runtime))
+    }
 
     func createWindow(store: BrowserStore, updates: UpdateController, callbacks: BrowserPrimaryWindowCallbacks) throws -> NSWindow {
         guard !stopped, store.pageEngine == .chromium, store.acceptsNewRuntimeWork,
@@ -50,6 +54,7 @@ import BrowserCore
             try callbacks.register(window)
             entry.presentation = try ChromiumWindowPresentation(runtime: native, store: store, updates: updates)
             guard owns(window, store: store), entry.presentation?.host.isMounted == true else { throw BrowserPrimaryWindowError.unavailable }
+            try profiles.register(store: store, ownerID: native.session.pageBackendOwnerID)
             return window
         } catch {
             if native.session.phase == .closed || native.session.phase == .stopped { retireWindow(window) }
@@ -69,12 +74,14 @@ import BrowserCore
     func hasConfirmedClose(_ window: NSWindow) -> Bool { entries[window]?.confirmedClosed == true }
     func retireWindow(_ window: NSWindow) {
         guard let entry = entries.removeValue(forKey: window) else { return }
+        profiles.retire(store: entry.store, ownerID: entry.runtime.session.pageBackendOwnerID)
         entry.observations.forEach(NotificationCenter.default.removeObserver); entry.observations.removeAll()
         entry.runtime.session.surface.shouldClose = nil
         entry.presentation?.unmount(); entry.presentation = nil
     }
     func shutdown() {
         guard !stopped else { return }; stopped = true
+        profiles.stop()
         for window in Array(entries.keys) { retireWindow(window) }
     }
 }

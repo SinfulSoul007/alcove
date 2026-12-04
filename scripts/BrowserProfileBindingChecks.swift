@@ -13,6 +13,7 @@ import BrowserCore
     var binds: [(UUID, EngineWindowBinding)] = [], sourceModels: [ObjectIdentifier] = []
     var retired: Set<UUID> = [], released: [UUID] = [], stopped = false
     var reservedPrivateStorage: Set<UUID> = []
+    var nextReservation: UUID?
     var onSource: (() -> Void)?
     var bindErrors: [String] = []
     var isReady: Bool { application.engineIsReady }
@@ -58,6 +59,9 @@ import BrowserCore
     func releaseSource(ownerID: UUID) { released.append(ownerID); sources.removeValue(forKey: ownerID)?.active = false }
     func reservePrivateStorage(excluding: Set<UUID>) throws -> UUID {
         if EngineNativeEvents.isDelivering { deliveryCalls += 1 }
+        if let id = nextReservation {
+            nextReservation = nil; _ = try application.evictStorage(id); retired.remove(id); return id
+        }
         let id = UUID(); precondition(!excluding.contains(id)); reservedPrivateStorage.insert(id); return id
     }
     func retirePrivateStorage(_ id: UUID) { retired.insert(id) }
@@ -144,6 +148,16 @@ import BrowserCore
     check(try await awaitProfileBinding { runtime.released.contains(privateA) }, "Confirmed closure retires only the exact physical source registration")
     check(runtime.retired.count == 1 && secondPrivate.nativeProfileBindingReady && !firstPrivate.nativeProfileAuthorityValid,
           "Retiring one private parent leaves the other private owner ready")
+
+    let reusable = runtime.retired.first!
+    let thirdPrivate = BrowserStore(isPrivate: true, pageEngine: .chromium, dataRoot: root.appendingPathComponent("private-c"), keyProvider: { _ in key })
+    defer { thirdPrivate.shutdown() }
+    thirdPrivate.session.spaces[0].tabs[0].url = "https://example.org"
+    runtime.nextReservation = reusable
+    let privateC = try runtime.add(thirdPrivate)
+    try coordinator.register(store: thirdPrivate, ownerID: privateC)
+    check(try await awaitProfileBinding { thirdPrivate.nativeProfileBindingReady } && runtime.binds.contains(where: { $0.0 == privateC && $0.1.key.storageID == reusable }),
+          "A proven retired private parent may be reused without being confused with a live private owner")
 
     let delayed = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("delayed"), keyProvider: { _ in key })
     let delayedRuntime = try ProfileBindingFixture(root: root.appendingPathComponent("delayed-engine/Chromium"))
