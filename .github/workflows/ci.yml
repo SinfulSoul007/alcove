@@ -32,6 +32,8 @@ jobs:
           python3 diagnostics/sidebar-display-clock/test_contract.py 2>&1 | tee .build/display-clock-evidence/contract.log
           xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -target arm64-apple-macosx14.0 -parse-as-library -warnings-as-errors diagnostics/sidebar-display-clock/DisplayClock.swift diagnostics/sidebar-display-clock/ClockChecks.swift -o .build/display-clock-evidence/clock-checks
           .build/display-clock-evidence/clock-checks | tee .build/display-clock-evidence/clock.log
+          xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -target arm64-apple-macosx14.0 -parse-as-library -warnings-as-errors diagnostics/sidebar-display-clock/CaptureRuntime.swift diagnostics/sidebar-display-clock/RuntimeChecks.swift -o .build/display-clock-evidence/runtime-checks
+          .build/display-clock-evidence/runtime-checks | tee .build/display-clock-evidence/runtime.log
       - name: Measure actual owned live-page pixels
         run: |
           set -o pipefail

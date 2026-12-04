@@ -13,6 +13,11 @@ struct SlideClock {
         transition=Transition(ticket:serial,from:from,to:to,start:start,duration:duration)
         return serial
     }
+    mutating func request(from:Double,to:Double,start:Double,duration:Double) -> UInt64? {
+        // Even an already-visible destination revokes an earlier queued move.
+        guard from != to else { cancel();return nil }
+        return begin(from:from,to:to,start:start,duration:duration)
+    }
     func sample(_ ticket:UInt64,at timestamp:Double) -> Sample? {
         guard let t=transition,t.ticket==ticket,timestamp.isFinite else { return nil }
         if timestamp>=t.start+t.duration { return Sample(value:t.to,complete:true) }

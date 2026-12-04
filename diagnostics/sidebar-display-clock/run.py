@@ -36,7 +36,7 @@ def main():
     selected_sdk=subprocess.check_output(['xcrun','--show-sdk-path'],text=True).strip()
     if not args.compile_only and Path(sdk).resolve()!=Path(selected_sdk).resolve():
         raise SystemExit('Refusing native execution with a different selected SDK')
-    paths=[source_root/'diagnostics/sidebar-display-clock'/name for name in ['Checks.swift','DisplayClock.swift','ClockChecks.swift','run.py','contract.py','test_contract.py']]
+    paths=[source_root/'diagnostics/sidebar-display-clock'/name for name in ['Checks.swift','DisplayClock.swift','ClockChecks.swift','CaptureRuntime.swift','RuntimeChecks.swift','run.py','contract.py','test_contract.py']]
     paths.append(source_root/'.github/workflows/ci.yml')
     source=subprocess.check_output(['git','rev-parse','HEAD'],cwd=source_root,text=True).strip()
     inputs={str(path.relative_to(source_root)):sha(path) for path in paths}
@@ -53,7 +53,7 @@ def main():
         CFBundleExecutable='ClockMotion',CFBundleName='Sidebar Display Clock QA',CFBundlePackageType='APPL',CFBundleVersion='1',
         NSPrincipalClass='NSApplication',NSHighResolutionCapable=True,LSMinimumSystemVersion='14.0')))
     command=['xcrun','swiftc','-parse-as-library','-O','-warnings-as-errors','-sdk',sdk,'-target','arm64-apple-macosx14.0',
-             '-module-cache-path',str(output/'cache'),str(paths[0]),str(paths[1]),'-o',str(mac/'ClockMotion')]
+             '-module-cache-path',str(output/'cache'),str(paths[0]),str(paths[1]),str(paths[3]),'-o',str(mac/'ClockMotion')]
     with (output/'compile.log').open('w') as log:result=subprocess.run(command,cwd=source_root,stdout=log,stderr=subprocess.STDOUT,timeout=180)
     receipt=dict(source=source,inputsSHA256=inputs,inputsCommitted=committed,driver=args.driver,mode=args.axis,command=command,
                  sdk=sdk,compilerExit=result.returncode,compileOnly=args.compile_only,hostGUIExecuted=False)

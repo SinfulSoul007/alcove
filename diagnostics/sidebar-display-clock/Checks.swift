@@ -139,6 +139,9 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
     private var clockTicket: UInt64?
     private var link: CADisplayLink?
     private(set) var updates = 0
+    private(set) var completionSource: String?
+    private(set) var completionElapsed: Double?
+    private var startedAt: Double = 0
     init(root: NSView, web: WKWebView, mode: AxisMode, driver: MotionDriver) {
         self.root = root; self.web = web; self.mode = mode; self.driver = driver
         super.init(duration: 0.28, animationCurve: .linear)
@@ -155,7 +158,13 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
         get { super.currentProgress }
         set {
             super.currentProgress = newValue
-            if driver == .perTick { place(from + (to - from) * CGFloat(currentValue)) }
+            if driver == .perTick, let ticket = clockTicket {
+                place(from + (to - from) * CGFloat(currentValue))
+                if newValue >= 1, clock.finish(ticket) != nil {
+                    completionSource = "per-tick"; completionElapsed = CACurrentMediaTime() - startedAt
+                    clockTicket = nil
+                }
+            }
         }
     }
     private func place(_ progress: CGFloat) {
@@ -169,45 +178,36 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
     }
     func setPinned(_ pinned: Bool) {
         let target: CGFloat = pinned ? 0 : 1
-        guard target != position else { return }
-        cancel(); updates = 0; from = position; to = target
-        if driver == .perTick { start(); return }
-        guard let ticket = clock.begin(from: Double(from), to: Double(to), start: CACurrentMediaTime(), duration: 0.28) else { return }
+        cancel(); updates = 0; completionSource = nil; completionElapsed = nil
+        from = position; to = target; startedAt = CACurrentMediaTime()
+        guard let ticket = clock.request(from: Double(from), to: Double(to), start: startedAt, duration: 0.28) else { return }
         clockTicket = ticket
+        if driver == .perTick { start(); return }
         let display = root.displayLink(target: self, selector: #selector(stepClock(_:)))
         link = display; display.add(to: .main, forMode: .common)
         // Display delivery can stop when the window goes offscreen. Only this
         // transition's still-current ticket may finish it.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.53) { [weak self] in self?.finishClock(ticket) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.53) { [weak self] in self?.finishClock(ticket, source: "fallback", timestamp: CACurrentMediaTime()) }
     }
     @objc private func stepClock(_ display: CADisplayLink) {
         guard link === display, let ticket = clockTicket, let sample = clock.sample(ticket, at: display.targetTimestamp) else { return }
         place(CGFloat(sample.value))
-        if sample.complete { finishClock(ticket) }
+        if sample.complete { finishClock(ticket, source: "display-link", timestamp: display.targetTimestamp) }
     }
-    private func finishClock(_ ticket: UInt64) {
+    private func finishClock(_ ticket: UInt64, source: String, timestamp: Double) {
         guard let value = clock.finish(ticket) else { return }
-        place(CGFloat(value)); link?.invalidate(); link = nil; clockTicket = nil
+        place(CGFloat(value)); completionSource = source; completionElapsed = timestamp - startedAt
+        link?.invalidate(); link = nil; clockTicket = nil
     }
     func cancel() {
         stop(); link?.invalidate(); link = nil; clock.cancel(); clockTicket = nil
     }
 }
 
-private func captureRuntimeAllowed() -> Bool {
-    #if arch(arm64)
-    let env = ProcessInfo.processInfo.environment
-    return env["GITHUB_ACTIONS"] == "true" && env["RUNNER_ENVIRONMENT"] == "github-hosted" &&
-        env["RUNNER_OS"] == "macOS" && env["ALCOVE_CAPTURE_SDK"] == "26.5" &&
-        ProcessInfo.processInfo.operatingSystemVersion.majorVersion == 26
-    #else
-    return false
-    #endif
-}
 
 @main struct WKMotionAxisChecks {
     @MainActor static func main() {
-        guard captureRuntimeAllowed() else { fputs("Refusing native execution outside the qualified disposable runner\n", stderr); exit(78) }
+        guard CaptureRuntime.qualified() else { fputs("Refusing native execution outside the qualified disposable runner\n", stderr); exit(78) }
         NSApplication.shared.setActivationPolicy(.regular); setbuf(stdout, nil)
         Task { @MainActor in
             do { try await run() }
@@ -332,6 +332,8 @@ private func captureRuntimeAllowed() -> Bool {
         var events: [[String: Any]] = [["phase": "pinned-start", "hostTime": baselineTime, "targetPinned": true]]
         var nativeGeometry: [[String: Any]] = []
         var driverUpdates: [String:Int] = [:]
+        var driverCompletions: [String:String] = [:]
+        var driverElapsed: [String:Double] = [:]
         let geometrySamplingEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_GEOMETRY"] != "off"
         let geometryTask = Task { @MainActor in
             guard geometrySamplingEnabled else { return }
@@ -367,7 +369,12 @@ private func captureRuntimeAllowed() -> Bool {
             try await Task.sleep(for: .milliseconds(850))
             if name != "pinned-start" {
                 driverUpdates[name] = nativeMotion.updates
-                check(nativeMotion.updates >= 3, "\(name) selected driver supplies multiple actual updates")
+                driverCompletions[name] = nativeMotion.completionSource ?? "none"
+                driverElapsed[name] = nativeMotion.completionElapsed ?? -1
+                let expectedCompletion = driver == .displayClock ? "display-link" : "per-tick"
+                let elapsed = nativeMotion.completionElapsed ?? -1
+                check(nativeMotion.updates >= 3 && nativeMotion.completionSource == expectedCompletion && elapsed >= 0.279 && elapsed <= 0.35,
+                      "\(name) selected driver supplies multiple actual updates")
             }
             let rect = window.contentView?.convert(web.bounds, from: web) ?? .zero
             let expected: (x: CGFloat, width: CGFloat)
@@ -503,7 +510,7 @@ private func captureRuntimeAllowed() -> Bool {
             "width": $0.width, "height": $0.height] as [String: Any] }
         try JSONSerialization.data(withJSONObject: paintFrames, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("paint-frames.json"), options: .atomic)
-        let record: [String: Any] = ["checks": checks, "failures": failures, "allRecordedFramesRetained": true, "retainedStreamFrames": measured.count, "mode": mode.rawValue, "driver": driver.rawValue, "curve": "linear", "duration": 0.28, "webkitVersion": Bundle(for: WKWebView.self).infoDictionary?["CFBundleVersion"] as? String ?? "unknown", "geometrySamplingEnabled": geometrySamplingEnabled, "driverUpdates": driverUpdates, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Minimal public AppKit/WKWebView paired display-clock control with a fresh nonpersistent store; no Alcove, SwiftUI, browser store or page-wrapper source. Per-tick NSAnimation vs CADisplayLink actual-frame updates, both0.28s linear, 600px owned compositor stream. Reports actual same-frame pixel alignment; not production qualification or a performance comparison."]
+        let record: [String: Any] = ["checks": checks, "failures": failures, "allRecordedFramesRetained": true, "retainedStreamFrames": measured.count, "mode": mode.rawValue, "driver": driver.rawValue, "curve": "linear", "duration": 0.28, "webkitVersion": Bundle(for: WKWebView.self).infoDictionary?["CFBundleVersion"] as? String ?? "unknown", "geometrySamplingEnabled": geometrySamplingEnabled, "driverUpdates": driverUpdates, "driverCompletions": driverCompletions, "driverElapsed": driverElapsed, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Minimal public AppKit/WKWebView paired display-clock control with a fresh nonpersistent store; no Alcove, SwiftUI, browser store or page-wrapper source. Per-tick NSAnimation vs CADisplayLink actual-frame updates, both0.28s linear, 600px owned compositor stream. Reports actual same-frame pixel alignment; not production qualification or a performance comparison."]
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("motion.json"), options: .atomic)
         print("SIDEBAR_MOTION_METRICS", String(data: try JSONSerialization.data(withJSONObject: metrics), encoding: .utf8)!)
         print("Sidebar compositor checks: \(checks) checked, \(failures) failed")

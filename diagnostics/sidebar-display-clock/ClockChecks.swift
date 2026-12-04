@@ -20,6 +20,12 @@ import Foundation
         check(clock.begin(from:0,to:1,start:0,duration:0) == nil,"Zero duration cannot create an unfinished display-clock transition")
         check(clock.begin(from:.nan,to:1,start:0,duration:0.28) == nil,"Invalid positions cannot enter the display-clock state")
         check(clock.begin(from:0,to:1,start:.infinity,duration:0.28) == nil,"An invalid start clock cannot arm a transition")
+        var immediate=SlideClock()
+        let hiding=immediate.request(from:0,to:1,start:40,duration:0.28)!
+        let reversal=immediate.request(from:0,to:0,start:40.001,duration:0.28)
+        check(reversal == nil,"An immediate reversal at the visible endpoint needs no new animation")
+        check(immediate.sample(hiding,at:40.1) == nil && immediate.finish(hiding) == nil,
+              "An immediate reversal revokes the old link and offscreen fallback before its first tick")
         print("\(checks) clock checks, \(failures) failures");exit(failures == 0 ? 0 : 1)
     }
 }

@@ -36,8 +36,9 @@ prove our complete compatibility/security/runtime requirements.
 The new diagnostic preserves the pinned minimal WK fixture's37 checks and adds
 two selected-driver update checks. It compares per-tick and display-clock updates
 under identical0.28s linear travel across coupled/translation/resize axes. A
-revocable clock ticket protects cancelled/replaced/offscreen completion. Eight
-Python guard/result/artifact tests and twelve Foundation clock tests pass after
+revocable clock ticket protects cancelled/replaced/offscreen completion. Ten
+Python guard/result/artifact tests, fourteen Foundation clock checks and six direct
+runtime guard checks pass after
 observed missing APIs and wrapper-entry failures. Native measurement is pending.
 
 Host execution is compile-only. The wrapper and native entry point refuse runtime
@@ -48,3 +49,14 @@ invalid runs remain separate outcomes; a green diagnostic job is not a fix.
 No product Sources, Resources, main engine, signing or release behavior changes.
 Public main stays WK. The original production spring/consumer/private-window,
 fullscreen, performance and cross-OS gates remain required for any later repair.
+
+## Single review fix pass
+
+Four material review findings were reproduced before correction. Immediate
+reversal now revokes a queued move even at its already-visible destination;
+measured phases require completion from their selected clock and declared timing,
+so an offscreen fallback cannot qualify alignment. Every image matches a non-idle
+frame row by phase/time, with all three phases captured. Native entry queries its
+actual selected Xcode and SDK before AppKit allocation. Pure checks are green;
+final compiled and native evidence remain pending. Duplicate QuartzCore import is
+a deferred Minor finding with no runtime effect; no second review is requested.

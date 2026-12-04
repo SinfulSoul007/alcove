@@ -11,6 +11,8 @@ class ContractTests(unittest.TestCase):
         self.environment = dict(GITHUB_ACTIONS='true', RUNNER_ENVIRONMENT='github-hosted', RUNNER_OS='macOS')
         self.motion = dict(checks=39, failures=0, driver='display-clock', mode='coupled',
                            curve='linear', duration=.28, driverUpdates={'hiding':8,'showing':9},
+                           driverCompletions={'hiding':'display-link','showing':'display-link'},
+                           driverElapsed={'hiding':.285,'showing':.29},
                            allRecordedFramesRetained=True, retainedStreamFrames=1,
                            ownedProcessID=123, ownedWindowID=456, contentScope='currentProcess',
                            permissionsRequested=False, screenRecordingStateUnchanged=True)
@@ -59,19 +61,53 @@ class ContractTests(unittest.TestCase):
             with self.subTest(failure=failure):
                 self.assertEqual(classify_measurement(1,False,38,[failure],{**self.motion,'failures':1},True),'invalid')
 
-    def test_image_manifest_requires_copied_bytes_count_and_local_paths(self):
+    def image_manifest(self,root):
         import hashlib
+        data=b'original retained pixel file';digest=hashlib.sha256(data).hexdigest()
+        images=[];frames=[]
+        for index,phase in enumerate(['pinned-start','hiding','showing']):
+            name=f'{index:03d}-{phase}.png';(root/name).write_bytes(data)
+            images.append(dict(file=name,sha256=digest,phase=phase,presentationTime=float(index)))
+            frames.append(dict(phase=phase,presentationTime=float(index),pageEdge=8))
+        (root/'post-stream-restored.png').write_bytes(data)
+        images.append(dict(file='post-stream-restored.png',sha256=digest,phase='post-stream-restored',presentationTime=4.0))
+        return {**self.motion,'images':images,'frames':frames,'retainedStreamFrames':3}
+
+    def test_image_manifest_requires_copied_bytes_count_and_local_paths(self):
         with tempfile.TemporaryDirectory() as temp:
-            root=Path(temp); data=b'original retained pixel file'
-            (root/'000-hiding.png').write_bytes(data); (root/'post-stream-restored.png').write_bytes(data)
-            digest=hashlib.sha256(data).hexdigest()
-            motion={**self.motion,'images':[{'file':'000-hiding.png','sha256':digest},{'file':'post-stream-restored.png','sha256':digest}]}
+            root=Path(temp);motion=self.image_manifest(root)
             self.assertTrue(validate_images(root,motion))
-            for changed in [dict(motion,retainedStreamFrames=2),dict(motion,allRecordedFramesRetained=False),
-                            dict(motion,images=[{'file':'../000-hiding.png','sha256':digest},{'file':'post-stream-restored.png','sha256':digest}]),
-                            dict(motion,images=[{'file':'000-hiding.png','sha256':'0'*64},{'file':'post-stream-restored.png','sha256':digest}]),
-                            dict(motion,images=[{'file':'missing.png','sha256':digest},{'file':'post-stream-restored.png','sha256':digest}])]:
-                with self.subTest(changed=changed): self.assertFalse(validate_images(root,changed))
+            for change in ['count','not-copied','traversal','digest','missing']:
+                changed=copy.deepcopy(motion)
+                if change=='count':changed['retainedStreamFrames']=4
+                elif change=='not-copied':changed['allRecordedFramesRetained']=False
+                elif change=='traversal':changed['images'][0]['file']='../000-pinned-start.png'
+                elif change=='digest':changed['images'][0]['sha256']='0'*64
+                else:changed['images'][0]['file']='missing.png'
+                with self.subTest(change=change):self.assertFalse(validate_images(root,changed))
+
+    def test_fallback_or_late_completion_cannot_qualify_the_display_clock(self):
+        for key,value in [('driverCompletions',{'hiding':'fallback','showing':'display-link'}),
+                          ('driverCompletions',{}),('driverElapsed',{'hiding':.53,'showing':.29}),
+                          ('driverElapsed',{'hiding':.1,'showing':.29})]:
+            with self.subTest(key=key,value=value):
+                self.assertEqual(classify_measurement(0,False,39,[],{**self.motion,key:value},True),'invalid')
+        control={**self.motion,'driver':'per-tick','driverCompletions':{'hiding':'per-tick','showing':'per-tick'}}
+        self.assertEqual(classify_measurement(0,False,39,[],control,True),'aligned')
+
+    def test_still_only_or_missing_inventory_frame_cannot_count_as_complete(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp);motion=self.image_manifest(root)
+            for change in ['still-only','dropped','wrong-time','wrong-phase','missing-phase','duplicate']:
+                changed=copy.deepcopy(motion)
+                if change=='still-only':changed['images']=changed['images'][-1:];changed['retainedStreamFrames']=0;changed['frames']=[]
+                elif change=='dropped':changed['images'].pop(1);changed['retainedStreamFrames']=2
+                elif change=='wrong-time':changed['images'][1]['presentationTime']=99.0
+                elif change=='wrong-phase':changed['images'][1]['phase']='showing'
+                elif change=='missing-phase':
+                    changed['images'].pop(1);changed['frames'].pop(1);changed['retainedStreamFrames']=2
+                else:changed['images'][1]=changed['images'][0]
+                with self.subTest(change=change):self.assertFalse(validate_images(root,changed))
 
     def test_wrapper_refuses_host_before_creating_or_signing_an_app(self):
         import subprocess

@@ -23,7 +23,8 @@ driver across coupled, translation and resize axes. Keep the actual fresh
 nonpersistent WKWebView, dirty document, fixed CSS markers and independently
 calibrated160CSSpx ruler, all37 existing assertions, strict2capture-pixel every-frame
 predicates, original copied PNG per recorded frame and >=3 intermediate positions.
-Add2 checks that the selected driver supplies >=3 actual updates per transition;
+Add2 checks that the selected driver supplies >=3 actual updates per transition,
+finishes on its selected clock (no fallback), and records0.279..0.35s terminal timing;
 39 total. Display-clock updates use targetTimestamp, clamp the same linear travel,
 and have a generation-bound terminal fallback if the window loses its display.
 
@@ -58,3 +59,7 @@ Keep public mainWK and production CI unchanged at finalization. No full browser,
 Safari performance, real engine, public DMG or release-readiness claim follows.
 The user opted out of repeated design/approval questions; implementation choices
 here are the agent's call within the authorized continuous browser work.
+
+One-to-one retained-image/frame inventory matching includes phase and presentation
+time, with actual captures in all three phases. Direct native entry queries actual
+xcrun SDK and xcodebuild version; an inherited SDK stamp cannot qualify it.

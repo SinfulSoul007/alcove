@@ -32,7 +32,7 @@ runtime inputs; an independent artifact decode determines the outcome.
 
 ### Task1: Guarded paired diagnostic and measured decision
 
-**Files:** Create diagnostics/sidebar-display-clock/{Checks.swift,DisplayClock.swift,ClockChecks.swift,run.py,contract.py,test_contract.py};
+**Files:** Create diagnostics/sidebar-display-clock/{Checks.swift,DisplayClock.swift,ClockChecks.swift,CaptureRuntime.swift,RuntimeChecks.swift,run.py,contract.py,test_contract.py};
 create docs/research/2026-12-04-sidebar-display-clock.md and verification record;
 modify .github/workflows/ci.yml temporarily for6case diagnostic, restore before final.
 
@@ -41,7 +41,9 @@ modify .github/workflows/ci.yml temporarily for6case diagnostic, restore before 
   `classify_measurement(exit_code,timed_out,passes,failures,motion,provenance_valid)->str`
   return invalid/pixel-red/aligned, tested independently before implementation.
 - `SlideClock.begin/sample/finish/cancel` owns a revocable ticket and literal linear progress;
-  twelve Foundation checks cover replaced/cancelled/offscreen completion and invalid clocks.
+  fourteen Foundation clock checks cover replaced/cancelled/offscreen completion and invalid clocks.
+- `CaptureRuntime.allows/qualified` queries the actual selected SDK/Xcode before AppKit;
+  six Foundation checks cover wrong selected tools despite an inherited stamp.
 - `PlainPageMotion` selected per-tick/display-clock, generation-bound targetTimestamp
   updates and fallback; actual driver updates recorded per phase.
 - `run.py --compile-only` produces compiler/binary/source receipts without signing
@@ -49,16 +51,16 @@ modify .github/workflows/ci.yml temporarily for6case diagnostic, restore before 
 - Native39-check result retains actual source/driver/curve/duration/window/PID and
   all pixel images; receipt and worker before/after maps authenticate them.
 
-- [ ] Add missing-API RED tests for runtime rejection and strict classification;
+- [x] Add missing-API RED tests for runtime rejection and strict classification;
       implement contract, expect all tests pass. Cover timeout, missing frame,
       wrong count/driver, nonpixel failure, valid pixel RED and fully aligned result.
-- [ ] Reuse pinned f79490a8 minimal fixture/oracle, replace transaction driver with
+- [x] Reuse pinned f79490a8 minimal fixture/oracle, replace transaction driver with
       display-clock, add per-transition updates proof and native startup guard.
       Preserve copy-before-publication and generation-bound offscreen fallback.
-- [ ] Implement wrapper/isolated6case workflow, actual original-source input and
+- [x] Implement wrapper/isolated6case workflow, actual original-source input and
       native binary/Info hashes, guard before signing/launch and compile-only path.
       Compile both driver paths againstSDK26.5, expect0 and no host execution.
-- [ ] One fresh whole-change read-only review before native dispatch; one fix pass
+- [x] One fresh whole-change read-only review before native dispatch; one fix pass
       for material findings, minors ledgered. No per-task builder/reviewer agents.
 - [ ] Commit/push frozen diagnostic, dispatch registeredCI410925127 once, follow same
       run/handles. Independently authenticate6archives/workerinputs/binary/images
