@@ -8,6 +8,7 @@ import BrowserCore
 @MainActor final class ChromiumStoredPages: BrowserPageSource {
     typealias Application = ChromiumApplicationRuntime.Application
     typealias Table = EngineStoredPages<ChromiumProfileProvider,ChromiumWindowSurface>
+    typealias Session = Application.Session
     let engine = BrowserPageEngine.chromium
     let isPrivate: Bool
     private(set) var presentationVersion: UInt64 = 0
@@ -20,6 +21,16 @@ import BrowserCore
     private var invalidated = false
     private var lifetimeObservation: UUID?
     private var presentationScheduled = false
+    private struct Retirement {
+        let id: UUID
+        let binding: StoredPageBinding
+        let page: ArdiaCoreTab
+        let owner: Session
+        let profile: ArdiaCoreProfile
+        let transaction: PageRetirement
+    }
+    private var retirements: [UUID:Retirement] = [:]
+    private var preparations: Set<UUID> = []
 
     @MainActor private final class Observation: NSObject, @preconcurrency ArdiaCoreTabDelegate {
         weak var source: ChromiumStoredPages?
@@ -42,13 +53,17 @@ import BrowserCore
         func tabDidChangeNavigationState(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tabDidChangeAudio(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tabDidChangeSecurity(_ tab:ArdiaCoreTab) { emit(tab,.state) }
-        func tabDidCommitDocument(_ tab:ArdiaCoreTab) { source?.presentationChanged(); emit(tab,[.title,.address,.state]) }
-        func tabWillClose(_ tab:ArdiaCoreTab) { source?.presentationChanged(); emit(tab,.state) }
+        func tabDidCommitDocument(_ tab:ArdiaCoreTab) {
+            EngineNativeEvents.perform { source?.presentationChanged(); emit(tab,[.title,.address,.state]); source?.refreshRetirements() }
+        }
+        func tabWillClose(_ tab:ArdiaCoreTab) {
+            EngineNativeEvents.perform { source?.presentationChanged(); emit(tab,.state); source?.refreshRetirements() }
+        }
     }
     init(application:Application,isPrivate:Bool) {
         self.application = application; self.isPrivate = isPrivate
         table = Table(application:application,isPrivate:isPrivate)
-        lifetimeObservation = application.observe { [weak self] in self?.presentationChanged() }
+        lifetimeObservation = application.observe { [weak self] in self?.presentationChanged(); self?.refreshRetirements() }
     }
     deinit {
         let application = application, token = lifetimeObservation
@@ -81,6 +96,94 @@ import BrowserCore
         return binding
     }
     func knownTabID(for page:ArdiaCoreTab) -> UUID? { table.knownTabID(for:page) }
+    func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding {
+        guard !invalidated,!EngineNativeEvents.isDelivering,application?.engineIsReady == true,
+              let owner = application?.windows.first(where: { $0.pageBackendOwnerID == ownerID && $0.isPrivate == isPrivate }),
+              owner.phase == .open,owner.surface.isAvailable,retirements[tabID] == nil,
+              !preparations.contains(tabID) else { throw StoredPageError.unavailable }
+        if let record = records[tabID] {
+            guard let current = table.resolve(tabID:tabID),current.owner === owner,current.binding == record.binding,
+                  current.page === record.page,current.binding.context.profileID == profileID else { throw StoredPageError.busy }
+            return current.binding
+        }
+        // The session already owns the exact profile/storage binding, including
+        // a private window's parent. Never derive that storage key here.
+        preparations.insert(tabID); defer { preparations.remove(tabID) }
+        guard let page = owner.createBlank(profileID:profileID,foreground:false) else { throw StoredPageError.unavailable }
+        do { return try bind(tabID:tabID,page:page,in:ChromiumWindowRuntime(owner)) }
+        catch {
+            if !invalidated,application?.engineIsReady == true,owner.phase == .open,
+               table.knownTabID(for:page) == nil,owner.context(for:page)?.profileID == profileID {
+                owner.surface.close(page)
+            }
+            throw error
+        }
+    }
+    func selectPage(_ binding:StoredPageBinding) -> Bool {
+        guard !invalidated,application?.engineIsReady == true,retirements[binding.tabID] == nil,
+              let page = table.page(for:binding),let owner = table.owner(for:binding),owner.phase == .open,
+              records[binding.tabID]?.binding == binding,records[binding.tabID]?.page === page else { return false }
+        if owner.activePage === page { return isCurrent(binding) }
+        return owner.select(page) && !invalidated && table.binding(for:binding.tabID) == binding
+    }
+    private func retirementAuthority(_ id:UUID,binding:StoredPageBinding,epoch:UInt64) -> Bool {
+        !invalidated && application?.engineIsReady == true && application?.authorityVersion == epoch &&
+        retirements[binding.tabID]?.id == id && records[binding.tabID]?.binding == binding &&
+        records[binding.tabID]?.page === retirements[binding.tabID]?.page
+    }
+    func retirePage(tabID:UUID,profileID:UUID,ownerID:UUID,
+                    completion:@escaping @MainActor (PageRetirementResult) -> Void) -> Bool {
+        guard !invalidated,let application,application.engineIsReady,retirements[tabID] == nil,!preparations.contains(tabID),
+              let owner = application.windows.first(where: { $0.pageBackendOwnerID == ownerID && $0.isPrivate == isPrivate }),
+              owner.phase == .open,owner.surface.isAvailable else { return false }
+        guard let record = records[tabID] else { completion(.closed); return true }
+        let binding = record.binding
+        guard binding.context.ownerID == ownerID,binding.context.profileID == profileID,
+              let page = record.page,table.page(for:binding) === page,let profile = page.profile else { return false }
+        let epoch = application.authorityVersion, document = page.committedDocumentCount, id = UUID()
+        guard !invalidated,application.engineIsReady,table.binding(for:tabID) == binding,owner.phase == .open else { return false }
+        let transaction = PageRetirement(authority: { [weak self] in
+            self?.retirementAuthority(id,binding:binding,epoch:epoch) == true
+        }, current: { [weak self,weak page,weak owner,weak profile] in
+            guard let self,let page,let owner,let profile,self.retirementAuthority(id,binding:binding,epoch:epoch),
+                  owner.phase == .open,!profile.destroyed,
+                  self.retirementAuthority(id,binding:binding,epoch:epoch),page.profile === profile,
+                  self.retirementAuthority(id,binding:binding,epoch:epoch),
+                  owner.surface.pages(for:profile).contains(where: { $0 === page }),
+                  self.retirementAuthority(id,binding:binding,epoch:epoch),page.committedDocumentCount == document else { return false }
+            // A closing-after-unload page loses ordinary table authority before
+            // it leaves the native tab strip. Its exact membership is checked.
+            return self.retirementAuthority(id,binding:binding,epoch:epoch) && owner.phase == .open
+        }, removed: { [weak self,weak page,weak owner,weak profile] in
+            guard let self,let page,let owner,let profile,self.retirementAuthority(id,binding:binding,epoch:epoch) else { return false }
+            if owner.phase == .closed { return true }
+            guard owner.surface.isAvailable,!profile.destroyed,self.retirementAuthority(id,binding:binding,epoch:epoch),
+                  page.closed,self.retirementAuthority(id,binding:binding,epoch:epoch) else { return false }
+            if owner.phase == .closed { return true }
+            guard owner.surface.isAvailable else { return false }
+            let absent = !owner.surface.pages(for:profile).contains(where: { $0 === page })
+            return self.retirementAuthority(id,binding:binding,epoch:epoch) &&
+                (owner.phase == .closed || (owner.surface.isAvailable && absent))
+        }, ask: { [weak self,weak page] answer in
+            guard let self,let page,self.retirementAuthority(id,binding:binding,epoch:epoch) else { answer(false); return }
+            page.ask(beforeLeaving: { leave in MainActor.assumeIsolated { EngineNativeEvents.perform { answer(leave) } } })
+        }, close: { [weak self,weak page] in
+            guard let self,let page,self.retirementAuthority(id,binding:binding,epoch:epoch) else { return }
+            page.closeNow()
+        }, completion: { [weak self] result in
+            // Invalidation revokes and drops requests immediately; publication
+            // may be deferred until the engine notification stack has returned.
+            guard let self,self.retirements[tabID]?.id == id else { completion(.unavailable); return }
+            self.retirements.removeValue(forKey:tabID)
+            if result == .closed { _ = self.unbind(binding) }
+            completion(result)
+        })
+        retirements[tabID] = Retirement(id:id,binding:binding,page:page,owner:owner,profile:profile,transaction:transaction)
+        transaction.start(); return true
+    }
+    private func refreshRetirements() {
+        for request in Array(retirements.values) { request.transaction.refresh() }
+    }
     @discardableResult func unbind(_ binding:StoredPageBinding) -> Bool {
         guard table.unbind(binding) else { return false }
         presentationChanged(binding:binding)
@@ -160,6 +263,10 @@ import BrowserCore
         if application?.engineIsAlive == true, let page = record.page, page.delegate === record { page.delegate = nil }
     }
     func invalidate() {
+        invalidated = true
+        preparations.removeAll()
+        for request in Array(retirements.values) { request.transaction.invalidate() }
+        retirements.removeAll()
         presentationVersion &+= 1
         if let lifetimeObservation { application?.removeObserver(lifetimeObservation) }; lifetimeObservation = nil
         let callbacks = Array(observers.values), binding = records.values.first?.binding
