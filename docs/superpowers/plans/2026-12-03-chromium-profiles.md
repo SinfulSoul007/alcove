@@ -42,7 +42,7 @@ Files: Sources/Browser/ChromiumProfiles.swift; scripts/verify-chromium-page-back
 - [x] Add actual ArdiaCoreProfile descriptor and Engine load/private/release provider.
 - [x] Extend authenticated compile/link gate to include the real provider and its symbol.
 - [x] Fresh read-only review and local verification.
-- [ ] Commit/push and qualify the focused model/compile workflow on macOS15/26.
+- [x] Commit/push and qualify the focused model/compile workflow on macOS15/26.
 - [x] Record model/compile evidence separately from remaining runtime/startup/UI/signing gates.
 
 Local verification:44 profile checks and128 existing Foundation checks pass;
@@ -51,3 +51,7 @@ existing complete WebKit consumer compiles. No browser or Chromium was launched
 on the host. Fresh review's incomplete-release, duplicate-callback and late
 shutdown ownership findings each have observed failing checks followed by fixes.
 No review blockers remain. Normal native runtime and startup remain unqualified.
+
+CI qualification: [run47233899872](https://github.com/SinfulSoul007/alcove/actions/runs/47233899872)
+passed44/0 on both operating systems and the actual provider compile/link gate.
+See [evidence and limits](../../verification/2026-12-03-chromium-profiles.md).
