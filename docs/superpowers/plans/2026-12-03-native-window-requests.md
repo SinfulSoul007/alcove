@@ -36,8 +36,8 @@ window construction and expose it through the actual Chromium runtime.
   compilation, with source hashes unchanged during each compile.
 - [x] Add focused check to macOS15/26 model workflow; preserve ongoing prior full
   regression jobs and existing release gates.
-- [ ] Fresh read-only review, verify current source, commit and push.
-- [ ] Run focused cross-version CI and authenticate exact source/artifacts.
+- [x] Fresh read-only review, verify current source, commit and push.
+- [x] Run focused cross-version CI and authenticate exact source/artifacts.
 
 Review focus: pending private parent task cancellation, late different-identity
 callbacks, retired private profiles, factory reentrancy, duplicate cleanup,
