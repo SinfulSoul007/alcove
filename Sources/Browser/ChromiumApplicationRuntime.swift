@@ -57,6 +57,9 @@ enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyIn
         }
         return ChromiumWindowRuntime(session)
     }
+    func makeStoredPages(isPrivate: Bool) -> ChromiumStoredPages {
+        ChromiumStoredPages(application: application, isPrivate: isPrivate)
+    }
     /// The engine will attach its already-created Browser after the native UI
     /// callback returns this window. Ownership/handlers must exist first.
     func createWindowForNativeBrowser(binding: EngineWindowBinding, profile: ArdiaCoreProfile,

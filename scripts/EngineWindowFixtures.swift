@@ -43,7 +43,12 @@ import BrowserCore
 @MainActor final class WindowPage: EnginePageObject {
     typealias Profile = WindowProfile
     weak var enginePageProfile: WindowProfile?
-    var enginePageIsClosed = false
+    private var closed = false
+    private(set) var enginePageReadCount = 0
+    var enginePageIsClosed: Bool {
+        get { enginePageReadCount += 1; return closed }
+        set { closed = newValue }
+    }
     init(_ profile: WindowProfile) { enginePageProfile = profile }
 }
 @MainActor private enum WindowFixtureNotifications { static var depth = 0 }
@@ -54,6 +59,7 @@ import BrowserCore
     var isClosed = false
     var eventHandler: (@MainActor (EngineWindowEvent<WindowPage>) -> Void)?
     var nativePages: [WindowPage] = []
+    var onPagesRead: (@MainActor () -> Void)?
     var activeProfile: WindowProfile?
     var lastActivated: WindowPage?
     var reusedBlank: WindowPage?
@@ -62,7 +68,7 @@ import BrowserCore
     var closeRequests = 0
     var cancelsCloseSynchronously = false
     var tabCloseRequests: [ObjectIdentifier] = []
-    func pages(for profile: WindowProfile) -> [WindowPage] { nativePages.filter { $0.enginePageProfile === profile } }
+    func pages(for profile: WindowProfile) -> [WindowPage] { onPagesRead?(); return nativePages.filter { $0.enginePageProfile === profile } }
     func createBlank(profile: WindowProfile, foreground: Bool) -> WindowPage? {
         if let reusedBlank { return reusedBlank }
         let firstInProfile = pages(for: profile).isEmpty

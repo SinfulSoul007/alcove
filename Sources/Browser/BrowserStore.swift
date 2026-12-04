@@ -205,6 +205,9 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var archivingOldTabs = false
     @Published var clearingToday = false
     var views: [UUID: WKWebView] = [:]
+    var pageSource: (any BrowserPageSource)?
+    var pageSourceOwnerID: UUID?
+    var pageSourceObservation: UUID?
     @Published var websiteProcessRecoveries: [ObjectIdentifier: WebsiteProcessRecovery] = [:]
     var readerSessions: [ObjectIdentifier: ReaderSession] = [:]
     var websitePromptRequests: [UUID: WebsitePromptRequest] = [:]
@@ -428,6 +431,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
     func shutdown() {
         guard !isShuttingDown else { return }
+        detachPageSource()
         miniPlayerController?.invalidate()
         retainedEaselDrafts?.invalidate(); retainedEaselDrafts = nil
         closeEaselAssets()

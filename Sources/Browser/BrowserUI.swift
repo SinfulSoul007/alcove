@@ -318,7 +318,7 @@ struct BrowserUI: View {
                     .foregroundStyle(theme.ink).background { theme.surface }
             }
             if store.findVisible { FindBar(store: store) }
-            if let web = store.currentView, web.isLoading { ProgressView(value: web.estimatedProgress).progressViewStyle(.linear).tint(.purple).frame(height: 2) }
+            if let progress = store.primaryLoadingProgress { ProgressView(value: progress).progressViewStyle(.linear).tint(.purple).frame(height: 2) }
             if let layout = store.splitLayout {
                 splitControls(layout)
                 splitContent(layout)
