@@ -77,12 +77,47 @@ private enum FullscreenCloseError: Error { case timeout(String), fixture }
             try await require("actual active browser canvas") { NSApp.isActive && window.isKeyWindow && delegate.easelCanvas(in: window) != nil }
             guard let canvas = delegate.easelCanvas(in: window) else { throw FullscreenCloseError.fixture }
             let pages = try items.map { try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: $0.id), in: canvas) }
-            try await require("actual child documents") {
-                for web in pages {
-                    if web.isLoading { return false }
-                    if (try? await web.evaluateJavaScript("window.ownedDocument")) as? String == nil { return false }
+            var childProbe = Array(repeating: [String: String](), count: pages.count)
+            var childAttempts = 0
+            do {
+                try await require("actual child documents") {
+                    childAttempts += 1
+                    for (index, web) in pages.enumerated() {
+                        let tickets = store.websiteProtectionTickets.values.filter { $0.source.web === web && $0.isPending }
+                        childProbe[index] = [
+                            "loading": String(web.isLoading), "progress": String(web.estimatedProgress),
+                            "url": web.url?.absoluteString ?? "nil", "title": web.title ?? "nil",
+                            "frame": NSStringFromRect(web.frame), "mounted": String(web.superview != nil),
+                            "window": String(web.window?.windowNumber ?? 0),
+                            "registered": String(store.views.values.contains { $0 === web }),
+                            "delegate": String(web.navigationDelegate === store),
+                            "profile": store.profileID(for: web)?.uuidString ?? "nil",
+                            "persistent": String(web.configuration.websiteDataStore.isPersistent),
+                            "protectionPending": String(!tickets.isEmpty),
+                            "protectionVisible": String(tickets.contains { $0.canPresent })
+                        ]
+                        if web.isLoading { return false }
+                        do {
+                            let document = try await web.evaluateJavaScript("window.ownedDocument")
+                            childProbe[index]["documentType"] = String(reflecting: type(of: document))
+                            if document as? String == nil { return false }
+                        } catch {
+                            let failure = error as NSError
+                            childProbe[index]["javascriptError"] = "\(failure.domain):\(failure.code):\(failure.localizedDescription)"
+                            return false
+                        }
+                    }
+                    return true
                 }
-                return true
+            } catch {
+                let snapshot: [String: Any] = ["scope": scope, "attempts": childAttempts,
+                    "children": childProbe, "activeProfile": store.activeProfileID.uuidString,
+                    "saving": store.savingEnabled, "awaitingMetadata": store.awaitingInitialMetadata,
+                    "shuttingDown": store.isShuttingDown, "message": String(describing: store.message),
+                    "registeredWindow": delegate.browserStore(in: window) === store]
+                if let data = try? JSONSerialization.data(withJSONObject: snapshot, options: [.sortedKeys]),
+                   let text = String(data: data, encoding: .utf8) { print("CHILD_LOAD_PROBE " + text) }
+                throw error
             }
             let web = pages[0], ids = pages.map { store.liveCaptureID(for: $0)! }, documents = pages.map { store.documentIdentity(for: $0) }
             check(pages.allSatisfy { $0.configuration.preferences.isElementFullscreenEnabled && $0.navigationDelegate === store }, "\(scope) uses production configured and registered live pages")
