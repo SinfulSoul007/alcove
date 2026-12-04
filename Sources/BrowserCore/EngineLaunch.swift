@@ -49,7 +49,7 @@ public enum EngineDataDirectory {
         guard root.resolvingSymlinksInPath().path == root.path else { throw EngineLaunchError.unsafeDirectory }
         return root
     }
-    private static func requirePrivateDirectory(_ root: URL) throws {
+    static func requirePrivateDirectory(_ root: URL) throws {
         let descriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw EngineLaunchError.unsafeDirectory }
         defer { close(descriptor) }

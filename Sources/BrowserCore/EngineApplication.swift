@@ -79,6 +79,15 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
         guard phase != .stopped else { return }
         phase = .stopped; cleanup(); registered.removeAll(); suspended.removeAll()
     }
+    /// Reuse requires actual retirement of every private context for this key.
+    /// Cache eviction does not delete website data or complete an erasure.
+    public func evictStorage(_ storageID: UUID) throws -> Provider.Profile? {
+        guard engineIsReady, let pool, !EngineNativeEvents.isDelivering else { throw EngineApplicationError.unavailable }
+        guard storageID != UUID(uuidString: "00000000-0000-0000-0000-000000000000") else { throw EngineApplicationError.invalidStorage }
+        pool.reconcileRetiredProfiles()
+        guard engineIsReady, self.pool === pool else { throw EngineApplicationError.unavailable }
+        return try pool.evictStorage(storageID)
+    }
     private func cleanup() {
         // Revoke authority before either pool or windows can issue engine calls.
         pool?.shutdown()

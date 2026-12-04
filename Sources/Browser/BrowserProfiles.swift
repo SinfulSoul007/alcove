@@ -6,7 +6,10 @@ import Combine
 @MainActor
 final class ProfileDataOperations: ObservableObject {
     static let shared = ProfileDataOperations()
-    @Published private(set) var activeIDs: Set<UUID> = []
+    private let notifications = BrowserProfileStateNotifications()
+    @Published private(set) var activeIDs: Set<UUID> = [] { didSet { notifications.send() } }
+    func observe(_ callback: @escaping @MainActor () -> Void) -> UUID { notifications.observe(callback) }
+    func removeObserver(_ id: UUID) { notifications.remove(id) }
     func begin(_ id: UUID) -> Bool { guard !activeIDs.contains(id) else { return false }; activeIDs.insert(id); return true }
     func finish(_ id: UUID) { activeIDs.remove(id) }
 }
