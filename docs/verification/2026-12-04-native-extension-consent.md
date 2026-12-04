@@ -1,0 +1,13 @@
+# Native extension consent qualification
+
+Full browser/marketplace/release goal remains active; public main remains WebKit. This component handles the real SDK installation consent callback and does not install or claim a working Chrome Web Store/uBlock runtime.
+
+Base b0dede37675ee31c45fde17f95a3e644208df346. Initial implementation8e4b82393aa5eb951e9e0be4074d56e49a22ed22 passes78 new Foundation checks plus the existing84 permission checks unchanged. Host complete source compile-only0. Real pinned SDK compiles/links all3 stages0 with177 Browser sources and236 frozen inputs; extension service/composition and real resolveExtensionInstallPrompt:accepted: selector present, no host native app/engine execution. VM complete source353/0 includes22 new actual native alert, mode/action/cancel/private/revocation/delivery and interleaved website-permission-sheet tests plus all331 previous assertions.
+
+Authenticated ardiacore_hooks.mm at Ardia4a1798f6c0b6fed46834c88ca51e9c8c278074c2: blob2c9dfe41932a87a66b63ebdffb9cb484b76cd56d, SHA256763d0002dc85103b28703c6d8cb5a08aac4bbd0d0a4533bd144b715dc49dda46. Actual callback separates requestId from extension id and reports GetOriginalProfile, including private requests. The bridge therefore requires a normal exact bound page/profile, held writer lease, visible native mount, original document/owner and final cached scope. Private/nil/unbound requests cancel; a profile-only manager transaction remains to be integrated explicitly. Untagged install failures are forwarded rather than cancelling a possibly newer request.
+
+A shared generic coordinator preserves the website permission facade and all84 prior tests. It holds64 pending/4096 terminal IDs, independent retired cleanup, FIFO sheets per physical surface and cancellable reply tokens through the resolver handoff. The new install facade preserves every supplied warning or cancels, ignores icon bytes, refuses private targets and accepts only explicit current consent. The UI does not claim a verified publisher or no API access when the native engine supplies no warnings.
+
+The actual production Add sheet was viewed in the VM with exact name/id/version and complete warnings; Escape returned accepted=false and closed its owned preview. Additional-access presentation/physical acceptance, one fresh whole-change review, final macOS15/26 qualification and restored normal CI remain pending.
+
+Genuine Chrome Web Store/local CRX, re-enable/repair outcomes, profile-only management, actual private/OS/runtime behavior, full uBlock/marketplace, all-initiator URL policy, remaining services, sidebar/performance/Intel and packaging/signing remain full-goal gates. No new DMG or public native activation.
