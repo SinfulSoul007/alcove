@@ -66,8 +66,8 @@
 - `ChromiumProfileBindingsRuntime.init(runtime: ChromiumApplicationRuntime)` conforms to Task2 runtime protocol; one source per normal writer model, separate private sources, transient parent reservations/retired slots.
 - Actual PrimaryWindows owns one `BrowserProfileBindings`; registers only after physical registration and mounted root, retires exact entries after confirmed closure, stops at existing provider shutdown.
 
-- [ ] Implement actual application registration/bind/source forwarding and safe private slot reuse after Task1 eviction succeeds; no defaultProfile or opaque substitute APIs.
-- [ ] Compile/link the actual complete consumer with pinned framework:3 exits0, all new sources/input hashes unchanged, no engine execution.
+- [x] Implement actual application registration/bind/source forwarding and safe private slot reuse after Task1 eviction succeeds; no defaultProfile or opaque substitute APIs.
+- [x] Compile/link the actual complete consumer with pinned framework:3 exits0, all new sources/input hashes unchanged, no engine execution.
 - [ ] Run focused macOS15/26 profile/state/source/WK/fullscreen/Quick/extension/output regressions; authenticate source/artifacts/exits.
 - [ ] One fresh whole-change review. Regrade findings by user effect; one observedRED-to-GREEN fix pass for material issues, defer minors explicitly.
 - [ ] Commit/push a qualified development checkpoint, preserve productionCI/publicWK and full goal; retain evidence and exact remaining native runtime/release gates.

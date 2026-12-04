@@ -219,7 +219,8 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
         entry.task = nil; reconcile()
     }
     private func reserveParent(_ owner: UUID, generation: UUID, expected: Snapshot) {
-        let excluded = knownNormalIDs.union(runtime.reservedPrivateStorage).union([zero])
+        let liveParents = Set(entries.values.compactMap(\.privateParent))
+        let excluded = knownNormalIDs.union(liveParents).union([zero])
         do {
             let parent = try runtime.reservePrivateStorage(excluding: excluded)
             guard !excluded.contains(parent), current(owner, generation: generation, expected: expected), let entry = entries[owner] else {
