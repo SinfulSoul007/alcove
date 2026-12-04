@@ -4,7 +4,7 @@ import BrowserCore
 
 @MainActor final class SourceFixturePage: BrowserPageBackend {
     let engine = BrowserPageEngine.chromium
-    let view = NSView()
+    var view = NSView()
     var context: PageContext?
     var state = PageNavigationState(canGoBack:true,canGoForward:false,isLoading:true)
     var calls: [PageNavigationOperation] = []
@@ -24,11 +24,17 @@ import BrowserCore
     let page: SourceFixturePage
     var metadata = BrowserPageMetadata(title:"",committedURL:nil,favicon:nil,progress:0.5)
     var active = true
+    var presentable = true
     var callbacks: [UUID:@MainActor (StoredPageBinding,BrowserPageFields) -> Void] = [:]
     var refreshes = 0
     var onResolve: (@MainActor () -> Void)?
     var onObserve: (@MainActor () -> Void)?
     var onIsCurrent: (@MainActor () -> Void)?
+    var onPresentation: (@MainActor () -> Void)?
+    var onPresentable: (@MainActor () -> Void)?
+    var presentationWindow: NSWindow?
+    var authorizedParent: NSView?
+    var presentationQueries = 0
     init(tabID:UUID,profileID:UUID,isPrivate:Bool = false) {
         self.isPrivate = isPrivate; ownerID = UUID()
         let object = NSObject(); identity = object
@@ -44,6 +50,16 @@ import BrowserCore
     func isCurrent(_ binding:StoredPageBinding) -> Bool {
         let action = onIsCurrent; onIsCurrent = nil; action?()
         return active && self.binding == binding && page.context == binding.context
+    }
+    func presentation(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPagePresentation? {
+        presentationQueries += 1
+        let action = onPresentation; onPresentation = nil; action?()
+        guard tabID == binding.tabID, let view = page.nativeView, isPresentable(binding) else { return nil }
+        return BrowserBoundPagePresentation(binding:binding,view:view,window:presentationWindow)
+    }
+    func isPresentable(_ binding:StoredPageBinding) -> Bool {
+        let action = onPresentable; onPresentable = nil; action?()
+        return presentable && self.binding == binding && page.context == binding.context
     }
     func observe(_ callback:@escaping @MainActor (StoredPageBinding,BrowserPageFields) -> Void) -> UUID {
         let token = UUID(); callbacks[token] = callback; let action = onObserve; onObserve = nil; action?(); return token
@@ -171,6 +187,46 @@ import BrowserCore
         let afterDetach = dispatching.performNavigation(.reload,expectedContext:reattachedSource.binding.context)
         check(!afterDetach && reattachedSource.page.calls.isEmpty,
               "Detachment during the final source query revokes direct navigation dispatch")
+        let displaying = BrowserStore(isPrivate:true,dataRoot:root.appendingPathComponent("displaying"),keyProvider:{_ in key})
+        defer { displaying.shutdown() }
+        let displayID = displaying.selectedID!, displaySource = SourceFixture(tabID:displayID,profileID:profile,isPrivate:true)
+        try displaying.attachPageSource(displaySource,ownerID:displaySource.ownerID)
+        let displayed = displaying.pagePresentation(forTabID:displayID)!
+        check(displayed.nativeView === displaySource.page.view && displayed.binding == displaySource.binding,
+              "An existing model presentation resolves the exact bound native view")
+        displaySource.onPresentation = { displaySource.presentable = false; displaySource.presentable = true }
+        check(displaying.pagePresentation(forTabID:displayID) == nil,
+              "A transient source display revision during view lookup rejects its stale result")
+        displaySource.active = false
+        check(displayed.nativeView === displaySource.page.view && displaying.primaryPageBackend == nil,
+              "A page can stay visible while its source rejects command resolution")
+        displaySource.presentable = false
+        check(displayed.nativeView == nil && displaying.pagePresentation(forTabID:displayID) == nil,
+              "Revoking display authority also revokes retained model presentations")
+        displaySource.presentable = true; displaySource.active = true
+        let oldDisplayCallback = displayed
+        displaying.detachPageSource(); try displaying.attachPageSource(displaySource,ownerID:displaySource.ownerID)
+        check(oldDisplayCallback.nativeView == nil && displaying.pagePresentation(forTabID:displayID)?.nativeView === displaySource.page.view,
+              "Reattaching an identical source cannot revive an old presentation")
+        let previousDisplay = displaying.pagePresentation(forTabID:displayID)!
+        displaySource.binding = StoredPageBinding(tabID:displayID,context:displaySource.binding.context)
+        check(previousDisplay.nativeView == nil && displaying.pagePresentation(forTabID:displayID) != nil,
+              "A new physical binding generation revokes the retained old presentation")
+        let scopedDisplay = displaySource.binding
+        for context in [PageContext(ownerID:UUID(),profileID:profile,pageID:scopedDisplay.context.pageID,isPrivate:true),
+                        PageContext(ownerID:displaySource.ownerID,profileID:UUID(),pageID:scopedDisplay.context.pageID,isPrivate:true),
+                        PageContext(ownerID:displaySource.ownerID,profileID:profile,pageID:scopedDisplay.context.pageID,isPrivate:false)] {
+            displaySource.replaceContext(context)
+            check(displaying.pagePresentation(forTabID:displayID) == nil,"Presentation rejects changed native owner/profile/private scope")
+        }
+        displaySource.binding = scopedDisplay; displaySource.page.context = scopedDisplay.context
+        displaySource.onPresentation = { displaying.detachPageSource() }
+        check(displaying.pagePresentation(forTabID:displayID) == nil,"Reentrant detachment during presentation resolution cannot return a view")
+        try displaying.attachPageSource(displaySource,ownerID:displaySource.ownerID)
+        let finalDisplay = displaying.pagePresentation(forTabID:displayID)!
+        displaySource.onPresentable = { displaying.shutdown() }
+        check(finalDisplay.nativeView == nil,"The final display-authority query cannot publish a view after model shutdown")
+        try runNativePageHostChecks(root:root.appendingPathComponent("native-host"),key:key,check:check)
         print("\(checks) browser-source checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }

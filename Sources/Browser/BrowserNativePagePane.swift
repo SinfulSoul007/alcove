@@ -1,0 +1,86 @@
+import AppKit
+import SwiftUI
+
+/// Owns only its presented page, never Chrome's window/content/delegate.
+@MainActor final class NativePageHost: NSView {
+    private struct Mount { weak var host: NativePageHost? }
+    private static var mounts: [ObjectIdentifier:Mount] = [:]
+    private weak var mountedView: NSView?
+    private var presentation: BrowserPagePresentation?
+    private var ownerID: UUID?
+    private var intent: UInt64 = 0
+    private var updating = false
+
+    @discardableResult func bind(_ presentation:BrowserPagePresentation,ownerID:UUID) -> Bool {
+        self.presentation = presentation; self.ownerID = ownerID; intent &+= 1
+        return refresh()
+    }
+    func unbind(ownerID:UUID) {
+        guard self.ownerID == ownerID else { return }
+        intent &+= 1; self.ownerID = nil; presentation = nil; clearOwnedContent()
+    }
+    private func clearOwnedContent() {
+        guard let view = mountedView else { return }; mountedView = nil
+        let key = ObjectIdentifier(view)
+        if Self.mounts[key]?.host === self { Self.mounts.removeValue(forKey:key) }
+        if view.superview === self { view.removeFromSuperview() }
+    }
+    private func releaseRevoked(_ view:NSView) -> Bool {
+        let original = intent
+        guard mountedView === view, presentation?.nativeView !== view, intent == original else { return false }
+        clearOwnedContent(); return true
+    }
+    private func canMount(_ page:BrowserBoundPagePresentation) -> Bool {
+        guard page.view !== self, !isDescendant(of:page.view) else { return false }
+        if let expected = page.window, window !== expected { return false }
+        if let parent = page.view.superview, parent !== self {
+            if parent is NativePageHost { return false }
+            guard let expected = page.window, page.view.window === expected else { return false }
+        }
+        return true
+    }
+    @discardableResult private func refresh() -> Bool {
+        guard !updating else { return false }
+        updating = true
+        let original = intent
+        defer { updating = false; if intent != original { _ = refresh() } }
+        Self.mounts = Self.mounts.filter { $0.value.host != nil }
+        guard let presentation, let page = presentation.resolve(), intent == original else {
+            if intent == original { clearOwnedContent() }; return false
+        }
+        let view = page.view, key = ObjectIdentifier(view)
+        if let previous = Self.mounts[key]?.host, previous !== self {
+            guard previous.releaseRevoked(view), intent == original, Self.mounts[key]?.host == nil else { clearOwnedContent(); return false }
+        }
+        guard canMount(page), intent == original else { clearOwnedContent(); return false }
+        if mountedView === view, view.superview === self { fitContent(); return true }
+        clearOwnedContent()
+        guard intent == original, let current = presentation.resolve(), current.binding == page.binding,
+              current.view === view, canMount(current), intent == original,
+              Self.mounts[key]?.host == nil || Self.mounts[key]?.host === self else { return false }
+        Self.mounts[key] = Mount(host:self); mountedView = view
+        view.translatesAutoresizingMaskIntoConstraints = true; view.autoresizingMask = [.width,.height]
+        addSubview(view)
+        guard intent == original, mountedView === view, view.superview === self,
+              presentation.nativeView === view, intent == original else {
+            if intent == original { clearOwnedContent() }; return false
+        }
+        fitContent(); return true
+    }
+    private func fitContent() { if let view = mountedView, view.superview === self, view.frame != bounds { view.frame = bounds } }
+    override func layout() { super.layout(); _ = refresh(); fitContent() }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); _ = refresh() }
+    override func hitTest(_ point:NSPoint) -> NSView? { guard refresh() else { return nil }; return super.hitTest(point) }
+    override var safeAreaInsets: NSEdgeInsets { .init(top:0,left:0,bottom:0,right:0) }
+}
+
+@MainActor struct NativePagePane: NSViewRepresentable {
+    let presentation: BrowserPagePresentation
+    final class Coordinator { let id = UUID() }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context:Context) -> NativePageHost {
+        let host = NativePageHost(); host.bind(presentation,ownerID:context.coordinator.id); return host
+    }
+    func updateNSView(_ host:NativePageHost,context:Context) { host.bind(presentation,ownerID:context.coordinator.id) }
+    static func dismantleNSView(_ host:NativePageHost,coordinator:Coordinator) { host.unbind(ownerID:coordinator.id) }
+}

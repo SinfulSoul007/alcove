@@ -17,6 +17,8 @@ import BrowserCore
     private var pending: [UUID:(StoredPageBinding,BrowserPageFields)] = [:]
     private var scheduled = false
     private var invalidated = false
+    private var lifetimeObservation: UUID?
+    private var presentationScheduled = false
 
     @MainActor private final class Observation: NSObject, @preconcurrency ArdiaCoreTabDelegate {
         weak var source: ChromiumStoredPages?
@@ -45,9 +47,18 @@ import BrowserCore
     init(application:Application,isPrivate:Bool) {
         self.application = application; self.isPrivate = isPrivate
         table = Table(application:application,isPrivate:isPrivate)
+        lifetimeObservation = application.observe { [weak self] in self?.presentationChanged() }
+    }
+    deinit {
+        let application = application, token = lifetimeObservation
+        if let token { Task { @MainActor in application?.removeObserver(token) } }
     }
     func hasOwner(_ ownerID:UUID) -> Bool {
         guard !invalidated, application?.engineIsReady == true else { return false }
+        return application?.windows.contains { $0.pageBackendOwnerID == ownerID && $0.isPrivate == isPrivate && ($0.phase == .open || $0.phase == .closing) } == true
+    }
+    private func hasPresentationOwner(_ ownerID:UUID) -> Bool {
+        guard !invalidated, application?.engineIsAlive == true else { return false }
         return application?.windows.contains { $0.pageBackendOwnerID == ownerID && $0.isPrivate == isPrivate && ($0.phase == .open || $0.phase == .closing) } == true
     }
     @discardableResult func bind(tabID:UUID,page:ArdiaCoreTab,in window:ChromiumWindowRuntime) throws -> StoredPageBinding {
@@ -62,7 +73,7 @@ import BrowserCore
         if let old = records[tabID], old !== observation { retire(old) }
         let record = observation ?? Observation(source:self,page:page,binding:binding,backend:backend)
         record.binding = binding; record.backend = backend; records[tabID] = record; page.delegate = record
-        var fields: BrowserPageFields = .state
+        var fields: BrowserPageFields = [.state,.presentation]
         if !page.committedInitial { fields.formUnion([.title,.address,.favicon]) }
         changed(binding,fields:fields)
         return binding
@@ -70,11 +81,22 @@ import BrowserCore
     func knownTabID(for page:ArdiaCoreTab) -> UUID? { table.knownTabID(for:page) }
     @discardableResult func unbind(_ binding:StoredPageBinding) -> Bool {
         guard table.unbind(binding) else { return false }
+        presentationChanged(binding:binding)
         if let record = records.removeValue(forKey:binding.tabID) { retire(record) }
         pending.removeValue(forKey:binding.tabID); return true
     }
     func isCurrent(_ binding:StoredPageBinding) -> Bool {
         !invalidated && table.binding(for:binding.tabID) == binding && records[binding.tabID]?.binding == binding
+    }
+    func isPresentable(_ binding:StoredPageBinding) -> Bool {
+        !invalidated && table.presentationBinding(for:binding.tabID) == binding && records[binding.tabID]?.binding == binding
+    }
+    func presentation(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPagePresentation? {
+        guard hasPresentationOwner(ownerID), let resolved = table.resolvePresentation(tabID:tabID), let record = records[tabID],
+              record.binding == resolved.binding, resolved.binding.context.profileID == profileID,
+              resolved.binding.context.ownerID == ownerID, record.page === resolved.page,
+              let view = record.backend.nativeView, isPresentable(resolved.binding), hasPresentationOwner(ownerID) else { return nil }
+        return BrowserBoundPagePresentation(binding:resolved.binding,view:view,window:resolved.owner.surface.nativeWindow)
     }
     func resolve(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPage? {
         guard hasOwner(ownerID), let resolved = table.resolve(tabID:tabID), let record = records[tabID],
@@ -96,6 +118,7 @@ import BrowserCore
     }
     func removeObserver(_ token:UUID) { observers.removeValue(forKey:token) }
     func refresh() {
+        presentationChanged()
         for record in Array(records.values) where isCurrent(record.binding) {
             var fields: BrowserPageFields = .state
             if record.page?.committedInitial == false { fields.formUnion([.title,.address,.favicon]) }
@@ -118,11 +141,22 @@ import BrowserCore
             }
         }
     }
+    private func presentationChanged(binding:StoredPageBinding? = nil) {
+        guard !presentationScheduled, let binding = binding ?? records.values.first?.binding else { return }
+        presentationScheduled = true
+        EngineNativeEvents.scheduleAfterDelivery { [weak self] in
+            guard let self else { return }; self.presentationScheduled = false
+            for observer in Array(self.observers.values) { observer(binding,.presentation) }
+        }
+    }
     private func retire(_ record:Observation) {
         record.source = nil
         if application?.engineIsAlive == true, let page = record.page, page.delegate === record { page.delegate = nil }
     }
     func invalidate() {
+        if let lifetimeObservation { application?.removeObserver(lifetimeObservation) }; lifetimeObservation = nil
+        let callbacks = Array(observers.values), binding = records.values.first?.binding
+        if let binding { EngineNativeEvents.scheduleAfterDelivery { for callback in callbacks { callback(binding,.presentation) } } }
         invalidated = true; table.invalidate(); pending.removeAll(); scheduled = false
         for record in records.values { retire(record) }; records.removeAll(); observers.removeAll()
     }

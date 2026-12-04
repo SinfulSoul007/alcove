@@ -36,6 +36,10 @@ extension ArdiaCoreProfile {
         guard let engine else { return false }
         return authority?.engineIsReady == true && ArdiaCoreEngine.shared === engine
     }
+    var isPresentationAvailable: Bool {
+        guard authority?.engineIsAlive == true, let engine else { return false }
+        return ArdiaCoreEngine.shared === engine
+    }
     func loadRegular(directory: String, completion: @escaping @MainActor (Result<ArdiaCoreProfile, Error>) -> Void) {
         guard isAvailable, let engine else { completion(.failure(EngineProfileError.unavailable)); return }
         guard let storageID = EngineProfileDirectories.storageID(for: directory) else {

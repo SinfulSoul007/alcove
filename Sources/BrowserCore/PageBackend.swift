@@ -38,6 +38,10 @@ public struct PageNavigationSnapshot: Equatable, Sendable {
     var pageBackendOwnerID: UUID { get }
     func isPageContextAvailable(_ context: PageContext) -> Bool
 }
+@MainActor public protocol PagePresentationOwner: PageBackendOwner {
+    /// Display permission for an already-owned page, without command permission.
+    func isPageContextPresentable(_ context: PageContext) -> Bool
+}
 
 @MainActor public protocol PageNavigationBackend: AnyObject {
     var navigationSnapshot: PageNavigationSnapshot? { get }

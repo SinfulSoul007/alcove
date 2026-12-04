@@ -54,20 +54,33 @@ public struct EngineProfileDirectories: Sendable {
 }
 @MainActor public protocol EngineProfileAuthority: AnyObject {
     var engineIsReady: Bool { get }
+    var engineIsAlive: Bool { get }
+    var authorityVersion: UInt64 { get }
     func isStorageAvailable(_ key: EngineProfileKey) -> Bool
+    func isStoragePresentable(_ key: EngineProfileKey) -> Bool
+}
+extension EngineProfileAuthority {
+    public var engineIsAlive: Bool { engineIsReady }
+    public var authorityVersion: UInt64 { 0 }
+    public func isStoragePresentable(_ key: EngineProfileKey) -> Bool { engineIsAlive && isStorageAvailable(key) }
 }
 @MainActor public protocol EngineProfileProvider: AnyObject {
     associatedtype Profile: EngineProfileObject
     var isAvailable: Bool { get }
+    var isPresentationAvailable: Bool { get }
     func loadRegular(directory: String, completion: @escaping @MainActor (Result<Profile, Error>) -> Void)
     func loadPrivate(parent: Profile, completion: @escaping @MainActor (Result<Profile, Error>) -> Void)
     /// May decline while a native browser still owns the profile. A subsequent
     /// request is allowed until engineProfileState confirms actual destruction.
     func releasePrivate(_ profile: Profile)
 }
+extension EngineProfileProvider {
+    public var isPresentationAvailable: Bool { isAvailable }
+}
 
 @MainActor fileprivate protocol EngineProfileLeaseOwner: AnyObject {
     func permitsLease(_ id: UUID, profile: ObjectIdentifier) -> Bool
+    func permitsPresentationLease(_ id: UUID, profile: ObjectIdentifier) -> Bool
     func closeLease(_ id: UUID)
 }
 @MainActor public final class EngineProfileLease<Profile: EngineProfileObject> {
@@ -80,6 +93,11 @@ public struct EngineProfileDirectories: Sendable {
     }
     public var profile: Profile? {
         guard let value, owner?.permitsLease(id, profile: ObjectIdentifier(value)) == true else { return nil }
+        return value
+    }
+    /// Existing resources only. Deliberately internal: command callers use profile.
+    var presentationProfile: Profile? {
+        guard let value, owner?.permitsPresentationLease(id, profile:ObjectIdentifier(value)) == true else { return nil }
         return value
     }
     public func close() { owner?.closeLease(id); owner = nil; value = nil }
@@ -240,6 +258,18 @@ public struct EngineProfileDirectories: Sendable {
         guard let lease = leases[id], lease.identity == identity,
               (try? requireAvailable(lease.key)) != nil, let profile = ready[lease.key],
               ObjectIdentifier(profile) == identity, valid(profile, for: lease.key) else { return false }
+        return true
+    }
+    var presentationAuthorityVersion: UInt64? { !stopped ? authority?.authorityVersion : nil }
+    private func permitsPresentation(_ key: EngineProfileKey) -> Bool {
+        !stopped && authority?.engineIsAlive == true && provider.isPresentationAvailable && authority?.isStoragePresentable(key) == true
+    }
+    fileprivate func permitsPresentationLease(_ id: UUID, profile identity: ObjectIdentifier) -> Bool {
+        guard let version = presentationAuthorityVersion, let lease = leases[id], lease.identity == identity,
+              permitsPresentation(lease.key), let profile = ready[lease.key], ObjectIdentifier(profile) == identity,
+              valid(profile,for:lease.key), presentationAuthorityVersion == version,
+              leases[id]?.identity == identity, ready[lease.key] === profile, permitsPresentation(lease.key),
+              presentationAuthorityVersion == version else { return false }
         return true
     }
     fileprivate func closeLease(_ id: UUID) {

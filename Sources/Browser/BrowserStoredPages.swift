@@ -58,6 +58,7 @@ extension BrowserStore {
         let previous = pageSource, token = pageSourceObservation
         pageSource = nil; pageSourceOwnerID = nil; pageSourceAttachmentID = nil; pageSourceObservation = nil
         if let previous, let token { previous.removeObserver(token) }
+        if previous != nil { revision += 1 }
     }
     /// Model-only check; keep this free of source/native queries so it can be
     /// the final validation after a potentially reentrant engine callback.
@@ -82,6 +83,21 @@ extension BrowserStore {
               source.isCurrent(page.binding), matchesPageSourceModel(source,attachmentID:attachmentID,binding:page.binding) else { return nil }
         return page
     }
+    func resolvePagePresentation(_ source:any BrowserPageSource,attachmentID:UUID,tabID:UUID,binding:StoredPageBinding? = nil) -> BrowserBoundPagePresentation? {
+        guard !isShuttingDown, pageSource === source, pageSourceAttachmentID == attachmentID,
+              source.isPrivate == isPrivate, source.engine == .chromium,
+              let owner = pageSourceOwnerID, let profile = profileID(for:tabID), !profileUnavailable(profile),
+              let page = source.presentation(tabID:tabID,profileID:profile,ownerID:owner),
+              page.binding.tabID == tabID, binding.map({ $0 == page.binding }) ?? true,
+              matchesPageSourceModel(source,attachmentID:attachmentID,binding:page.binding), source.isPresentable(page.binding),
+              matchesPageSourceModel(source,attachmentID:attachmentID,binding:page.binding) else { return nil }
+        return page
+    }
+    func pagePresentation(forTabID tabID:UUID) -> BrowserPagePresentation? {
+        guard let source = pageSource, let attachmentID = pageSourceAttachmentID,
+              let page = resolvePagePresentation(source,attachmentID:attachmentID,tabID:tabID) else { return nil }
+        return BrowserPagePresentation(store:self,source:source,attachmentID:attachmentID,binding:page.binding)
+    }
     func pageBackend(forTabID tabID:UUID) -> (any BrowserPageBackend)? {
         if let source = pageSource {
             guard let attachmentID = pageSourceAttachmentID, let page = resolvedStoredPage(tabID),
@@ -104,6 +120,9 @@ extension BrowserStore {
         guard let web = currentView, web.isLoading else { return nil }; return web.estimatedProgress
     }
     private func consumePageChange(_ source:any BrowserPageSource,attachmentID:UUID,binding:StoredPageBinding,fields:BrowserPageFields) {
+        if fields.contains(.presentation), !isShuttingDown, pageSource === source, pageSourceAttachmentID == attachmentID {
+            revision += 1
+        }
         guard matchesPageSource(source,attachmentID:attachmentID,binding:binding), let page = resolvedStoredPage(binding.tabID), page.binding == binding,
               source.isCurrent(binding), matchesPageSourceModel(source,attachmentID:attachmentID,binding:binding) else { return }
         let metadata = page.metadata
