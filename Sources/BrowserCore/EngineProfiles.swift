@@ -121,6 +121,9 @@ extension EngineProfileProvider {
     private let directories: EngineProfileDirectories
     private var stopped = false
     private var pending: [EngineProfileKey: Pending] = [:]
+    // A cancelled waiter does not cancel an issued provider request. Preserve
+    // its ticket until callback handling has retired any late private result.
+    private var issuedLoads: [EngineProfileKey: Set<UUID>] = [:]
     private var ready: [EngineProfileKey: Profile] = [:]
     private var leases: [UUID: (key: EngineProfileKey, identity: ObjectIdentifier)] = [:]
     private var orphans: [ObjectIdentifier: (key: EngineProfileKey, profile: Profile)] = [:]
@@ -226,7 +229,11 @@ extension EngineProfileProvider {
             else if case .success(let profile) = result { retire(profile) }
         }
         if !key.isPrivate {
-            do { provider.loadRegular(directory: try directories.directory(for: key), completion: completion) }
+            do {
+                let directory = try directories.directory(for: key)
+                issuedLoads[key, default: []].insert(ticket)
+                provider.loadRegular(directory: directory, completion: completion)
+            }
             catch { completion(.failure(error)) }
         } else {
             record.parentTask = Task { @MainActor [weak self] in
@@ -236,6 +243,9 @@ extension EngineProfileProvider {
                     defer { parent.close() }
                     try Task.checkCancellation()
                     guard self.pending[key]?.ticket == ticket, let profile = parent.profile else { throw CancellationError() }
+                    try Task.checkCancellation(); try self.requireAvailable(key)
+                    guard self.pending[key]?.ticket == ticket else { throw CancellationError() }
+                    self.issuedLoads[key, default: []].insert(ticket)
                     self.provider.loadPrivate(parent: profile, completion: completion)
                 } catch { completion(.failure(error)) }
             }
@@ -247,6 +257,10 @@ extension EngineProfileProvider {
         continuation.resume(throwing: CancellationError()); sweepOrphans()
     }
     private func finish(_ key: EngineProfileKey, ticket: UUID, result: Result<Profile, Error>) {
+        defer {
+            issuedLoads[key]?.remove(ticket)
+            if issuedLoads[key]?.isEmpty == true { issuedLoads.removeValue(forKey: key) }
+        }
         guard let record = pending[key], record.ticket == ticket else {
             if case .success(let profile) = result { retirePrivate(profile) }; return
         }
@@ -331,6 +345,7 @@ extension EngineProfileProvider {
         guard !stopped else { throw EngineProfileError.closed }
         guard !leases.values.contains(where: { $0.key.storageID == storageID }),
               !pending.keys.contains(where: { $0.storageID == storageID }),
+              !issuedLoads.contains(where: { $0.key.storageID == storageID && !$0.value.isEmpty }),
               !retired.values.contains(where: { !$0.engineProfileState.isDestroyed && directories.scope(of: $0.engineProfileState)?.storageID == storageID }) else { throw EngineProfileError.busy }
         let regular = ready.removeValue(forKey: EngineProfileKey(storageID: storageID, isPrivate: false))
         if let profile = ready.removeValue(forKey: EngineProfileKey(storageID: storageID, isPrivate: true)) { retirePrivate(profile) }
@@ -339,7 +354,7 @@ extension EngineProfileProvider {
     public func shutdown() {
         guard !stopped else { return }; stopped = true
         let loads = Array(pending.values), profiles = Array(ready.values)
-        pending.removeAll(); ready.removeAll(); leases.removeAll()
+        pending.removeAll(); issuedLoads.removeAll(); ready.removeAll(); leases.removeAll()
         for load in loads {
             load.parentTask?.cancel()
             for continuation in load.waiters.values { continuation.resume(throwing: EngineProfileError.closed) }

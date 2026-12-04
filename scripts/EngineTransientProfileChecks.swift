@@ -117,6 +117,38 @@ import BrowserCore
             let after = provider.regular.values.reduce(0) { $0 + $1.engineProfileReadCount } + provider.privates.values.reduce(0) { $0 + $1.engineProfileReadCount }
             check(after == reads, "Stopped application eviction performs no native-profile query")
         }
+        let lateRoot = base.appendingPathComponent("late/Chromium"), lateID = UUID()
+        let lateApp = try Application(root: lateRoot), lateProvider = WindowProfiles(lateRoot)
+        lateProvider.authority = lateApp; lateProvider.delayedPrivate = true
+        try lateApp.begin(role: .browser); try lateApp.setRegisteredStorage([lateID])
+        try lateApp.engineDidStart { try EngineProfilePool(provider: lateProvider, authority: $0, root: lateRoot) }
+        let lateWindow = try lateApp.createStartupWindow(isPrivate: true, makeSurface: WindowSurface.init)
+        let lateBind = Task { try await lateWindow.bind(EngineWindowBinding(profileID: UUID(), key: EngineProfileKey(storageID: lateID, isPrivate: true))) }
+        for _ in 0..<300 { if !lateProvider.pendingPrivate.isEmpty { break }; try await Task.sleep(for: .milliseconds(5)) }
+        check(lateProvider.pendingPrivate.count == 1, "Late-private fixture dispatches the actual private provider before cancellation")
+        lateWindow.surface.confirmClose(); _ = try? await lateBind.value
+        do { _ = try lateApp.evictStorage(lateID); check(false, "Cancelling the last waiter cannot make an outstanding native private request reusable") }
+        catch { check(true, "Cancelling the last waiter cannot make an outstanding native private request reusable") }
+        if let request = lateProvider.pendingPrivate.first {
+            let privateProfile = WindowProfile(request.0.engineProfileState.storageURL, privateMode: true)
+            lateProvider.preservesPrivateProfile = true; request.1(.success(privateProfile))
+            do { _ = try lateApp.evictStorage(lateID); check(false, "A cancelled request's late private result remains reserved until actual destruction") }
+            catch { check(true, "A cancelled request's late private result remains reserved until actual destruction") }
+            privateProfile.engineProfileState.isDestroyed = true
+            do { _ = try lateApp.evictStorage(lateID); check(true, "Late private destruction finally permits parent reuse") }
+            catch { check(false, "Late private destruction finally permits parent reuse") }
+        }
+        let regularID = UUID(); try lateApp.setRegisteredStorage([lateID, regularID]); lateProvider.delayed = true
+        let lateRegularWindow = try lateApp.createStartupWindow(isPrivate: false, makeSurface: WindowSurface.init)
+        let lateRegular = Task { try await lateRegularWindow.bind(EngineWindowBinding(profileID: UUID(), key: EngineProfileKey(storageID: regularID, isPrivate: false))) }
+        for _ in 0..<300 { if !lateProvider.pending.isEmpty { break }; try await Task.sleep(for: .milliseconds(5)) }
+        lateRegularWindow.surface.confirmClose(); _ = try? await lateRegular.value
+        do { _ = try lateApp.evictStorage(regularID); check(false, "A cancelled regular provider request also blocks parent reuse until its callback") }
+        catch { check(true, "A cancelled regular provider request also blocks parent reuse until its callback") }
+        if let request = lateProvider.pending.first { request.1(.success(WindowProfile(lateRoot.appendingPathComponent(request.0)))) }
+        do { _ = try lateApp.evictStorage(regularID); check(true, "The last cancelled regular callback releases its reservation") }
+        catch { check(false, "The last cancelled regular callback releases its reservation") }
+        lateApp.runReturned()
         print("\(count) transient-profile checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }

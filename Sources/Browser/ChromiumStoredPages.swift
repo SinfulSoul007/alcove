@@ -14,7 +14,7 @@ import BrowserCore
     private(set) var presentationVersion: UInt64 = 0
     private weak var application: Application?
     private let table: Table
-    private var records: [UUID: Observation] = [:]
+    private let records = EngineStoredPageRecords<Observation>(binding: { $0.binding })
     private var observers: [UUID:@MainActor (StoredPageBinding,BrowserPageFields) -> Void] = [:]
     private var pending: [UUID:(StoredPageBinding,BrowserPageFields)] = [:]
     private var scheduled = false
@@ -29,7 +29,7 @@ import BrowserCore
         let profile: ArdiaCoreProfile
         let transaction: PageRetirement
     }
-    private var retirements: [UUID:Retirement] = [:]
+    private let retirements = EngineStoredPageRecords<Retirement>(binding: { $0.binding })
     private var preparations: Set<UUID> = []
 
     @MainActor private final class Observation: NSObject, @preconcurrency ArdiaCoreTabDelegate {
@@ -261,6 +261,18 @@ import BrowserCore
     private func retire(_ record:Observation) {
         record.source = nil
         if application?.engineIsAlive == true, let page = record.page, page.delegate === record { page.delegate = nil }
+    }
+    func retireOwner(_ ownerID: UUID) {
+        guard !invalidated else { return }
+        let old = records.retireOwner(ownerID)
+        let requests = retirements.retireOwner(ownerID)
+        table.retireOwner(ownerID)
+        pending = pending.filter { $0.value.0.context.ownerID != ownerID }
+        // All cache revocation precedes callbacks/delegate queries; a surviving
+        // owner may now bind the same saved tab under a new physical generation.
+        for request in requests { request.transaction.invalidate() }
+        for record in old { retire(record) }
+        presentationChanged(binding: old.first?.binding)
     }
     func invalidate() {
         invalidated = true

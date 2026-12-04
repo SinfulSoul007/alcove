@@ -26,6 +26,8 @@ import BrowserCore
     let root: URL
     var regular: [String: WindowProfile] = [:]
     var privates: [String: WindowProfile] = [:]
+    var delayedPrivate = false
+    var pendingPrivate: [(WindowProfile, @MainActor (Result<WindowProfile, Error>) -> Void)] = []
     var delayed = false
     var pending: [(String, @MainActor (Result<WindowProfile, Error>) -> Void)] = []
     var released: [ObjectIdentifier] = []
@@ -38,6 +40,7 @@ import BrowserCore
         regular[directory] = value; completion(.success(value))
     }
     func loadPrivate(parent: WindowProfile, completion: @escaping @MainActor (Result<WindowProfile, Error>) -> Void) {
+        if delayedPrivate { pendingPrivate.append((parent, completion)); return }
         let path = parent.engineProfileState.storageURL
         let old = privates[path.path]
         let value = old?.engineProfileState.isDestroyed == false ? old! : WindowProfile(path, privateMode: true)

@@ -95,4 +95,18 @@ import BrowserCore
     store.shutdown()
     check(shutdownObserved, "Profile shutdown observers see work authority already revoked")
     store.removeProfileStateObserver(shutdownToken)
+    let interrupted = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("interrupted-attachment"), keyProvider: { _ in key })
+    defer { interrupted.shutdown() }
+    let interruptedSource = SourceFixture(tabID: interrupted.selectedID!, profileID: interrupted.activeProfileID)
+    interruptedSource.onObserve = { interrupted.nativeProfileAuthorityValid = false }
+    do { try interrupted.attachPageSource(interruptedSource, ownerID: interruptedSource.ownerID) }
+    catch {}
+    check(interrupted.pageSource == nil && interrupted.pageSourceObservation == nil && interruptedSource.callbacks.isEmpty,
+          "Authority loss during observer registration rolls back its exact partial attachment")
+    interrupted.nativeProfileAuthorityValid = true
+    try interrupted.attachPageSource(interruptedSource, ownerID: interruptedSource.ownerID)
+    interruptedSource.metadata.title = "Recovered observer"
+    interruptedSource.emit(.title)
+    check(interruptedSource.callbacks.count == 1 && interrupted.tab(interrupted.selectedID!)?.title == "Recovered observer",
+          "A recovered source attachment observes later page changes exactly once")
 }
