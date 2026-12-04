@@ -29,6 +29,11 @@ for resource in domains.txt source.json LICENSE.PhishDestroy.txt; do
     cp "Resources/WebsiteProtection/$resource" "$MANUAL/WebsiteProtection/$resource"
 done
 xcrun swiftc "${FLAGS[@]}" -emit-module -emit-library -enable-testing -module-name BrowserCore Sources/BrowserCore/*.swift -o "$MANUAL/libBrowserCore.dylib" -emit-module-path "$MANUAL/BrowserCore.swiftmodule"
+if [[ "${1:-}" == "extension-consent-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionConsentChecks.swift -o "$MANUAL/extension-consent-checks"
+    "$MANUAL/extension-consent-checks"
+    exit
+fi
 if [[ "${1:-}" == "permission-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EnginePermissionChecks.swift -o "$MANUAL/permission-checks"
     "$MANUAL/permission-checks"
