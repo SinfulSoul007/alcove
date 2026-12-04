@@ -1,4 +1,4 @@
-# Native tab lifecycle: focused verification
+# Native tab lifecycle verification
 
 Implementation: `dec706b0047f144d0c45f987675d6dcc95bf29f7`, pushed to
 `feature/chromium-tab-lifecycle` on 2026-12-04.
@@ -20,7 +20,7 @@ delivery stacks, including synchronous replies and reentrant invalidation.
 [CI run 47324115804](https://github.com/SinfulSoul007/alcove/actions/runs/47324115804)
 tests diagnostic source `025bfe3d274ef8bb331d00ab9d889cd68ecb02b1`.
 Its tracked tree differs from the implementation checkpoint only in the
-diagnostic CI workflow. All five focused jobs finished successfully. Their
+diagnostic CI workflow. All seven jobs finished successfully. Their
 artifact archive digests and all 636 worker source files were verified against
 Git before and after the jobs.
 
@@ -30,6 +30,7 @@ Git before and after the jobs.
 | Real BrowserStore, root and source boundary | 127 passed | 127 passed |
 | Actual WebKit page routing | 15 passed | 15 passed |
 | Actual native window fullscreen lifecycle | 15 passed | 15 passed |
+| Existing complete browser regression suite | 4,854 passed | 4,851 passed |
 
 The actual pinned Chromium framework also compiled and linked with all 165
 browser consumer source files. All three compiler/link stages exited zero and
@@ -49,17 +50,19 @@ failures; the creation/close race exposed one; review checks exposed four early
 pin/favorite mutations and two native-delivery completion failures. The final
 focused jobs pass those cases. Both material review findings were fixed.
 
+The two complete regression jobs subsequently finished with zero failures.
+Their archives were verified against Git and unchanged worker inputs:
+macOS 15 artifact `15848403174`, SHA-256
+`b5a92e0b1f33f29ebc893d9330903015fc8883a8dcd7c247aa681e2cf956db7c`;
+macOS 26 artifact `15847339314`, SHA-256
+`2cfc94c2b974a76c2099b0e09a0188b5ddc13b75e60a214b70348a2b3fe47ef8`.
+These results qualify this lifecycle checkpoint's existing regression suite.
+They precede the later folder, startup-window and primary-window changes and do
+not include the separate motion or hosted shared-preview release gates. The
+superseded pre-review run `47320220229` was cancelled and supplies no full-suite
+success evidence.
+
 ## Pending qualification
-
-At this checkpoint the full regression jobs in the same run remained active:
-
-- macOS 15: job `145010772199`.
-- macOS 26: job `145010771952`.
-
-Their results must be observed and authenticated before this document can claim
-complete regression qualification. No new run is needed merely because these
-jobs are still running. The superseded pre-review run `47320220229` was cancelled
-after this replacement was launched; it is not full-suite success evidence.
 
 The public preview still uses WebKit. Native startup and application menus, URL
 loading with enforceable website protection, downloads, permissions, extension
