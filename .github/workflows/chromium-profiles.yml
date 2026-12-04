@@ -28,6 +28,7 @@ jobs:
       - name: Check production startup, profile and window ownership
         run: |
           set -o pipefail
+          bash scripts/build.sh page-retirement-test 2>&1 | tee .build/chromium-profile-evidence/retirement.log
           bash scripts/build.sh presentation-test 2>&1 | tee .build/chromium-profile-evidence/presentation.log
           bash scripts/build.sh stored-page-test 2>&1 | tee .build/chromium-profile-evidence/stored-page.log
           bash scripts/build.sh engine-native-window-test 2>&1 | tee .build/chromium-profile-evidence/native-window.log

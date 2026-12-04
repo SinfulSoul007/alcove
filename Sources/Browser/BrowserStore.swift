@@ -34,6 +34,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             windowGroup?.sessionDidChange(from: self)
             if boostPicker != nil { reconcileBoostPicker() }
             extensionBrowserStateChanged()
+            scheduleNativePages()
         }
     }
     @Published var commandVisible = false {
@@ -106,6 +107,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             if boostPicker != nil { reconcileBoostPicker() }
             extensionBrowserStateChanged()
             if windowGroupID != nil && extensionPopupProfileID == nil { save() }
+            scheduleNativePages()
         }
     }
     @Published var message: String? { didSet { boostFailureNotice = nil; navigationFailureNotice = nil } }
@@ -216,6 +218,10 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var pageSourceOwnerID: UUID?
     var pageSourceAttachmentID: UUID?
     var pageSourceObservation: UUID?
+    var nativePagePreparationTask: Task<Void,Never>?
+    var nativePageWorkGeneration = UUID()
+    var nativeTabCloseRequests: [UUID:UUID] = [:]
+    var nativePreparingTabIDs: Set<UUID> = []
     @Published var websiteProcessRecoveries: [ObjectIdentifier: WebsiteProcessRecovery] = [:]
     var readerSessions: [ObjectIdentifier: ReaderSession] = [:]
     var websitePromptRequests: [UUID: WebsitePromptRequest] = [:]
@@ -353,6 +359,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var currentView: WKWebView? { focusedID.flatMap { views[$0] } }
     func focusPane(_ id: UUID) {
         guard visiblePaneIDs.contains(id), (windowGroup?.presentation(tabID: id, in: self) ?? .owned) == .owned else { return }
+        defer { scheduleNativePages() }
         let previous = focusedID
         if previous != id { tabSelectionGeneration = UUID() }
         activePaneID = id
@@ -553,6 +560,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func close(_ id: UUID, afterClosing: (() -> Void)? = nil) {
         guard flushEaselDrafts(tabID: id) else { return }
         if beginEaselTabClose(id, afterClosing: afterClosing) { return }
+        if pageEngine == .chromium { closeNativeTab(id,afterClosing:afterClosing); return }
         for owner in pageStores {
             if let web = owner.views[id] { owner.fullscreenSelectionRequests.removeValue(forKey: ObjectIdentifier(web)) }
         }
@@ -578,6 +586,23 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             return
         }
         if quickPage(id) != nil { do { try closeQuickPage(id); afterClosing?() } catch { message = error.localizedDescription }; return }
+        commitClosedTab(id,afterClosing:afterClosing)
+    }
+    /// The native source calls this only after actual removal. WebKit reaches
+    /// it after its existing fullscreen/retirement gates above.
+    func commitClosedTab(_ id:UUID,removingFromSidebar:Bool = false,afterClosing:(() -> Void)? = nil) {
+        if removingFromSidebar {
+            if !session.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) }) {
+                guard let profile = profileID(for:id),var closed = favorites(for:profile).first(where: { $0.id == id }) else { return }
+                closed.pinned = false; closed.favorite = nil
+                mutateLibrary(for:profile) { value in
+                    value.favoriteTabs?.removeAll(where: { $0.id == id })
+                    if !closed.url.isEmpty { value.closedTabs.insert(closed,at:0); value.closedTabs = Array(value.closedTabs.prefix(30)) }
+                }
+                save(); afterClosing?(); return
+            }
+            update(id) { $0.pinned = false; $0.favorite = nil }
+        }
         if !session.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) }), let favorite = tab(id), favorite.favorite == true {
             update(id) { $0.url = $0.homeURL ?? $0.url; $0.title = $0.pinnedTitle ?? $0.title }; discardSharedView(id); afterClosing?(); return
         }
@@ -652,6 +677,15 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
     }
     func removeFromSidebar(_ id: UUID) {
+        if pageEngine == .chromium {
+            guard flushEaselDrafts(tabID:id) else { return }
+            let profile = profileID(for:id)
+            if beginEaselTabClose(id,afterClosing: { [weak self] in
+                guard let self,self.acceptsNewRuntimeWork,self.profileID(for:id) == profile else { return }
+                self.commitClosedTab(id,removingFromSidebar:true)
+            }) { return }
+            closeNativeTab(id,removingFromSidebar:true); return
+        }
         if favorites.contains(where: { $0.id == id }) { _ = materializeFavorite(id) }
         update(id) { $0.pinned = false; $0.favorite = nil }; close(id)
     }
