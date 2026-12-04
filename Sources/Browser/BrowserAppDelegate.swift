@@ -533,7 +533,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         fullscreenWindowCloseRequests.removeValue(forKey: ObjectIdentifier(window))
         pageOutput.cancel(in: window)
         let owner = primaryOwners.removeValue(forKey: window); let lease = primaryLeases.removeValue(forKey: window)
-        let store = windows.removeValue(forKey: window); window.contentView = nil
+        let store = windows.removeValue(forKey: window)
+        if store?.pageEngine == .webKit { window.contentView = nil }
+        else if store?.pageEngine == .chromium { store?.detachPageSource() }
         store?.cancelRecentTabSwitcher()
         store?.unregisterExtensionWindow(kind:.primary)
         if normalWindow === window { normalWindow = owner.flatMap { preferredPrimary(of: $0) } }
