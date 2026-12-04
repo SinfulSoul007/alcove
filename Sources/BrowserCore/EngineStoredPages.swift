@@ -103,6 +103,13 @@ public enum StoredPageError: Error { case invalidTab, unavailable, wrongScope, b
     @discardableResult public func unbind(_ binding: StoredPageBinding) -> Bool {
         guard let record = slots[binding.tabID], record.binding == binding else { return false }; remove(record); return true
     }
+    /// Confirmed physical-owner retirement, including after engine stop. This
+    /// removes only cached identities and never queries the closed native page.
+    @discardableResult public func retireOwner(_ ownerID: UUID) -> [StoredPageBinding] {
+        let records = Array(slots.values).filter { $0.binding.context.ownerID == ownerID }
+        for record in records { remove(record) }
+        return records.map(\.binding)
+    }
     private func remove(_ record: Record) {
         guard slots[record.binding.tabID] === record else { return }
         slots.removeValue(forKey: record.binding.tabID)

@@ -68,6 +68,6 @@
 
 - [x] Implement actual application registration/bind/source forwarding and safe private slot reuse after Task1 eviction succeeds; no defaultProfile or opaque substitute APIs.
 - [x] Compile/link the actual complete consumer with pinned framework:3 exits0, all new sources/input hashes unchanged, no engine execution.
-- [ ] Run focused macOS15/26 profile/state/source/WK/fullscreen/Quick/extension/output regressions; authenticate source/artifacts/exits.
-- [ ] One fresh whole-change review. Regrade findings by user effect; one observedRED-to-GREEN fix pass for material issues, defer minors explicitly.
-- [ ] Commit/push a qualified development checkpoint, preserve productionCI/publicWK and full goal; retain evidence and exact remaining native runtime/release gates.
+- [x] Run focused macOS15/26 profile/state/source/WK/fullscreen/Quick/extension/output regressions; authenticate source/artifacts/exits.
+- [x] One fresh whole-change review. Regrade findings by user effect; one observedRED-to-GREEN fix pass for material issues, defer minors explicitly.
+- [x] Commit/push a qualified development checkpoint, preserve productionCI/publicWK and full goal; retain evidence and exact remaining native runtime/release gates.

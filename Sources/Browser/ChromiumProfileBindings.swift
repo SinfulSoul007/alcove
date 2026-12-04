@@ -71,6 +71,7 @@ import BrowserCore
     func releaseSource(ownerID: UUID) {
         guard let owner = owners.removeValue(forKey: ownerID), let family = families[owner.scope] else { return }
         family.owners.remove(ownerID)
+        family.source.retireOwner(ownerID)
         if family.owners.isEmpty {
             families.removeValue(forKey: owner.scope); family.source.invalidate()
         }

@@ -59,7 +59,9 @@ Profile binding prepares only the already permitted blank pages; it loads no URL
   or native engine was executed on the host.
 - Final affected regression/compiler run:
   [47401158374](https://github.com/SinfulSoul007/alcove/actions/runs/47401158374),
-  candidate c8b548e9. Qualification is still in progress at this checkpoint.
+  candidate c8b548e9: all seven jobs passed, 1002 assertions and three native
+  compiler stages. All seven archive digests and 668 tracked worker files per job
+  before/after matched the frozen commit. This preceded the whole-change review.
 
 TerminalMac separately passed 235, 274 and final 275 source assertions on the
 corresponding frozen candidates. Tests use explicit temporary encryption keys.
@@ -68,9 +70,63 @@ assertion ran after a window event, and profile creation selected a new Space
 while the fixture edited the old one. An unchecked test callback index caused
 that test executable's trap. Correcting the setup changed no production code.
 
+## Reviewed lifecycle fixes
+
+One fresh whole-change review found three material issues, all addressed in one
+fix pass. There were no minor findings.
+
+- Issued regular/private provider callbacks now retain independent tickets after
+  their last waiter cancels. Eviction stays blocked through callback processing,
+  late private retirement and confirmed destruction. The new Foundation regression
+  failed twice in 31 checks before the fix and passed all 31 after it.
+- Confirmed owner retirement removes exact source records, table identities,
+  queued updates and pending retirements before native delegate/completion work.
+  A surviving source family keeps sibling records. Six production Core/cache
+  checks cover reopening the same saved tab in the surviving window, late old
+  retirement and cleanup without native getters. The new APIs first failed to
+  compile. The actual SDK bridge compiled; installed-engine behavior still needs
+  genuine runtime qualification.
+- Interrupted source attachment rolls back only its exact source/owner/attachment
+  generation. Recovery reinstalls observation; reentrant replacements survive.
+  VM76038fc reproduced 275 passes/two failures through existing APIs. Reviewed
+  candidate cd7d670 passed all 277 source assertions in the VM.
+
+Final reviewed CI [47404744685](https://github.com/SinfulSoul007/alcove/actions/runs/47404744685),
+source cd7d67010422d6af45d60862232b66d5a0bc02f4: **all nine jobs passed**.
+Per OS: 362 Core/cache and 503 source/WebKit/fullscreen/output/Quick/extension
+assertions, 1730 total and zero failures. The actual complete consumer compiled
+and linked in three passing stages: 172 Browser sources, 228 unchanged input
+hashes, actual framework linkage and profile-binding composition symbols. No
+browser or native engine executed on the host. All nine archive digests and every
+one of each worker's 671 tracked files before/after matched the tested Git tree.
+Final production code, scripts and resources match that candidate byte for byte;
+only documentation differs. Production CI and public main remain unchanged.
+
+## Decisions and limits
+
+- Invalid transient roots fail at construction; filesystem preparation waits for
+  allocation. Fresh claims try at most 64 IDs, adopt no existing directory and
+  perform no recursive erasure. A mistake here could expose unrelated account data.
+- Source identity includes the exact writer model and owner release. Cached page
+  authority and preparation readiness are separate: conflating them could retain
+  commands for an old account or discard accepted retirement work.
+- Completion consumes already verified, unchanged results rather than repeating
+  passing tests. Source hashes guard against accidentally relying on stale inputs.
+- Cancellable close/quit keeps presentation while pausing preparation. Private
+  allocation leaves event delivery; atomic publication precedes binding. Semantic
+  coalescing avoids duplicate loads and self-triggered retry loops. Mistakes here
+  could lose presentation or revive unavailable account work.
+
+The reviewer deferred installed OTR persistence/disk erasure; all-initiator policy
+and activation; native erasure/transfer; permission/download/extension/uBO services;
+Intel/performance/sidebar; and signing/packaging/distribution. Those remain full
+browser integration gates. The pending CI item at review time is resolved by the
+final successful run above. Activating before those gates would leave privacy,
+security, compatibility, visual or distribution behavior unqualified.
+
 ## Remaining gates
 
-The whole-change review and final affected CI run are pending at this checkpoint.
+
 Native profile clear/delete, cross-profile page transfer/reload, all-initiator URL
 protection, permission/download/extension services, a genuine installed native
 runtime and signing identity, Intel support, sidebar paint, performance and

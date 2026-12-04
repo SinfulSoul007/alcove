@@ -46,19 +46,28 @@ extension BrowserStore {
         }
         let attachmentID = UUID()
         pageSource = source; pageSourceOwnerID = ownerID; pageSourceAttachmentID = attachmentID
+        var attached = false
+        defer {
+            if !attached, pageSource === source, pageSourceOwnerID == ownerID, pageSourceAttachmentID == attachmentID {
+                detachPageSource()
+            }
+        }
         let token = source.observe { [weak self, weak source] binding,fields in
             guard let self, let source else { return }
             self.consumePageChange(source,attachmentID:attachmentID,binding:binding,fields:fields)
         }
         guard pageSource === source, pageSourceOwnerID == ownerID, pageSourceAttachmentID == attachmentID, acceptsNewRuntimeWork, nativeProfileAuthorityValid,
+              !awaitingInitialMetadata, !profileInUse, isPrivate || savingEnabled,
               BrowserNativeWindowHost.currentOwner(for:self).map({ $0 == ownerID }) ?? true else {
             source.removeObserver(token); throw BrowserPageSourceError.unavailable
         }
         pageSourceObservation = token; source.refresh()
         guard pageSource === source, pageSourceOwnerID == ownerID, pageSourceAttachmentID == attachmentID, acceptsNewRuntimeWork, nativeProfileAuthorityValid,
+              !awaitingInitialMetadata, !profileInUse, isPrivate || savingEnabled,
               BrowserNativeWindowHost.currentOwner(for:self).map({ $0 == ownerID }) ?? true else { throw BrowserPageSourceError.unavailable }
         revision += 1
         scheduleNativePages()
+        attached = true
     }
     func detachPageSource() {
         cancelNativePageWork()
