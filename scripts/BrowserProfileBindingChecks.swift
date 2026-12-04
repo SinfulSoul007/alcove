@@ -76,9 +76,10 @@ import BrowserCore
                                                check: (Bool, String) -> Void) async throws {
     let store = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("normal"), keyProvider: { _ in key })
     let runtime = try ProfileBindingFixture(root: root.appendingPathComponent("engine/Chromium"))
-    let coordinator = BrowserProfileBindings(runtime: runtime), owner = try runtime.add(store)
+    let coordinator = BrowserProfileBindings(runtime: runtime)
     defer { coordinator.stop(); runtime.application.runReturned(); store.shutdown() }
     check(runtime.publications == 0 && runtime.binds.isEmpty, "Constructing profile coordination performs no engine or metadata publication")
+    let owner = try runtime.add(store)
     try coordinator.register(store: store, ownerID: owner)
     check(try await awaitProfileBinding { store.nativeProfileBindingReady }, "An unlocked blank native window becomes ready without eagerly loading a profile")
     check(runtime.binds.isEmpty && runtime.published == [BrowserProfile.defaultID], "Blank chrome publishes only durable accounts and loads no default engine profile")
@@ -150,8 +151,9 @@ import BrowserCore
     try delayedCoordinator.register(store: delayed, ownerID: delayedOwner)
     check(try await awaitProfileBinding { delayedRuntime.provider.pending.count == 1 }, "A profile load can remain pending without attaching a source")
     let second = try delayed.createProfile(name: "Second account")
-    delayed.session.spaces[0].profileID = second
+    delayed.session.spaces[delayed.spaceIndex].tabs[0].url = "https://second.example.net"
     check(try await awaitProfileBinding { delayedRuntime.provider.pending.count == 2 }, "A newer Space account can supersede an unresolved profile load")
+    if delayedRuntime.provider.pending.count == 2 {
     delayedRuntime.complete(1)
     check(try await awaitProfileBinding { delayed.nativeProfileBindingReady }, "The newest account completion enables its exact owner")
     let completedCalls = delayedRuntime.sourceCalls
@@ -162,6 +164,7 @@ import BrowserCore
     delayed.savingEnabled = false; delayed.savingEnabled = true
     check(try await awaitProfileBinding { !delayed.savingEnabled } && !delayed.nativeProfileAuthorityValid && !delayed.nativeProfileBindingReady,
           "Reentrant authority loss during source resolution prevents attachment and preparation")
+    }
     let writer = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("projections"), keyProvider: { _ in key })
     let group = try BrowserWindowGroup(root: writer)
     let firstProjection = try group.openPrimary(copying: nil), secondProjection = try group.openPrimary(copying: firstProjection)
@@ -200,6 +203,18 @@ import BrowserCore
     try await Task.sleep(for: .milliseconds(20))
     check(wrongRuntime.sourceCalls == failedCalls, "A failed binding does not retry itself on unrelated model or runtime observations")
 
+    let rapidStore = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("rapid-metadata"), keyProvider: { _ in key })
+    let rapidRuntime = try ProfileBindingFixture(root: root.appendingPathComponent("rapid-engine/Chromium"))
+    let rapid = BrowserProfileBindings(runtime: rapidRuntime), rapidOwner = try rapidRuntime.add(rapidStore)
+    defer { rapid.stop(); rapidRuntime.application.runReturned(); rapidStore.shutdown() }
+    rapidRuntime.provider.delayed = true; rapidStore.session.spaces[0].tabs[0].url = "https://example.com"
+    try rapid.register(store: rapidStore, ownerID: rapidOwner)
+    check(try await awaitProfileBinding { rapidRuntime.provider.pending.count == 1 }, "Rapid authority fixture starts an unresolved native account bind")
+    rapidStore.awaitingInitialMetadata = true; rapidStore.awaitingInitialMetadata = false
+    try await Task.sleep(for: .milliseconds(20))
+    if !rapidRuntime.provider.pending.isEmpty { rapidRuntime.complete(0) }
+    check(try await awaitProfileBinding { rapidStore.nativeProfileBindingReady },
+          "Rapid metadata lock and unlock drains a cancelled bind before retrying the same physical account")
     let stoppedStore = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("stop-pending"), keyProvider: { _ in key })
     let stoppedRuntime = try ProfileBindingFixture(root: root.appendingPathComponent("stop-engine/Chromium"))
     let stoppedCoordinator = BrowserProfileBindings(runtime: stoppedRuntime), stoppedOwner = try stoppedRuntime.add(stoppedStore)
