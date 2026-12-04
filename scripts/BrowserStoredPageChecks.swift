@@ -255,6 +255,7 @@ import BrowserCore
         try runProfileShutdownBoundaryChecks(root: root.appendingPathComponent("profile-shutdown"), key: key, check: check)
         try runBrowserProfileStateChecks(root: root.appendingPathComponent("profile-state"), key: key, check: check)
         try await runBrowserProfileBindingChecks(root: root.appendingPathComponent("profile-bindings"), key: key, check: check)
+        try await runBrowserTabAdoptionChecks(root:root.appendingPathComponent("tab-adoption"),key:key,check:check)
         print("\(checks) browser-source checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }
