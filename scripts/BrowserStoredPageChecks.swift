@@ -86,8 +86,15 @@ import BrowserCore
 }
 
 @main struct BrowserStoredPageChecks {
-    @MainActor static func main() async throws {
-        _ = NSApplication.shared
+    @MainActor static func main() {
+        setbuf(stdout, nil)
+        NSApplication.shared.setActivationPolicy(.regular)
+        Task { @MainActor in
+            do { try await run() } catch { print("FAIL: \(error)"); exit(1) }
+        }
+        NSApp.run()
+    }
+    @MainActor static func run() async throws {
         var checks = 0, failures = 0
         func check(_ value:Bool,_ name:String) { checks += 1; if !value { failures += 1 }; print(value ? "PASS: \(name)" : "FAIL: \(name)") }
         func refused(_ name:String,_ action:@MainActor () throws -> Void) { do { try action(); check(false,name) } catch { check(true,name) } }
@@ -243,6 +250,7 @@ import BrowserCore
         try await runBrowserNativeRootChecks(root:root.appendingPathComponent("native-root"),key:key,check:check)
         try await runNativeWindowRootReviewChecks(root:root.appendingPathComponent("native-root-review"),key:key,check:check)
         try await runBrowserNativeTabChecks(root:root.appendingPathComponent("native-tabs"),key:key,check:check)
+        try await runBrowserNativePrimaryWindowChecks(root:root.appendingPathComponent("native-primary-windows"),key:key,check:check)
         print("\(checks) browser-source checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }

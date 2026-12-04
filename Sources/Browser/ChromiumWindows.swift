@@ -27,6 +27,7 @@ extension ArdiaCoreTab {
     private(set) var isClosed = false
     var eventHandler: (@MainActor (EngineWindowEvent<ArdiaCoreTab>) -> Void)?
     var confirmDownloadClose: (@MainActor (Int, @escaping @MainActor (Bool) -> Void) -> Void)?
+    var shouldClose: (@MainActor (NSWindow) -> Bool)?
 
     init(engine: ArdiaCoreEngine, authority: any EngineWindowAuthority, contentRect: NSRect) throws {
         guard authority.engineIsReady, authority.engineIsAlive, ArdiaCoreEngine.shared === engine else { throw EngineWindowError.unavailable }
@@ -84,8 +85,11 @@ extension ArdiaCoreTab {
     }
     func windowShouldClose(_ window: ArdiaCoreWindow) -> Bool {
         guard window === owner, isAvailable else { return false }
-        eventHandler?(.closeRequested)
-        return isAvailable
+        return EngineNativeEvents.perform {
+            guard shouldClose?(nativeWindow) != false, isAvailable else { return false }
+            eventHandler?(.closeRequested)
+            return isAvailable
+        }
     }
     func windowDidCancelClose(_ window: ArdiaCoreWindow) {
         guard window === owner, isAvailable else { return }

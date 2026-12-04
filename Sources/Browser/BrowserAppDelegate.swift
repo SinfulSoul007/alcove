@@ -29,11 +29,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var paneFocusMonitor: Any?
     var updateTimer: Timer?
     private var terminating = false
+    var terminalCleanupComplete = false
+    let pageEngine: BrowserPageEngine
+    let primaryWindows: (any BrowserPrimaryWindowProviding)?
+    let makePrimaryStore: @MainActor (Bool, BrowserPageEngine) -> BrowserStore
+    var lastPrimaryWindowError: Error?
     private var fullscreenWindowCloseRequests: [ObjectIdentifier: UUID] = [:]
     override convenience init() { self.init(pageOutput: PageOutputCoordinator()) }
-    init(pageOutput: PageOutputCoordinator, quitPresenter: PageOutputQuitPresenter? = nil) {
-        self.pageOutput = pageOutput
-        outputTermination = PageOutputTermination(output: pageOutput, presenter: quitPresenter ?? PageOutputNative().quitPresenter)
+    init(pageOutput: PageOutputCoordinator? = nil, quitPresenter: PageOutputQuitPresenter? = nil,
+         primaryWindows: (any BrowserPrimaryWindowProviding)? = nil,
+         makeStore: (@MainActor (Bool, BrowserPageEngine) -> BrowserStore)? = nil) {
+        let resolvedOutput = pageOutput ?? PageOutputCoordinator()
+        self.pageOutput = resolvedOutput
+        self.primaryWindows = primaryWindows; pageEngine = primaryWindows?.engine ?? .webKit
+        makePrimaryStore = makeStore ?? { BrowserStore(isPrivate: $0, pageEngine: $1) }
+        outputTermination = PageOutputTermination(output: resolvedOutput, presenter: quitPresenter ?? PageOutputNative().quitPresenter)
         super.init()
     }
     var activeBrowserWindow: NSWindow? {
@@ -43,7 +53,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var activeQuick: QuickBrowseWindowController? { quickWindows.values.first { $0.window === activeBrowserWindow } }
     private func registeredBrowserStore(in window: NSWindow?) -> BrowserStore? {
         guard let window else { return nil }
-        return quickWindows.values.first { $0.window === window }?.store ?? windows[window]
+        if let quick = quickWindows.values.first(where: { $0.window === window }) { return quick.store }
+        guard !terminalCleanupComplete, let store = windows[window], !store.isShuttingDown else { return nil }
+        if store.pageEngine == .chromium, primaryWindows?.owns(window, store: store) != true { return nil }
+        return store
     }
     func fullscreenTarget(in window: NSWindow?) -> (store: BrowserStore, web: WKWebView, window: NSWindow, presentation: WebsiteFullscreen)? {
         guard let window else { return nil }
@@ -70,8 +83,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return store.primaryPeekView ?? store.focusedEaselLivePage(in: activeBrowserWindow) ?? store.currentView
     }
     var activePageBackend: (any BrowserPageBackend)? {
-        guard let web = activeWebView, let store = activeStore else { return nil }
-        return store.pageBackend(for: web)
+        guard let store = activeStore else { return nil }
+        if let web = activeWebView { return store.pageBackend(for: web) }
+        return store.pageEngine == .chromium ? store.primaryPageBackend : nil
     }
     func outputTarget(in window: NSWindow?) -> (store: BrowserStore, web: WKWebView, window: NSWindow)? {
         if let target = fullscreenTarget(in: window) { return (target.store, target.web, target.window) }
@@ -205,7 +219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         store.quickPagesDidChange = { [weak self, weak owner] in if let owner { self?.syncQuickWindows(owner) } }
         return owner
     }
-    private func configurePrimaryActions(_ store: BrowserStore, owner: BrowserWindowOwner) {
+    func configurePrimaryActions(_ store: BrowserStore, owner: BrowserWindowOwner) {
         store.easelExportRequested = { [weak self, weak store] format in
             guard let self, let store, let window = self.activeBrowserWindow, self.windows[window] === store else { return }
             self.performEaselExport(format, in: window)
@@ -232,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func ensureNormalOwner() -> BrowserWindowOwner {
         if let normalOwner, !normalOwner.isClosed { return normalOwner }
-        let owner = makeOwner(BrowserStore()); normalOwner = owner
+        let owner = makeOwner(makePrimaryStore(false, pageEngine)); normalOwner = owner
         // Restored records have no native media yet; expire them before mounting windows.
         if !owner.store.awaitingInitialMetadata { owner.store.archiveInactiveQuickPages(); syncQuickWindows(owner) }
         return owner
@@ -296,7 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func openWindow(isPrivate: Bool) {
         if !isPrivate { openPrimary(ensureNormalOwner()); return }
-        let store = BrowserStore(isPrivate: true)
+        let store = makePrimaryStore(true, pageEngine)
         if let normal = normalOwner?.store {
             store.preferences.appearance = normal.preferences.appearance
             store.session.spaces[0].theme = normal.space.theme; store.session.spaces[0].customTheme = normal.space.customTheme
@@ -305,6 +319,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func openPrimary(_ owner: BrowserWindowOwner, startupPlaceholder: Bool = false, activate: Bool = true) {
         guard !owner.isClosed else { return }
+        let handoff = retainPrimaryHandoff(owner)
+        defer { if let handoff { owner.release(handoff) } }
         if startupPlaceholder { temporaryStartupOwners.insert(owner.id) } else { temporaryStartupOwners.remove(owner.id) }
         let existing = preferredPrimary(of: owner)
         let store = owner.store
@@ -313,15 +329,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 let restored = try owner.restorePrimaryStores(reusing: existing.flatMap { primaryLeases[$0] })
                 if !restored.isEmpty {
                     var focused: NSWindow?
+                    var first: NSWindow?
                     for entry in restored {
-                        let window: NSWindow
-                        if entry.store === store, let existing { window = existing }
-                        else { window = makePrimaryWindow(entry.store, owner: owner, lease: entry.lease) }
-                        applyRestoredFrame(entry.frame, to: window)
-                        if entry.focused { focused = window }
-                        if window !== existing { window.orderBack(nil) }
+                        do {
+                            let window: NSWindow
+                            if entry.store === store, let existing { window = existing }
+                            else { window = try makePrimaryWindow(entry.store, owner: owner, lease: entry.lease) }
+                            applyRestoredFrame(entry.frame, to: window)
+                            if first == nil { first = window }
+                            if entry.focused { focused = window }
+                            if window !== existing { window.orderBack(nil) }
+                        } catch { lastPrimaryWindowError = error; store.message = error.localizedDescription }
                     }
-                    if let focused {
+                    if let focused = focused ?? first {
                         normalWindow = focused
                         if activate { surfacePrimary(focused) }
                     }
@@ -332,7 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     if activate { surfacePrimary(existing) }
                 } else {
                     let member = try owner.acquirePrimaryStore()
-                    let window = makePrimaryWindow(member.store, owner: owner, lease: member.lease)
+                    let window = try makePrimaryWindow(member.store, owner: owner, lease: member.lease)
                     if activate { surfacePrimary(window) }
                 }
             } catch { store.message = error.localizedDescription }
@@ -340,18 +360,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if let existing { if activate { surfacePrimary(existing) }; return }
         guard let lease = try? owner.acquirePrimary() else { return }
-        let window = makePrimaryWindow(store, owner: owner, lease: lease)
-        if activate { surfacePrimary(window) }
+        do {
+            let window = try makePrimaryWindow(store, owner: owner, lease: lease)
+            if activate { surfacePrimary(window) }
+        } catch { lastPrimaryWindowError = error; store.message = error.localizedDescription }
     }
     private func preferredPrimary(of owner: BrowserWindowOwner) -> NSWindow? {
-        if let activeBrowserWindow, primaryOwners[activeBrowserWindow] === owner,
-           windows[activeBrowserWindow]?.extensionPopupProfileID == nil { return activeBrowserWindow }
+        func eligible(_ window: NSWindow) -> Bool {
+            primaryOwners[window] === owner && windows[window]?.extensionPopupProfileID == nil && canPresentPrimaryWindow(window)
+        }
+        if let activeBrowserWindow, eligible(activeBrowserWindow) { return activeBrowserWindow }
         if let window = owner.store.windowGroup?.focusedPrimary?.extensionWindows[.primary]?.window,
-           primaryOwners[window] === owner { return window }
-        if let normalWindow, primaryOwners[normalWindow] === owner { return normalWindow }
-        return primaryOwners.first(where: { $0.value === owner && windows[$0.key]?.extensionPopupProfileID == nil })?.key
+           eligible(window) { return window }
+        if let normalWindow, eligible(normalWindow) { return normalWindow }
+        return primaryOwners.keys.first(where: eligible)
     }
     private func surfacePrimary(_ window: NSWindow) {
+        guard canPresentPrimaryWindow(window) else { return }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         guard let primary = window as? ExtensionCommandWindow,
@@ -382,30 +407,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if activate { surfacePrimary(window) }
         } else { openPrimary(owner, activate: activate) }
     }
-    private func makePrimaryWindow(_ store: BrowserStore, owner: BrowserWindowOwner, lease: UUID) -> NSWindow {
-        let compact = store.extensionPopupProfileID != nil
-        let frame = NSRect(x: 0, y: 0, width: compact ? 760 : 1260, height: compact ? 600 : 820)
-        let window = ExtensionCommandWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.needsInitialPageFocus = true
-        window.extensionStore=store;window.extensionCommandSource={[weak store, weak window] in store?.primaryPeekView ?? store?.focusedEaselLivePage(in: window) ?? store?.currentView}
-        window.title = store.isPrivate ? "Alcove — Private" : "Alcove"; window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
-        window.isReleasedWhenClosed = false; window.delegate = self
-        let minimum = compact ? NSSize(width: 440, height: 340) : NSSize(width: 800, height: 540)
-        window.minSize = minimum
-        // A top-level hosting view derives the window minimum from its content.
-        // Keep the browser's usable floor on that content as well as AppKit.
-        let hosting = NSHostingView(rootView: BrowserUI(store: store).environmentObject(updates)
-            .frame(minWidth: minimum.width, minHeight: minimum.height))
-        hosting.safeAreaRegions = []; hosting.sizingOptions = [.minSize]; window.contentView = hosting
-        windows[window] = store; primaryOwners[window] = owner; primaryLeases[window] = lease
-        if store !== owner.store { configurePrimaryActions(store, owner: owner) }
-        store.registerExtensionWindow(window,kind:.primary)
-        if !store.isPrivate, !compact { normalWindow = window }
-        window.center()
-        checkAutomaticallyIfNeeded(store)
-        return window
-    }
     private func applyRestoredFrame(_ frame: BrowserWindowFrame?, to window: NSWindow) {
+        guard canPresentPrimaryWindow(window) else { return }
         guard let frame else { return }
         let saved = CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height)
         let screens = NSScreen.screens
@@ -417,7 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @available(macOS 15.4, *)
     func openExtensionWindow(for writer: BrowserStore, profileID: UUID, configuration: WKWebExtension.WindowConfiguration,
                              moving tabIDs: [UUID]) throws -> BrowserStore {
-        guard let owner = normalOwner, owner.store === writer, !owner.isClosed, !writer.isPrivate else {
+        guard pageEngine == .webKit, let owner = normalOwner, owner.store === writer, !owner.isClosed, !writer.isPrivate else {
             throw ExtensionHostError.stale
         }
         let frame = configuration.frame
@@ -435,7 +438,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         do { try member.store.prepareExtensionWindowTabs(profileID: profileID, URLs: configuration.tabURLs, moving: tabIDs) }
         catch { owner.release(member.lease); throw error }
 
-        let window = makePrimaryWindow(member.store, owner: owner, lease: member.lease)
+        let window = try makePrimaryWindow(member.store, owner: owner, lease: member.lease)
         let defaultFrame = window.frame
         applyRestoredFrame(BrowserWindowFrame(x: frame.origin.x.isNaN ? defaultFrame.origin.x : frame.origin.x,
                                               y: frame.origin.y.isNaN ? defaultFrame.origin.y : frame.origin.y,
@@ -533,19 +536,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         fullscreenWindowCloseRequests.removeValue(forKey: ObjectIdentifier(window))
         pageOutput.cancel(in: window)
         let owner = primaryOwners.removeValue(forKey: window); let lease = primaryLeases.removeValue(forKey: window)
-        let store = windows.removeValue(forKey: window); window.contentView = nil
-        store?.cancelRecentTabSwitcher()
-        store?.unregisterExtensionWindow(kind:.primary)
+        let store = windows.removeValue(forKey: window)
+        let registeredPrimary = store?.extensionWindows[.primary]?.window
+        let ownsStorePresentation = registeredPrimary == nil || registeredPrimary === window
+        if store?.pageEngine == .webKit { window.contentView = nil }
+        else if store?.pageEngine == .chromium {
+            if ownsStorePresentation { store?.detachPageSource() }
+            primaryWindows?.retireWindow(window)
+        }
+        if ownsStorePresentation {
+            store?.cancelRecentTabSwitcher()
+            store?.unregisterExtensionWindow(kind:.primary)
+        }
         if normalWindow === window { normalWindow = owner.flatMap { preferredPrimary(of: $0) } }
         guard !terminating else { return }
-        if store?.windowGroupID == nil { store?.closePrimaryWindowPages() }
+        if ownsStorePresentation, store?.windowGroupID == nil { store?.closePrimaryWindowPages() }
         if let lease { owner?.release(lease) }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        guard !terminalCleanupComplete else { return }; terminalCleanupComplete = true
         updateTimer?.invalidate()
         for owner in Array(owners.values) { owner.shutdown() }
-        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
-        if let paneFocusMonitor { NSEvent.removeMonitor(paneFocusMonitor) }
+        primaryWindows?.shutdown()
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }; escapeMonitor = nil
+        if let paneFocusMonitor { NSEvent.removeMonitor(paneFocusMonitor) }; paneFocusMonitor = nil
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func terminationDecision(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply { outputTermination.decision(reply: reply) }
@@ -734,8 +748,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let source = preferredPrimary(of: owner).flatMap { windows[$0] }
         do {
             let member = try owner.acquirePrimaryStore(copying: source)
-            surfacePrimary(makePrimaryWindow(member.store, owner: owner, lease: member.lease))
-        } catch { (source ?? owner.store).message = error.localizedDescription }
+            surfacePrimary(try makePrimaryWindow(member.store, owner: owner, lease: member.lease))
+        } catch { lastPrimaryWindowError = error; (source ?? owner.store).message = error.localizedDescription }
     }
     @objc func newQuick() {
         if let quick = activeQuick { quick.newQuick(); return }
@@ -808,6 +822,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if store.awaitingInitialMetadata {window.performClose(nil);return}
         if store.presentedPanel != nil {store.presentedPanel = nil;return}
         if store.primaryPeekView != nil {store.closePrimaryPeek();return}
+        if store.pageEngine == .chromium, store.pageSource == nil { window.performClose(nil); return }
         func isLocal(_ id: UUID) -> Bool {
             (store.windowGroup?.presentation(tabID: id, in: store) ?? .owned) == .owned
         }

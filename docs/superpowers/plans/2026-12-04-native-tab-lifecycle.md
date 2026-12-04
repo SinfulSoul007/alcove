@@ -56,10 +56,12 @@ same metadata close commit used by WebKit, after confirmed retirement only.
   authenticate focused checks on disposable macOS 15 and 26 CI.
 - [x] Reproduce/fix material review findings and push a development checkpoint
   with unresolved activation gates documented.
-- [ ] Authenticate the complete browser regression jobs already running in
+- [x] Authenticate the complete browser regression jobs already running in
   CI 47324115804 before qualifying the shared lifecycle changes for integration.
 
 Checkpoint: `dec706b0047f144d0c45f987675d6dcc95bf29f7` is pushed to
-`feature/chromium-tab-lifecycle`. The focused checks are qualified; the two full
-regression jobs were still running when the checkpoint was made. See
+`feature/chromium-tab-lifecycle`. All seven jobs in CI 47324115804 subsequently
+passed; the authenticated complete suites contain 4,854 and 4,851 passing
+assertions on macOS 15 and 26. This qualifies that checkpoint's regression scope;
+separate motion, hosted-preview and native runtime/release gates remain. See
 `docs/verification/2026-12-04-native-tab-lifecycle.md` for the scoped evidence.
