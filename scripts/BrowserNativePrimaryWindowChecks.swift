@@ -146,9 +146,12 @@ private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTi
             if preparing { store.awaitingInitialMetadata = true; store.savingEnabled = false }
             if restoring {
                 let ids = (0..<3).map { _ in UUID() }
+                let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
                 store.savedWindowRestore = BrowserWindowRestoreState(records: ids.enumerated().map { index, id in
                     BrowserWindowRestoreRecord(selection: BrowserWindowSelection(id: id, session: store.session),
-                                               frame: BrowserWindowFrame(x: 20 + Double(index * 30), y: 20 + Double(index * 30), width: 900, height: 640))
+                                               frame: BrowserWindowFrame(x: Double(visible.minX) + 20 + Double(index * 30),
+                                                   y: Double(visible.minY) + 20 + Double(index * 30),
+                                                   width: min(900, Double(visible.width) - 120), height: min(540, Double(visible.height) - 120)))
                 }, focusedWindowID: ids[1], assignments: [:])
             }
             return store
