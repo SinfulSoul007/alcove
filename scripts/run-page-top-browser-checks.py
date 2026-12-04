@@ -22,7 +22,7 @@ shutil.copytree('Sources/Browser/ReaderAssets',resources/'ReaderAssets',dirs_exi
 (app/'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':'dev.alcove.qa.page-top-browser','CFBundleExecutable':'PageTopBrowser','CFBundleName':'Alcove Page Top QA','CFBundlePackageType':'APPL','CFBundleVersion':'1','LSMinimumSystemVersion':'14.0','NSHighResolutionCapable':True,'NSPrincipalClass':'NSApplication'}))
 sources=[str(p) for p in sorted(Path('Sources/Browser').glob('*.swift')) if p.name!='main.swift']
 compile('browser',['-parse-as-library','-I',str(root),'-L',str(root),'-lBrowserCore','-Xlinker','-rpath','-Xlinker',str(root),*sources,'scripts/OwnedWebsiteStores.swift','scripts/OwnedExtensionControllers.swift','scripts/MiniPlayerOwnedWindowCapture.swift','scripts/PageTopBrowserChecks.swift','-o',str(mac/'PageTopBrowser')])
-compile('fullscreen',['-parse-as-library','Sources/Browser/NativeWindowChrome.swift','scripts/NativeChromeFullscreenChecks.swift','-o',str(root/'NativeChromeFullscreen')])
+compile('fullscreen',['-parse-as-library','Sources/Browser/NativeChromeToolbarLeases.swift','Sources/Browser/NativeWindowChrome.swift','scripts/NativeChromeFullscreenChecks.swift','-o',str(root/'NativeChromeFullscreen')])
 subprocess.run(['codesign','--force','--sign','-',str(app)],check=True)
 def run(name,command,seconds,env):
     timed_out=False

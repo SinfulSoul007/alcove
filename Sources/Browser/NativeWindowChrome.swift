@@ -14,26 +14,25 @@ import SwiftUI
     var leadingEdge: CGFloat { layout.leadingEdge }
     var pageTopInset: CGFloat { layout.pageTopInset }
     private weak var window: NSWindow?
-    private let ownedToolbars = NSHashTable<NSToolbar>.weakObjects()
+    private var toolbarLease: NativeChromeToolbarLeases.Lease?
     private var observations: [NSObjectProtocol] = []
     private var contentLayoutObservation: NSKeyValueObservation?
     private var measurementScheduled = false
 
     func attach(to window: NSWindow) {
-        guard self.window !== window else { scheduleMeasurement(); return }
-        observations.forEach(NotificationCenter.default.removeObserver)
-        observations.removeAll()
+        guard self.window !== window else {
+            if let toolbarLease, !NativeChromeToolbarLeases.isCurrent(toolbarLease,in:window) {
+                NativeChromeToolbarLeases.release(toolbarLease.id); self.toolbarLease = nil
+            }
+            if toolbarLease == nil { toolbarLease = NativeChromeToolbarLeases.acquire(in:window) }
+            scheduleMeasurement(); return
+        }
+        detach()
         self.window = window
         // Borderless owned render fixtures have no native titlebar to configure.
         if window.styleMask.contains(.titled) {
-            if window.toolbar == nil {
-                let toolbar = NSToolbar(identifier: "AlcoveNativeChrome")
-                toolbar.allowsUserCustomization = false
-                toolbar.autosavesConfiguration = false
-                ownedToolbars.add(toolbar)
-                window.toolbar = toolbar
-            }
-            window.toolbarStyle = .unifiedCompact
+            toolbarLease = NativeChromeToolbarLeases.acquire(in:window)
+            if toolbarLease != nil { window.toolbarStyle = .unifiedCompact }
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
             window.titlebarSeparatorStyle = .none
@@ -76,7 +75,8 @@ import SwiftUI
         // The empty native toolbar supplies normal-window traffic-light
         // geometry, but becomes an opaque overlay in fullscreen. Only manage
         // toolbars created here; callers can supply their own visible/hidden UI.
-        if let toolbar = window.toolbar, ownedToolbars.contains(toolbar) {
+        if let lease = toolbarLease, NativeChromeToolbarLeases.isCurrent(lease,in:window) {
+            let toolbar = lease.toolbar
             let visible = !window.styleMask.contains(.fullScreen)
             if toolbar.isVisible != visible { toolbar.isVisible = visible }
         }
@@ -100,7 +100,16 @@ import SwiftUI
         if layout != next { layout = next }
     }
 
-    deinit { observations.forEach(NotificationCenter.default.removeObserver) }
+    func detach() {
+        observations.forEach(NotificationCenter.default.removeObserver); observations.removeAll()
+        contentLayoutObservation = nil; window = nil
+        if let toolbarLease { NativeChromeToolbarLeases.release(toolbarLease.id) }; toolbarLease = nil
+    }
+    deinit {
+        observations.forEach(NotificationCenter.default.removeObserver)
+        let lease = toolbarLease?.id
+        if let lease { Task { @MainActor in NativeChromeToolbarLeases.release(lease) } }
+    }
 }
 
 /// A transparent background in an actual navigation row, never an input overlay.

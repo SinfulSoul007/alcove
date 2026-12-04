@@ -141,11 +141,12 @@ struct BrowserUI: View {
     @AppStorage("sidebarWidth") private var savedSidebarWidth = SidebarSizing.defaultWidth
     private let initialSidebarWidth: Double
     @StateObject private var reveal = SidebarRevealController()
-    @StateObject private var chrome = NativeWindowChrome()
+    @StateObject private var chrome: NativeWindowChrome
     @State private var resize = SidebarResizeState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    init(store: BrowserStore, sidebarDefaults: UserDefaults? = nil) {
+    init(store: BrowserStore, sidebarDefaults: UserDefaults? = nil, windowChrome: NativeWindowChrome? = nil) {
         self.store = store
+        _chrome = StateObject(wrappedValue:windowChrome ?? NativeWindowChrome())
         _savedSidebarWidth = AppStorage(wrappedValue: SidebarSizing.defaultWidth, "sidebarWidth", store: sidebarDefaults)
         let savedWidth = (sidebarDefaults ?? .standard).object(forKey: "sidebarWidth") as? Double
         initialSidebarWidth = SidebarSizing.validSavedWidth(savedWidth) ?? SidebarSizing.defaultWidth
@@ -401,7 +402,7 @@ struct BrowserUI: View {
         else if let id, let tab = store.tab(id), EaselRoute.isNative(tab.url) {
             EaselPane(store: store, tabID: id).id(EaselPaneIdentity(tabID: id, profileID: store.profileID(for: id), easelID: EaselRoute.parse(tab.url)?.id))
         }
-        else if let id, let tab = store.tab(id), !tab.url.isEmpty, store.pageSource != nil {
+        else if let id, let tab = store.tab(id), !tab.url.isEmpty, store.pageEngine == .chromium {
             if let page = store.pagePresentation(forTabID:id) { NativePagePane(presentation:page).id(id) }
             else { Text("This page is unavailable.").foregroundStyle(.secondary).frame(maxWidth:.infinity,maxHeight:.infinity) }
         }

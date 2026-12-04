@@ -32,12 +32,14 @@ enum BrowserPageSourceError: Error { case unavailable, wrongScope, busy }
 
 extension BrowserStore {
     func attachPageSource(_ source:any BrowserPageSource,ownerID:UUID) throws {
-        guard source.isPrivate == isPrivate, source.engine == .chromium else { throw BrowserPageSourceError.wrongScope }
-        guard !isShuttingDown, !awaitingInitialMetadata, !profileInUse, isPrivate || savingEnabled,
+        guard source.isPrivate == isPrivate, source.engine == .chromium, pageEngine == source.engine,
+              BrowserNativeWindowHost.currentOwner(for:self).map({ $0 == ownerID }) ?? true else { throw BrowserPageSourceError.wrongScope }
+        guard acceptsNewRuntimeWork, !awaitingInitialMetadata, !profileInUse, isPrivate || savingEnabled,
               views.isEmpty, peekPages.isEmpty, source.hasOwner(ownerID) else { throw BrowserPageSourceError.unavailable }
         // Source queries can synchronously call back into the model.
-        guard !isShuttingDown, !awaitingInitialMetadata, !profileInUse, isPrivate || savingEnabled,
-              views.isEmpty, peekPages.isEmpty else { throw BrowserPageSourceError.unavailable }
+        guard acceptsNewRuntimeWork, !awaitingInitialMetadata, !profileInUse, isPrivate || savingEnabled,
+              views.isEmpty, peekPages.isEmpty,
+              BrowserNativeWindowHost.currentOwner(for:self).map({ $0 == ownerID }) ?? true else { throw BrowserPageSourceError.unavailable }
         if let pageSource {
             guard pageSource === source, pageSourceOwnerID == ownerID else { throw BrowserPageSourceError.busy }; return
         }
@@ -47,11 +49,13 @@ extension BrowserStore {
             guard let self, let source else { return }
             self.consumePageChange(source,attachmentID:attachmentID,binding:binding,fields:fields)
         }
-        guard pageSource === source, pageSourceOwnerID == ownerID, pageSourceAttachmentID == attachmentID, !isShuttingDown else {
+        guard pageSource === source, pageSourceOwnerID == ownerID, pageSourceAttachmentID == attachmentID, acceptsNewRuntimeWork,
+              BrowserNativeWindowHost.currentOwner(for:self).map({ $0 == ownerID }) ?? true else {
             source.removeObserver(token); throw BrowserPageSourceError.unavailable
         }
         pageSourceObservation = token; source.refresh()
-        guard pageSource === source, pageSourceOwnerID == ownerID, pageSourceAttachmentID == attachmentID, !isShuttingDown else { throw BrowserPageSourceError.unavailable }
+        guard pageSource === source, pageSourceOwnerID == ownerID, pageSourceAttachmentID == attachmentID, acceptsNewRuntimeWork,
+              BrowserNativeWindowHost.currentOwner(for:self).map({ $0 == ownerID }) ?? true else { throw BrowserPageSourceError.unavailable }
         revision += 1
     }
     func detachPageSource() {
