@@ -7,6 +7,7 @@ public struct EngineWindowBinding: Equatable, Sendable {
 }
 public enum EngineWindowPhase: Sendable { case open, closing, closed, stopped }
 public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScope }
+public enum EnginePageAdoption: Equatable, Sendable { case adopted, refused, busy }
 
 /// Wrap native engine callbacks that may notify application UI. The engine's
 /// tab-strip notification guard spans windows, so this scope must as well.
@@ -65,6 +66,12 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
     func activate(_ page: Page)
     func close(_ page: Page)
     func requestClose()
+    func canAdopt(_ page: Page) -> EnginePageAdoption
+    func adopt(_ page: Page) -> EnginePageAdoption
+}
+extension EngineWindowSurface {
+    public func canAdopt(_ page: Page) -> EnginePageAdoption { .refused }
+    public func adopt(_ page: Page) -> EnginePageAdoption { .refused }
 }
 
 /// Owns profile leases until native close confirmation, not a close request.
@@ -217,6 +224,94 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
             bindings[binding.profileID] = Binding(value: binding, lease: lease)
             notifyObservers()
         } catch { lease.close(); throw error }
+    }
+    /// An adoption uses the source's exact loaded account and the same pool.
+    /// This preflight installs no profile binding and creates no native page.
+    private func adoptionScope(_ page: Page, from source: EngineWindowSession<Provider,Surface>, expected: PageContext,
+                               validating: @MainActor () -> Bool) -> (EngineWindowBinding,Profile)? {
+        guard !EngineNativeEvents.isDelivering, validating(), !isPrivate, !source.isPrivate,
+              phase == .open, source.phase == .open, pool === source.pool,
+              pool.isReadyForWindowCreation, expected.ownerID == source.pageBackendOwnerID,
+              !expected.isPrivate, expected.pageID == ObjectIdentifier(page),
+              let version = pool.presentationAuthorityVersion,
+              let original = source.bindings[expected.profileID], !original.value.key.isPrivate,
+              let profile = original.lease.profile,
+              source.isPageContextAvailable(expected), source.context(for: page) == expected,
+              phase == .open, source.phase == .open, pool.isReadyForWindowCreation,
+              pool.presentationAuthorityVersion == version, validating() else { return nil }
+        if let existing = bindings[expected.profileID] {
+            guard existing.value == original.value, existing.lease.profile === profile else { return nil }
+        }
+        guard phase == .open, source.phase == .open, pool.isReadyForWindowCreation,
+              pool.presentationAuthorityVersion == version,
+              source.bindings[expected.profileID]?.lease === original.lease,
+              source.isPageContextAvailable(expected), pool.presentationAuthorityVersion == version,
+              validating() else { return nil }
+        return (original.value,profile)
+    }
+    public func canAdopt(_ page: Page, from source: EngineWindowSession<Provider,Surface>, expected: PageContext) -> Bool {
+        canAdopt(page, from: source, expected: expected, validating: { true })
+    }
+    func canAdopt(_ page: Page, from source: EngineWindowSession<Provider,Surface>, expected: PageContext,
+                  validating: @MainActor () -> Bool) -> Bool {
+        if source === self {
+            return !EngineNativeEvents.isDelivering && validating() && phase == .open &&
+                expected.pageID == ObjectIdentifier(page) && isPageContextAvailable(expected) && validating()
+        }
+        guard let before = adoptionScope(page, from: source, expected: expected, validating: validating) else { return false }
+        guard surface.canAdopt(page) == .adopted,
+              let after = adoptionScope(page, from: source, expected: expected, validating: validating) else { return false }
+        return before.0 == after.0 && before.1 === after.1
+    }
+    public func adopt(_ page: Page, from source: EngineWindowSession<Provider,Surface>, expected: PageContext) -> EnginePageAdoption {
+        adopt(page, from: source, expected: expected, validating: { true })
+    }
+    func adopt(_ page: Page, from source: EngineWindowSession<Provider,Surface>, expected: PageContext,
+               validating: @MainActor () -> Bool) -> EnginePageAdoption {
+        if source === self { return canAdopt(page, from: source, expected: expected, validating: validating) ? .adopted : .refused }
+        guard let before = adoptionScope(page, from: source, expected: expected, validating: validating) else { return .refused }
+        let permitted = surface.canAdopt(page)
+        guard permitted == .adopted else { return permitted }
+        guard let checked = adoptionScope(page, from: source, expected: expected, validating: validating),
+              checked.0 == before.0, checked.1 === before.1 else { return .refused }
+        if bindings[expected.profileID] == nil {
+            do {
+                let lease = try pool.acquireNative(before.0.key, profile: before.1)
+                guard let current = adoptionScope(page, from: source, expected: expected, validating: validating),
+                      current.0 == before.0, current.1 === before.1 else { lease.close(); return .refused }
+                if let existing = bindings[expected.profileID] {
+                    lease.close()
+                    guard existing.value == before.0, existing.lease.profile === before.1 else { return .refused }
+                } else {
+                    bindings[expected.profileID] = Binding(value: before.0, lease: lease)
+                    notifyObservers()
+                }
+            } catch { return .refused }
+        }
+        guard let current = adoptionScope(page, from: source, expected: expected, validating: validating),
+              current.0 == before.0, current.1 === before.1 else { return .refused }
+        opening.append(Opening(profileID: expected.profileID, selectionIntent: selectionIntentVersion))
+        defer { opening.removeLast() }
+        let result = surface.adopt(page)
+        guard result == .adopted else { return result }
+        // Keep identity after native mutation even if availability was revoked
+        // by a callback. Ordinary context queries still validate actual native
+        // membership and the live profile lease before granting any access.
+        guard phase == .open, pool.hasLiveEngineAuthority,
+              bindings[expected.profileID]?.value == before.0 else { return .refused }
+        let identity = ObjectIdentifier(page)
+        if let old = owned[identity], old.page !== page || old.profileID != expected.profileID { return .refused }
+        owned[identity] = OwnedPage(page: page, profileID: expected.profileID)
+        notifyObservers()
+        return .adopted
+    }
+    /// Cache identity only; never a page-command/presentation capability.
+    func adoptedContext(for page: Page, profileID: UUID) -> PageContext? {
+        guard phase == .open, pool.hasLiveEngineAuthority, !isPrivate,
+              let record = owned[ObjectIdentifier(page)], record.page === page,
+              record.profileID == profileID else { return nil }
+        return PageContext(ownerID: pageBackendOwnerID, profileID: profileID,
+                           pageID: ObjectIdentifier(page), isPrivate: false)
     }
     private func actualMember(_ page: Page, profile: Profile) -> Bool {
         surface.isAvailable && !surface.isClosed && !page.enginePageIsClosed &&

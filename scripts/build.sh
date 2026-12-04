@@ -59,6 +59,11 @@ run_stored_page_checks() {
     "$MANUAL/stored-page-checks"
 }
 if [[ "${1:-}" == "stored-page-test" ]]; then run_stored_page_checks; exit; fi
+if [[ "${1:-}" == "tab-adoption-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineTabAdoptionChecks.swift -o "$MANUAL/tab-adoption-checks"
+    "$MANUAL/tab-adoption-checks"
+    exit
+fi
 if [[ "${1:-}" == "stored-owner-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineStoredOwnerChecks.swift -o "$MANUAL/stored-owner-checks"
     "$MANUAL/stored-owner-checks"

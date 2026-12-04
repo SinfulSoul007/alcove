@@ -54,6 +54,8 @@ import BrowserCore
 @MainActor final class WindowPage: EnginePageObject {
     typealias Profile = WindowProfile
     weak var enginePageProfile: WindowProfile?
+    weak var location: WindowSurface?
+    var inputSentinel = "dirty document"
     private var closed = false
     private(set) var enginePageReadCount = 0
     var enginePageIsClosed: Bool {
@@ -79,12 +81,36 @@ import BrowserCore
     var closeRequests = 0
     var cancelsCloseSynchronously = false
     var tabCloseRequests: [ObjectIdentifier] = []
+    var canAdoptResult = EnginePageAdoption.adopted
+    var adoptResult = EnginePageAdoption.adopted
+    var canAdoptCalls = 0, adoptCalls = 0, blankCreations = 0
+    var onCanAdopt: (@MainActor () -> Void)?
+    var onAdopt: (@MainActor () -> Void)?
+    var closeOnLastRemoval = false
+    func canAdopt(_ page: WindowPage) -> EnginePageAdoption {
+        canAdoptCalls += 1
+        let action = onCanAdopt; onCanAdopt = nil; action?()
+        return canAdoptResult
+    }
+    func adopt(_ page: WindowPage) -> EnginePageAdoption {
+        adoptCalls += 1
+        guard adoptResult == .adopted else { return adoptResult }
+        let previous = page.location
+        previous?.remove(page)
+        if let previous, previous.closeOnLastRemoval, previous.nativePages.isEmpty { previous.confirmClose() }
+        page.location = self; nativePages.append(page)
+        if activeProfile == nil { activeProfile = page.enginePageProfile }
+        emit(.inserted(page, opener: nil))
+        if nativePages.count == 1 { emit(.activated(page)) }
+        let action = onAdopt; onAdopt = nil; action?()
+        return .adopted
+    }
     func pages(for profile: WindowProfile) -> [WindowPage] { onPagesRead?(); return nativePages.filter { $0.enginePageProfile === profile } }
     func createBlank(profile: WindowProfile, foreground: Bool) -> WindowPage? {
         if let reusedBlank { return reusedBlank }
         let firstInProfile = pages(for: profile).isEmpty
         if activeProfile == nil { activeProfile = profile }
-        let page = WindowPage(profile); nativePages.append(page)
+        let page = WindowPage(profile); page.location = self; blankCreations += 1; nativePages.append(page)
         emit(.inserted(page, opener: nil))
         // A Browser's first background tab becomes that Browser's active tab,
         // even while a different profile is active in the physical window.
@@ -108,7 +134,7 @@ import BrowserCore
         if cancelsCloseSynchronously { eventHandler?(.closeCancelled) }
     }
     func remove(_ page: WindowPage) {
-        nativePages.removeAll { $0 === page }; eventHandler?(.removed(page))
+        nativePages.removeAll { $0 === page }; if page.location === self { page.location = nil }; eventHandler?(.removed(page))
     }
     func confirmClose() {
         isClosed = true; nativePages.removeAll(); eventHandler?(.closed)

@@ -30,6 +30,8 @@ public enum StoredPageError: Error { case invalidTab, unavailable, wrongScope, b
     private var slots: [UUID: Record] = [:]
     private var identities: [ObjectIdentifier: UUID] = [:]
     private var version: UInt64 = 0
+    private var modelGeneration = UUID()
+    private var transfers: Set<UUID> = []
     public init(application: Application, isPrivate: Bool) {
         self.application = application; self.isPrivate = isPrivate
     }
@@ -79,6 +81,46 @@ public enum StoredPageError: Error { case invalidTab, unavailable, wrongScope, b
         guard let record = slots[tabID], let (page,owner) = current(record) else { return nil }
         return (record.binding,page,owner)
     }
+    public func canTransfer(_ binding: StoredPageBinding, to destination: Session) -> Bool {
+        let generation = modelGeneration
+        guard !EngineNativeEvents.isDelivering, !transfers.contains(binding.tabID),
+              let record = slots[binding.tabID], record.binding == binding,
+              let (page, source) = current(record), owns(destination), destination.phase == .open else { return false }
+        if source === destination { return true }
+        guard destination.canAdopt(page, from: source, expected: binding.context, validating: {
+                  self.modelGeneration == generation && self.slots[binding.tabID] === record
+              }),
+              slots[binding.tabID] === record, current(record)?.0 === page else { return false }
+        return true
+    }
+    public func transfer(_ binding: StoredPageBinding, to destination: Session) throws -> StoredPageBinding {
+        let generation = modelGeneration
+        guard !EngineNativeEvents.isDelivering, !transfers.contains(binding.tabID),
+              let record = slots[binding.tabID], record.binding == binding,
+              let (page, source) = current(record), slots[binding.tabID] === record,
+              owns(destination), destination.phase == .open else { throw StoredPageError.unavailable }
+        if source === destination { return binding }
+        transfers.insert(binding.tabID); defer { transfers.remove(binding.tabID) }
+        switch destination.adopt(page, from: source, expected: binding.context, validating: {
+            self.modelGeneration == generation && self.slots[binding.tabID] === record
+        }) {
+        case .busy: throw StoredPageError.busy
+        case .refused: throw StoredPageError.unavailable
+        case .adopted: break
+        }
+        guard modelGeneration == generation, let application, application.engineIsAlive, destination.phase == .open,
+              application.windows.contains(where: { $0 === destination }),
+              let context = destination.adoptedContext(for: page, profileID: binding.context.profileID) else { throw StoredPageError.unavailable }
+        // Closing the original window may legitimately retire its old slot
+        // during adoption. A competing replacement generation must survive.
+        if let existing = slots[binding.tabID], existing !== record { throw StoredPageError.busy }
+        if let id = identities[ObjectIdentifier(page)], id != binding.tabID { throw StoredPageError.busy }
+        if let existing = slots[binding.tabID] { remove(existing) }
+        let moved = StoredPageBinding(tabID: binding.tabID, context: context)
+        slots[binding.tabID] = Record(moved, page: page, owner: destination)
+        identities[ObjectIdentifier(page)] = binding.tabID; version &+= 1
+        return moved
+    }
     public func binding(for tabID: UUID) -> StoredPageBinding? {
         guard let record = slots[tabID], current(record) != nil else { return nil }; return record.binding
     }
@@ -116,5 +158,5 @@ public enum StoredPageError: Error { case invalidTab, unavailable, wrongScope, b
         if identities[record.binding.context.pageID] == record.binding.tabID { identities.removeValue(forKey: record.binding.context.pageID) }
         version &+= 1
     }
-    public func invalidate() { slots.removeAll(); identities.removeAll(); version &+= 1 }
+    public func invalidate() { modelGeneration = UUID(); slots.removeAll(); identities.removeAll(); version &+= 1 }
 }
