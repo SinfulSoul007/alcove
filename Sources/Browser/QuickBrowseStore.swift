@@ -283,7 +283,7 @@ extension BrowserStore {
         } catch { message = "Quick windows stayed open because their archive could not be saved. \(error.localizedDescription)" }
     }
     func archiveInactiveQuickPages(now: Date = Date()) {
-        guard !isShuttingDown, isPrivate || savingEnabled, !profileDataOperationInProgress, quickArchiveProbeID == nil,
+        guard pageEngine == .webKit, !isShuttingDown, isPrivate || savingEnabled, !profileDataOperationInProgress, quickArchiveProbeID == nil,
               let cutoff = QuickBrowsePolicy.archiveCutoff(hours: preferences.quickBrowseArchiveHours, now: now) else { return }
         var snapshots: [QuickArchiveSnapshot] = []; var requests: [QuickArchiveMediaRequest] = []
         let owners = isPrivate ? [BrowserProfile.defaultID] : profileLibraries.map(\.profileID)
