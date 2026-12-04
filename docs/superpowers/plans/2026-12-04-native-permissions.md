@@ -1,6 +1,6 @@
 # Native Permissions Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans inline. Steps use checkbox (`- [ ]`) syntax.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans inline. Steps use checkbox (`- [x]`) syntax.
 
 **Goal:** Handle native Chromium website permission requests through an exact-page, cancellable sheet.
 
@@ -32,9 +32,9 @@
 
 **Interfaces:** EnginePermissionRequest(dictionary:) with id, origin, permissions; EnginePermissionChoice allow/block/dismiss. EnginePermissionTarget<Surface> carries surface, privacy, isCurrent and observe closures. EnginePermissionRequests<Surface> receives payload plus deferred locate closure, dismisses an engine ID, reconciles availability and stops terminally. Inject isReady/isAlive/schedule/present/resolve; production uses EngineNativeEvents.scheduleAfterDelivery.
 
-- [ ] Write Foundation checks and observe compile RED for missing interfaces with the normal permission-test command.
-- [ ] Implement exact typed decoding and bounded per-window FIFO. Validate before presentation/response; observe target revocation and remove terminal state before user/native callbacks. Unknown/malformed valid-ID requests dismiss asynchronously; missing IDs cannot be answered. Duplicate live/recent terminal IDs are inert.
-- [ ] Prove all review-focus races with manual scheduling and reentrant fixtures, private decisions, capacity, unrelated sheets and shutdown. Run `bash scripts/build.sh permission-test`, expected all checks0 failures, plus affected existing Core checks. Commit.
+- [x] Write Foundation checks and observe compile RED for missing interfaces with the normal permission-test command.
+- [x] Implement exact typed decoding and bounded per-window FIFO. Validate before presentation/response; observe target revocation and remove terminal state before user/native callbacks. Unknown/malformed valid-ID requests dismiss asynchronously; missing IDs cannot be answered. Duplicate live/recent terminal IDs are inert.
+- [x] Prove all review-focus races with manual scheduling and reentrant fixtures, private decisions, capacity, unrelated sheets and shutdown. Run `bash scripts/build.sh permission-test`, expected all checks0 failures, plus affected existing Core checks. Commit.
 
 ### Task 2: Actual sheet, page routing and native composition
 
@@ -42,7 +42,7 @@
 
 **Interfaces:** BrowserPermissionPrompt creates/presents an NSAlert with the exact requesting origin/capabilities and Allow/Block/Not Now actions. BrowserStore authorizes an exact saved binding and visible native pane. ChromiumStoredPages finds and revalidates the exact physical page binding/document/profile. ChromiumPrimaryWindows constructs a frozen EnginePermissionTarget<NSWindow>. ChromiumPermissionRequests consumes request/dismissal callbacks and resolves through the real SDK. ChromiumApplicationUIEvents owns it and stops it on shutdown/run return.
 
-- [ ] Write native prompt/model checks; observe missing-interface compile RED. Add compile-only composition checks for real permission service/target/SDK resolver.
-- [ ] Implement origin/capability sheet copy, Escape/Not Now, cancellation, unrelated-sheet waiting and exact target routing. Observe source/model/window/application changes; never grant a moved/replaced document or call native APIs during delivery.
-- [ ] Run `bash scripts/build.sh stored-page-source-test --compile-only` on host, actual SDK verifier, then native source checks in VM and affected hosted macOS15/26 checks. Expected compiler exits0, unchanged inputs, new and existing assertions0 failures. Inspect actual sheet in VM; do not claim vendor runtime acceptance from fixture tests.
-- [ ] One fresh whole-change review; one RED→GREEN material fix pass. Commit/push qualified checkpoint, sync VM, keep main WebKit and broader browser/release gates explicit. Record evidence and plan rulings/minors; clean only this plan workspace after archiving it.
+- [x] Write native prompt/model checks; observe missing-interface compile RED. Add compile-only composition checks for real permission service/target/SDK resolver.
+- [x] Implement origin/capability sheet copy, Escape/Not Now, cancellation, unrelated-sheet waiting and exact target routing. Observe source/model/window/application changes; never grant a moved/replaced document or call native APIs during delivery.
+- [x] Run `bash scripts/build.sh stored-page-source-test --compile-only` on host, actual SDK verifier, then native source checks in VM and affected hosted macOS15/26 checks. Expected compiler exits0, unchanged inputs, new and existing assertions0 failures. Inspect actual sheet in VM; do not claim vendor runtime acceptance from fixture tests.
+- [x] One fresh whole-change review; one RED→GREEN material fix pass. Commit/push qualified checkpoint, sync VM, keep main WebKit and broader browser/release gates explicit. Record evidence and plan rulings/minors; clean only this plan workspace after archiving it.
