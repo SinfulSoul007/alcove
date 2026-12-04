@@ -36,6 +36,10 @@ extension ArdiaCoreProfile {
         guard let engine else { return false }
         return authority?.engineIsReady == true && ArdiaCoreEngine.shared === engine
     }
+    var isPresentationAvailable: Bool {
+        guard authority?.engineIsAlive == true, let engine else { return false }
+        return ArdiaCoreEngine.shared === engine
+    }
     func loadRegular(directory: String, completion: @escaping @MainActor (Result<ArdiaCoreProfile, Error>) -> Void) {
         guard isAvailable, let engine else { completion(.failure(EngineProfileError.unavailable)); return }
         guard let storageID = EngineProfileDirectories.storageID(for: directory) else {
@@ -44,9 +48,10 @@ extension ArdiaCoreProfile {
         let key = EngineProfileKey(storageID: storageID, isPrivate: false)
         guard authority?.isStorageAvailable(key) == true else { completion(.failure(EngineProfileError.unregistered)); return }
         let directories = directories
-        engine.loadProfile(directory) { profile in
+        engine.loadProfile(directory) { [self] profile in
             // The pinned ProfileManager callback runs on Chromium's UI thread.
             MainActor.assumeIsolated {
+                guard isPresentationAvailable else { completion(.failure(EngineProfileError.unavailable)); return }
                 if let profile, directories.matches(profile.engineProfileState, for: key) { completion(.success(profile)) }
                 else if profile != nil { completion(.failure(EngineProfileError.wrongScope)) }
                 else { completion(.failure(EngineProfileError.unavailable)) }
@@ -68,8 +73,9 @@ extension ArdiaCoreProfile {
             completion(.failure(EngineProfileError.wrongScope)); return
         }
         let directories = directories
-        engine.offTheRecordProfile(for: parent) { profile, error in
+        engine.offTheRecordProfile(for: parent) { [self] profile, error in
             MainActor.assumeIsolated {
+                guard isPresentationAvailable else { completion(.failure(EngineProfileError.unavailable)); return }
                 if let profile, error == nil, directories.matches(profile.engineProfileState, for: privateKey) { completion(.success(profile)) }
                 else if profile != nil { completion(.failure(EngineProfileError.wrongScope)) }
                 else { completion(.failure(EngineProfileError.unavailable)) }

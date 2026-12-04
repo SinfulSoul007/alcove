@@ -54,20 +54,33 @@ public struct EngineProfileDirectories: Sendable {
 }
 @MainActor public protocol EngineProfileAuthority: AnyObject {
     var engineIsReady: Bool { get }
+    var engineIsAlive: Bool { get }
+    var authorityVersion: UInt64 { get }
     func isStorageAvailable(_ key: EngineProfileKey) -> Bool
+    func isStoragePresentable(_ key: EngineProfileKey) -> Bool
+}
+extension EngineProfileAuthority {
+    public var engineIsAlive: Bool { engineIsReady }
+    public var authorityVersion: UInt64 { 0 }
+    public func isStoragePresentable(_ key: EngineProfileKey) -> Bool { engineIsAlive && isStorageAvailable(key) }
 }
 @MainActor public protocol EngineProfileProvider: AnyObject {
     associatedtype Profile: EngineProfileObject
     var isAvailable: Bool { get }
+    var isPresentationAvailable: Bool { get }
     func loadRegular(directory: String, completion: @escaping @MainActor (Result<Profile, Error>) -> Void)
     func loadPrivate(parent: Profile, completion: @escaping @MainActor (Result<Profile, Error>) -> Void)
     /// May decline while a native browser still owns the profile. A subsequent
     /// request is allowed until engineProfileState confirms actual destruction.
     func releasePrivate(_ profile: Profile)
 }
+extension EngineProfileProvider {
+    public var isPresentationAvailable: Bool { isAvailable }
+}
 
 @MainActor fileprivate protocol EngineProfileLeaseOwner: AnyObject {
     func permitsLease(_ id: UUID, profile: ObjectIdentifier) -> Bool
+    func permitsPresentationLease(_ id: UUID, profile: ObjectIdentifier) -> Bool
     func closeLease(_ id: UUID)
 }
 @MainActor public final class EngineProfileLease<Profile: EngineProfileObject> {
@@ -80,6 +93,11 @@ public struct EngineProfileDirectories: Sendable {
     }
     public var profile: Profile? {
         guard let value, owner?.permitsLease(id, profile: ObjectIdentifier(value)) == true else { return nil }
+        return value
+    }
+    /// Existing resources only. Deliberately internal: command callers use profile.
+    var presentationProfile: Profile? {
+        guard let value, owner?.permitsPresentationLease(id, profile:ObjectIdentifier(value)) == true else { return nil }
         return value
     }
     public func close() { owner?.closeLease(id); owner = nil; value = nil }
@@ -184,11 +202,11 @@ public struct EngineProfileDirectories: Sendable {
     }
     private func begin(_ key: EngineProfileKey, ticket: UUID, record: Pending) {
         var completed = false
-        let directories = directories
-        let retire: @MainActor (Profile) -> Void = { [weak self, weak provider] profile in
+        let directories = directories, authority = authority
+        let retire: @MainActor (Profile) -> Void = { [weak self, weak provider, weak authority] profile in
             if let self { self.retirePrivate(profile) }
-            else if key.isPrivate, directories.matches(profile.engineProfileState, for: key),
-                    provider?.isAvailable == true { provider?.releasePrivate(profile) }
+            else if key.isPrivate, authority?.engineIsAlive == true, provider?.isAvailable == true,
+                    directories.matches(profile.engineProfileState, for:key) { provider?.releasePrivate(profile) }
         }
         let completion: @MainActor (Result<Profile, Error>) -> Void = { [weak self] result in
             guard !completed else {
@@ -242,6 +260,18 @@ public struct EngineProfileDirectories: Sendable {
               ObjectIdentifier(profile) == identity, valid(profile, for: lease.key) else { return false }
         return true
     }
+    var presentationAuthorityVersion: UInt64? { !stopped ? authority?.authorityVersion : nil }
+    private func permitsPresentation(_ key: EngineProfileKey) -> Bool {
+        !stopped && authority?.engineIsAlive == true && provider.isPresentationAvailable && authority?.isStoragePresentable(key) == true
+    }
+    fileprivate func permitsPresentationLease(_ id: UUID, profile identity: ObjectIdentifier) -> Bool {
+        guard let version = presentationAuthorityVersion, let lease = leases[id], lease.identity == identity,
+              permitsPresentation(lease.key), let profile = ready[lease.key], ObjectIdentifier(profile) == identity,
+              valid(profile,for:lease.key), presentationAuthorityVersion == version,
+              leases[id]?.identity == identity, ready[lease.key] === profile, permitsPresentation(lease.key),
+              presentationAuthorityVersion == version else { return false }
+        return true
+    }
     fileprivate func closeLease(_ id: UUID) {
         guard let lease = leases.removeValue(forKey: id) else { return }
         if lease.key.isPrivate, let profile = ready[lease.key], ObjectIdentifier(profile) == lease.identity,
@@ -251,8 +281,10 @@ public struct EngineProfileDirectories: Sendable {
         sweepOrphans()
     }
     private func retirePrivate(_ profile: Profile) {
-        let state = profile.engineProfileState, identity = ObjectIdentifier(profile)
+        let identity = ObjectIdentifier(profile)
         orphans.removeValue(forKey: identity)
+        guard authority?.engineIsAlive == true, provider.isPresentationAvailable else { retired.removeValue(forKey:identity); return }
+        let state = profile.engineProfileState
         guard state.isPrivate, !state.isDestroyed, let scope = directories.scope(of: state) else {
             retired.removeValue(forKey: identity); return
         }
@@ -267,7 +299,7 @@ public struct EngineProfileDirectories: Sendable {
         }
         retired[identity] = profile
         if provider.isAvailable { provider.releasePrivate(profile) }
-        if profile.engineProfileState.isDestroyed { retired.removeValue(forKey: identity) }
+        if authority?.engineIsAlive == true, provider.isPresentationAvailable, profile.engineProfileState.isDestroyed { retired.removeValue(forKey: identity) }
     }
     private func sweepOrphans() {
         for (_, entry) in Array(orphans) { retirePrivate(entry.profile) }
@@ -275,13 +307,14 @@ public struct EngineProfileDirectories: Sendable {
     /// Call after native window closure, including engine-owned windows, and
     /// before shutdown. A void engine release request is not proof of erasure.
     public func reconcileRetiredProfiles() {
+        guard authority?.engineIsAlive == true, provider.isPresentationAvailable else { return }
         for (identity, profile) in Array(retired) {
             let state = profile.engineProfileState
             guard state.isPrivate, !state.isDestroyed, directories.scope(of: state) != nil else {
                 retired.removeValue(forKey: identity); continue
             }
             if provider.isAvailable { provider.releasePrivate(profile) }
-            if profile.engineProfileState.isDestroyed { retired.removeValue(forKey: identity) }
+            if authority?.engineIsAlive == true, provider.isPresentationAvailable, profile.engineProfileState.isDestroyed { retired.removeValue(forKey: identity) }
         }
     }
     /// Eviction is not deletion. UI retirement must close every regular/private

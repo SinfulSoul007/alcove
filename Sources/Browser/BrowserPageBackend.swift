@@ -25,20 +25,44 @@ struct BrowserBoundPage {
     let backend: any BrowserPageBackend
     let metadata: BrowserPageMetadata
 }
+struct BrowserBoundPagePresentation {
+    let binding: StoredPageBinding
+    let view: NSView
+    let window: NSWindow?
+    let initialParent: NSView?
+    init(binding:StoredPageBinding,view:NSView,window:NSWindow? = nil,initialParent:NSView? = nil) {
+        self.binding = binding; self.view = view; self.window = window; self.initialParent = initialParent
+    }
+}
 struct BrowserPageFields: OptionSet, Sendable {
     let rawValue: UInt8
     static let title = Self(rawValue: 1 << 0)
     static let address = Self(rawValue: 1 << 1)
     static let favicon = Self(rawValue: 1 << 2)
     static let state = Self(rawValue: 1 << 3)
+    /// Requery presentation only; carries no metadata or command authority.
+    static let presentation = Self(rawValue: 1 << 4)
 }
 @MainActor protocol BrowserPageSource: AnyObject {
     var engine: BrowserPageEngine { get }
     var isPrivate: Bool { get }
+    /// Pure monotonic stamp; advance synchronously when display scope, binding,
+    /// native view or owning window changes. No native queries in this getter.
+    var presentationVersion: UInt64 { get }
     func hasOwner(_ ownerID: UUID) -> Bool
     func resolve(tabID: UUID, profileID: UUID, ownerID: UUID) -> BrowserBoundPage?
     func isCurrent(_ binding: StoredPageBinding) -> Bool
+    func presentation(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPagePresentation?
+    func isPresentable(_ binding:StoredPageBinding) -> Bool
     func observe(_ callback: @escaping @MainActor (StoredPageBinding,BrowserPageFields) -> Void) -> UUID
     func removeObserver(_ token: UUID)
     func refresh()
+}
+extension BrowserPageSource {
+    func presentation(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPagePresentation? {
+        guard let page = resolve(tabID:tabID,profileID:profileID,ownerID:ownerID), let view = page.backend.nativeView,
+              isCurrent(page.binding) else { return nil }
+        return BrowserBoundPagePresentation(binding:page.binding,view:view)
+    }
+    func isPresentable(_ binding:StoredPageBinding) -> Bool { isCurrent(binding) }
 }
