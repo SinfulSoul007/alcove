@@ -49,6 +49,11 @@ run_native_window_request_checks() {
     "$MANUAL/native-window-request-checks"
 }
 if [[ "${1:-}" == "engine-native-window-test" ]]; then run_native_window_request_checks; exit; fi
+run_stored_page_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineStoredPageChecks.swift -o "$MANUAL/stored-page-checks"
+    "$MANUAL/stored-page-checks"
+}
+if [[ "${1:-}" == "stored-page-test" ]]; then run_stored_page_checks; exit; fi
 run_page_backend_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/PageBackendChecks.swift -o "$MANUAL/page-backend-checks"
     "$MANUAL/page-backend-checks"
@@ -94,6 +99,11 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+run_browser_stored_page_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/BrowserStoredPageChecks.swift -o "$MANUAL/browser-stored-page-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-stored-page-checks"; fi
+}
+if [[ "${1:-}" == "stored-page-source-test" ]]; then run_browser_stored_page_checks "$@"; exit; fi
 run_page_backend_native_checks() {
     local result=0
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/PageBackendNativeChecks.swift -o "$MANUAL/page-backend-native-checks"
@@ -816,6 +826,8 @@ if [[ "${1:-}" == "profile-store-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "test" ]]; then
+    run_stored_page_checks
+    run_browser_stored_page_checks
     run_native_window_request_checks
     run_engine_application_checks
     run_engine_window_checks
