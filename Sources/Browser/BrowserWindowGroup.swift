@@ -109,7 +109,7 @@ final class BrowserWindowGroup {
         let store: BrowserStore
         if root.windowGroupID == nil && popupProfileID == nil { store = root }
         else {
-            store = BrowserStore(dataRoot: root.sessionURL.deletingLastPathComponent(),
+            store = BrowserStore(pageEngine:root.pageEngine,dataRoot: root.sessionURL.deletingLastPathComponent(),
                                  metadataKeyAccess: root.metadataKeyAccess, windowGroup: self)
         }
         store.windowGroupID = id

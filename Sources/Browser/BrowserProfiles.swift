@@ -22,9 +22,10 @@ final class ProfileDataOperations: ObservableObject {
 }
 
 enum ProfileError: LocalizedError {
-    case privateMode, locked, missing, pending, inUse, defaultProfile, busy, pagesClosing
+    case privateMode, locked, missing, pending, inUse, defaultProfile, busy, pagesClosing, wrongEngine
     var errorDescription: String? {
         switch self {
+        case .wrongEngine: return "This operation is unavailable for this browser engine."
         case .privateMode: return "Profiles are managed in a normal window."
         case .locked: return "Unlock local data before changing profiles."
         case .missing: return "This profile no longer exists."
@@ -46,6 +47,7 @@ extension BrowserStore {
             catch {if attempt == 49 {throw error};try await Task.sleep(for:.milliseconds(100))}
         }
     }) async throws {
+        guard pageEngine == .webKit else { throw ProfileError.wrongEngine }
         guard !isPrivate else { throw ProfileError.privateMode }
         guard !isShuttingDown else { throw CancellationError() }
         let writer = metadataWriter
@@ -110,6 +112,7 @@ extension BrowserStore {
     func clearProfileData(_ id: UUID, removeData: @escaping @MainActor (WKWebsiteDataStore) async throws -> Void = { dataStore in
         await withCheckedContinuation { continuation in dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { continuation.resume() } }
     }) async throws {
+        guard pageEngine == .webKit else { throw ProfileError.wrongEngine }
         guard !isShuttingDown else { throw CancellationError() }
         let writer = metadataWriter
         if writer !== self {
@@ -385,6 +388,7 @@ extension BrowserStore {
         return true
     }
     func websiteDataStore(forProfile id: UUID) -> WKWebsiteDataStore {
+        precondition(pageEngine == .webKit,"WebKit website storage requires a WebKit store")
         if let privateDataStore { return privateDataStore }
         guard let profile = profiles.first(where: { $0.id == id }), !profileUnavailable(id),
               id != BrowserProfile.zeroID, persistedProfileIDs.contains(id) else {

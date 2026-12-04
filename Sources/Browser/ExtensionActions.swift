@@ -58,6 +58,7 @@ extension BrowserStore {
     var extensionStagingRoot:URL { sessionURL.deletingLastPathComponent().appendingPathComponent("ExtensionStaging",isDirectory:true) }
     func extensionRecords(profileID:UUID) -> [BrowserExtensionRecord] { library(for:profileID).extensions ?? [] }
     private func requireExtensionEdits(_ profileID:UUID) throws -> BrowserProfile {
+        guard pageEngine == .webKit else { throw ProfileError.wrongEngine }
         guard !isShuttingDown else { throw CancellationError() }
         guard !isPrivate else { throw ProfileError.privateMode }
         guard savingEnabled, vault != nil, let metadataOwnership else { throw ProfileError.locked }
@@ -174,6 +175,7 @@ extension BrowserStore {
     }
     /// Used during extension startup/repair before native contexts are loaded.
     @discardableResult func reconcileExtensionPackages() async throws -> Int {
+        guard pageEngine == .webKit else { throw ProfileError.wrongEngine }
         guard !isShuttingDown else {throw CancellationError()}
         guard !isPrivate else {throw ProfileError.privateMode}
         guard savingEnabled, vault != nil, let metadataOwnership else {throw ProfileError.locked}

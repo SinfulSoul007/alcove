@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Owns only its presented page, never Chrome's window/content/delegate.
 @MainActor final class NativePageHost: NSView {
-    private struct Mount { weak var host: NativePageHost? }
+    private struct Mount { weak var host: NativePageHost?; weak var view: NSView? }
     private static var mounts: [ObjectIdentifier:Mount] = [:]
     private weak var mountedView: NSView?
     private var presentation: BrowserPagePresentation?
@@ -55,7 +55,7 @@ import SwiftUI
             fitContent()
             if intent == original, presentation.isCurrent(version:version) { return true }
         }
-        Self.mounts = Self.mounts.filter { $0.value.host != nil }
+        Self.mounts = Self.mounts.filter { $0.value.host != nil && $0.value.view != nil }
         guard let presentation, let snapshot = presentation.resolveSnapshot(), intent == original else {
             if intent == original { clearOwnedContent() }; return false
         }
@@ -74,7 +74,7 @@ import SwiftUI
               case let current = currentSnapshot.page, current.binding == page.binding,
               current.view === view, canMount(current), intent == original,
               Self.mounts[key]?.host == nil || Self.mounts[key]?.host === self else { return false }
-        Self.mounts[key] = Mount(host:self); mountedView = view
+        Self.mounts[key] = Mount(host:self,view:view); mountedView = view
         view.translatesAutoresizingMaskIntoConstraints = true; view.autoresizingMask = [.width,.height]
         addSubview(view)
         guard intent == original, mountedView === view, view.superview === self,

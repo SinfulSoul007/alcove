@@ -62,7 +62,7 @@ extension BrowserExtensionHosting {
 
 extension BrowserStore {
     func ensureExtensionHost() -> (any BrowserExtensionHosting)? {
-        guard !isShuttingDown else {return nil}
+        guard pageEngine == .webKit, !isShuttingDown else {return nil}
         if let extensionHosting {return extensionHosting}
         let writer = metadataWriter
         if writer !== self { return writer.ensureExtensionHost() }
@@ -73,6 +73,7 @@ extension BrowserStore {
         let host=UnavailableBrowserExtensionHost(owner:self);extensionHosting=host;return host
     }
     func configureExtensions(_ configuration:WKWebViewConfiguration,profileID:UUID?) {
+        guard pageEngine == .webKit else { return }
         BrowserWebPreferences.enableIdleCallbacks(in:configuration.preferences)
         if let privateUserContentController {configuration.userContentController = privateUserContentController}
         if #available(macOS 15.4,*) {configuration.webExtensionController = nil}
@@ -80,6 +81,7 @@ extension BrowserStore {
         host.configure(configuration,profileID:profileID)
     }
     func prepareExtensions(profileID:UUID) async throws {
+        guard pageEngine == .webKit else { throw ProfileError.wrongEngine }
         guard !isShuttingDown else {throw ExtensionHostError.closed}
         guard !profileUnavailable(profileID), let host = ensureExtensionHost() else {
             if #available(macOS 15.4,*) {throw ProfileError.locked}
