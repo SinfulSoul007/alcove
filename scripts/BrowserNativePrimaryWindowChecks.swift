@@ -2,7 +2,7 @@ import AppKit
 import CryptoKit
 import BrowserCore
 
-@MainActor private final class PrimaryFixtureWindowDelegate: NSObject, NSWindowDelegate {
+@MainActor final class PrimaryFixtureWindowDelegate: NSObject, NSWindowDelegate {
     var shouldClose: (@MainActor (NSWindow) -> Bool)?
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         EngineNativeEvents.perform { shouldClose?(sender) ?? true }
@@ -55,7 +55,7 @@ import BrowserCore
 private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTimeout }
 
 /// A real AppKit window with opaque engine-owned content/delegate. No Chromium.
-@MainActor private final class PrimaryFixtureProvider: BrowserPrimaryWindowProviding {
+@MainActor final class PrimaryFixtureProvider: BrowserPrimaryWindowProviding {
     @MainActor final class Entry {
         let window: NSWindow, store: BrowserStore, content: NSView, foreign: NSView
         let delegate = PrimaryFixtureWindowDelegate()
