@@ -63,3 +63,14 @@ The separate full tab-lifecycle run `47324115804` is still required for its own
 source snapshot; it does not include this later UI change. Native Chromium
 startup, navigation/services, original uBlock and marketplace installation,
 genuine runtime distribution and the remaining public-release gates stay open.
+
+The ordinary push CI for the earlier native checkpoint, [run
+47329306940](https://github.com/SinfulSoul007/alcove/actions/runs/47329306940),
+has completed its named **Sidebar actual content motion** jobs with 35 passes
+and five failures out of 40 on each OS. The failures concern bottom-inset paint
+while hiding, and right/bottom document-pixel alignment while hiding and showing.
+That source is `dec706b0047f144d0c45f987675d6dcc95bf29f7`, before this folder fix.
+Those failed release gates remain visible; static sidebar results cannot clear
+them. The ordinary push CI for this folder checkpoint is run `47334906365` and
+was still queued when recorded. These runs are distinct from the focused sidebar
+checks above.
