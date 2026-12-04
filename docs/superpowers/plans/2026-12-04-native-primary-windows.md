@@ -77,6 +77,17 @@
 - [x] Compile the complete actual Chromium consumer against authenticated engine
   inputs using `scripts/verify-chromium-page-backend.py`, expecting all3 stages0
   and all new consumer sources included/unchanged; never execute it on host.
-- [ ] Request one fresh whole-change review, address material findings with
+- [x] Request one fresh whole-change review, address material findings with
   observed RED→GREEN, verify, commit/push and authenticate exact CI artifacts.
   Record remaining native/browser/runtime/release gates without a completion claim.
+
+Development checkpoint: `b7aabdbac47091e68a87ed03f0e14004a3861921` pushed to
+`feature/chromium-primary-windows` and exact remote SHA verified. Three material
+review findings reproduced as eight failures, then passed in one fix pass.
+Authenticated qualification combines unchanged-production Core/native compiler
+CI 47360807943 with final source/WebKit/fullscreen CI 47361732349: each OS
+325 Core + 163 source + 15 WebKit + 15 fullscreen assertions, and all three
+actual native compiler/link stages with 167 consumer sources/220 inputs. The VM
+independently passed 163/0. This completes this component's plan; native runtime,
+full-browser and release qualification remain separate work. See the scoped
+verification record in `docs/verification/2026-12-04-native-primary-windows.md`.

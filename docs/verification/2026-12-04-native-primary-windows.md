@@ -1,6 +1,8 @@
 # Native primary-window integration
 
-Development branch: `feature/chromium-primary-windows`. The public entry remains
+Implementation `b7aabdbac47091e68a87ed03f0e14004a3861921` is pushed to
+`feature/chromium-primary-windows`; its exact remote SHA was verified.
+The public entry remains
 WebKit. This component connects the existing AppDelegate's normal, private and
 restored primary-window orchestration to an injected native-window provider.
 The actual Chromium provider creates the already qualified profile-free startup
