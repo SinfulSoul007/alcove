@@ -57,8 +57,10 @@ extension BrowserStore {
         guard pageSource === source, pageSourceOwnerID == ownerID, pageSourceAttachmentID == attachmentID, acceptsNewRuntimeWork,
               BrowserNativeWindowHost.currentOwner(for:self).map({ $0 == ownerID }) ?? true else { throw BrowserPageSourceError.unavailable }
         revision += 1
+        scheduleNativePages()
     }
     func detachPageSource() {
+        cancelNativePageWork()
         let previous = pageSource, token = pageSourceObservation
         pageSource = nil; pageSourceOwnerID = nil; pageSourceAttachmentID = nil; pageSourceObservation = nil
         if let previous, let token { previous.removeObserver(token) }

@@ -57,8 +57,16 @@ struct BrowserPageFields: OptionSet, Sendable {
     func observe(_ callback: @escaping @MainActor (StoredPageBinding,BrowserPageFields) -> Void) -> UUID
     func removeObserver(_ token: UUID)
     func refresh()
+    func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding
+    func selectPage(_ binding:StoredPageBinding) -> Bool
+    func retirePage(tabID:UUID,profileID:UUID,ownerID:UUID,
+                    completion:@escaping @MainActor (PageRetirementResult) -> Void) -> Bool
 }
 extension BrowserPageSource {
+    func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }
+    func selectPage(_ binding:StoredPageBinding) -> Bool { false }
+    func retirePage(tabID:UUID,profileID:UUID,ownerID:UUID,
+                    completion:@escaping @MainActor (PageRetirementResult) -> Void) -> Bool { false }
     func presentation(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPagePresentation? {
         guard let page = resolve(tabID:tabID,profileID:profileID,ownerID:ownerID), let view = page.backend.nativeView,
               isCurrent(page.binding) else { return nil }

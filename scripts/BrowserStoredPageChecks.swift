@@ -242,6 +242,7 @@ import BrowserCore
         try runNativePageHostChecks(root:root.appendingPathComponent("native-host"),key:key,check:check)
         try await runBrowserNativeRootChecks(root:root.appendingPathComponent("native-root"),key:key,check:check)
         try await runNativeWindowRootReviewChecks(root:root.appendingPathComponent("native-root-review"),key:key,check:check)
+        try await runBrowserNativeTabChecks(root:root.appendingPathComponent("native-tabs"),key:key,check:check)
         print("\(checks) browser-source checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }
