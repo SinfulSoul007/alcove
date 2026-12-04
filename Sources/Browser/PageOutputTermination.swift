@@ -43,6 +43,14 @@ typealias PageOutputQuitPresenter = (Int, @escaping (PageOutputQuitChoice) -> Vo
         }
         return true
     }
+    /// The engine may cancel after this host has already agreed to quit.
+    /// Revoke only the choice; accepted file writes keep their own lifetime.
+    func cancelDecision() {
+        guard let current = attempt else { return }
+        attempt = nil
+        current.delay?.cancel(); current.delay = nil
+        dismiss(current)
+    }
     private func dismiss(_ current: Attempt) {
         current.presentationID = nil
         let cancellation = current.cancellation; current.cancellation = nil
