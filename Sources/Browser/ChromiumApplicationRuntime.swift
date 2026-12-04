@@ -50,6 +50,13 @@ enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyIn
         if let startupFailure { throw startupFailure }
         return result
     }
+    func createStartupWindow(isPrivate: Bool, contentRect: NSRect) throws -> ChromiumWindowRuntime {
+        guard inRunLoop, application.engineIsReady, let engine, ArdiaCoreEngine.shared === engine else { throw ChromiumApplicationError.unavailable }
+        let session = try application.createStartupWindow(isPrivate:isPrivate) {
+            try ChromiumWindowSurface(engine:engine,authority:self.application,contentRect:contentRect)
+        }
+        return ChromiumWindowRuntime(session)
+    }
     func createWindow(binding: EngineWindowBinding, contentRect: NSRect) async throws -> ChromiumWindowRuntime {
         guard inRunLoop, application.engineIsReady, let engine else { throw ChromiumApplicationError.unavailable }
         let session = try await application.createWindow(binding: binding) {

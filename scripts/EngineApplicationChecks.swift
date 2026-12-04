@@ -262,6 +262,171 @@ enum StartupFixtureError: Error { case failed }
         check(cancelledApp.windows.isEmpty && cancelledProfiles.released.count == 1,
               "A cancelled creation releases its owner only on confirmed close")
         cancelledApp.runReturned()
+        let startupApp = try Application(root:root), startupProfiles = WindowProfiles(root)
+        var startupFactoryCalls = 0
+        func startupSurface() -> WindowSurface { startupFactoryCalls += 1; return WindowSurface() }
+        do { _ = try startupApp.createStartupWindow(isPrivate:false,makeSurface:startupSurface); check(false,"Startup UI waits for actual engine readiness") }
+        catch { check(startupFactoryCalls == 0,"Startup UI waits for actual engine readiness") }
+        try startupApp.begin(role:.browser)
+        _ = try startupApp.engineDidStart { authority in
+            startupProfiles.authority = authority
+            return try EngineProfilePool(provider:startupProfiles,authority:authority,root:root)
+        }
+        let startup = try startupApp.createStartupWindow(isPrivate:false,makeSurface:startupSurface)
+        let startupOwner = startup.pageBackendOwnerID
+        check(startupApp.windows.first === startup && startup.phase == .open && !startup.isPrivate,
+              "Startup UI receives an owned normal window before profile metadata")
+        check(startupProfiles.regular.isEmpty && startupProfiles.privates.isEmpty && startupProfiles.pending.isEmpty && startup.activePage == nil,
+              "Empty startup touches no normal or private profile and creates no page")
+        do { try await startup.bind(binding); check(false,"Startup cannot bind guessed or unregistered profile storage") }
+        catch { check(startupProfiles.regular.isEmpty,"Startup cannot bind guessed or unregistered profile storage") }
+        try startupApp.setRegisteredStorage([storage])
+        do { try await startup.bind(EngineWindowBinding(profileID:UUID(),key:privateKey)); check(false,"Startup privacy remains immutable when metadata arrives") }
+        catch { check(startupProfiles.privates.isEmpty,"Startup privacy remains immutable when metadata arrives") }
+        try await startup.bind(binding)
+        let startupPage = startup.createBlank(profileID:binding.profileID,foreground:true)!
+        check(startup.pageBackendOwnerID == startupOwner && startup.context(for:startupPage)?.profileID == binding.profileID && startupApp.windows.first === startup,
+              "Exact later binding opens a page in the same startup window and owner")
+        check(startupApp.requestQuit() && startupApp.windows.first === startup,"Pending quit retains startup-window ownership")
+        let factoriesBeforeQuit = startupFactoryCalls
+        do { _ = try startupApp.createStartupWindow(isPrivate:false,makeSurface:startupSurface); check(false,"Pending quit blocks new startup windows") }
+        catch { check(startupFactoryCalls == factoriesBeforeQuit,"Pending quit blocks new startup windows") }
+        check(startupApp.quitCancelled() && startup.context(for:startupPage)?.ownerID == startupOwner,
+              "Cancelled quit restores the startup window's same page authority")
+        EngineNativeEvents.perform {
+            do { _ = try startupApp.createStartupWindow(isPrivate:false,makeSurface:startupSurface); check(false,"Startup creation cannot mutate native windows inside engine delivery") }
+            catch { check(startupFactoryCalls == factoriesBeforeQuit,"Startup creation cannot mutate native windows inside engine delivery") }
+        }
+        let privateStartup = try startupApp.createStartupWindow(isPrivate:true,makeSurface:startupSurface)
+        let privateStartupOwner = privateStartup.pageBackendOwnerID
+        check(privateStartup.isPrivate && startupProfiles.privates.isEmpty,
+              "Private startup creates no regular fallback or private profile")
+        do { try await privateStartup.bind(binding); check(false,"A private startup window refuses normal profile bindings") }
+        catch { check(startupProfiles.privates.isEmpty,"A private startup window refuses normal profile bindings") }
+        try await privateStartup.bind(EngineWindowBinding(profileID:binding.profileID,key:privateKey))
+        let privateStartupPage = privateStartup.createBlank(profileID:binding.profileID,foreground:true)!
+        check(privateStartup.pageBackendOwnerID == privateStartupOwner && privateStartup.context(for:privateStartupPage)?.isPrivate == true,
+              "Private startup binds only the explicitly supplied registered private parent")
+        privateStartup.surface.cancelsCloseSynchronously = true
+        check(privateStartup.requestClose() && privateStartup.phase == .open && startupApp.windows.contains(where:{$0 === privateStartup}) && startupProfiles.released.isEmpty,
+              "Cancelled startup-window close retains the same owner and private lease")
+        privateStartup.surface.confirmClose()
+        check(!startupApp.windows.contains(where:{$0 === privateStartup}) && startupProfiles.released.count == 1,
+              "Confirmed startup-window close finally releases private ownership")
+        let emptyClosing = try startupApp.createStartupWindow(isPrivate:false,makeSurface:startupSurface)
+        check(emptyClosing.closeCurrentOrWindow() && emptyClosing.phase == .closing && startupApp.windows.contains(where:{$0 === emptyClosing}),
+              "Closing an empty startup window requests native close and retains ownership")
+        emptyClosing.surface.confirmClose()
+        do { try await emptyClosing.bind(binding); check(false,"Late metadata cannot revive a closed startup window") }
+        catch { check(emptyClosing.phase == .closed,"Late metadata cannot revive a closed startup window") }
+        startup.surface.confirmClose()
+        check(startupApp.windows.isEmpty && startupApp.engineIsReady,"Last startup-window close leaves the browser engine running")
+        let interruptedStartupSurface = WindowSurface()
+        do {
+            _ = try startupApp.createStartupWindow(isPrivate:false) {
+                _ = startupApp.requestQuit(); return interruptedStartupSurface
+            }
+            check(false,"Reentrant quit during startup construction cannot return an unowned window")
+        } catch {
+            check(startupApp.windows.count == 1 && interruptedStartupSurface.eventHandler != nil && interruptedStartupSurface.closeRequests == 1,
+                  "Reentrant quit during startup construction cannot return an unowned window")
+        }
+        interruptedStartupSurface.eventHandler?(.closeCancelled)
+        _ = startupApp.quitCancelled()
+        check(startupApp.windows.first?.phase == .open,"Interrupted startup close cancellation preserves its owned native session")
+        interruptedStartupSurface.confirmClose()
+        let lateStorage = UUID()
+        let delayedBinding = EngineWindowBinding(profileID:UUID(),key:EngineProfileKey(storageID:lateStorage,isPrivate:false))
+        try startupApp.setRegisteredStorage([storage,lateStorage]); startupProfiles.delayed = true
+        let waitingStartup = try startupApp.createStartupWindow(isPrivate:false,makeSurface:startupSurface)
+        let pendingMetadata = Task { @MainActor in try await waitingStartup.bind(delayedBinding) }
+        await wait { startupProfiles.pending.count == 1 }
+        check(waitingStartup.requestClose(),"Closing startup UI cancels its delayed metadata bind")
+        do { try await pendingMetadata.value; check(false,"Pending startup binding returns without waiting for a late native profile") }
+        catch { check(waitingStartup.phase == .closing,"Pending startup binding returns without waiting for a late native profile") }
+        waitingStartup.surface.confirmClose()
+        let lateProfile = WindowProfile(try EngineProfileDirectories(root:root).url(for:delayedBinding.key))
+        startupProfiles.pending[0].1(.success(lateProfile))
+        await Task.yield()
+        check(waitingStartup.phase == .closed && waitingStartup.activePage == nil && waitingStartup.surface.nativePages.isEmpty && startupApp.windows.isEmpty,
+              "Late native profile delivery cannot revive closed startup UI or create a page")
+        startupProfiles.delayed = false
+        let cancelledStartupSurface = WindowSurface()
+        let cancelledStartup = Task { @MainActor in
+            try startupApp.createStartupWindow(isPrivate:false) {
+                withUnsafeCurrentTask { $0?.cancel() }; return cancelledStartupSurface
+            }
+        }
+        do { _ = try await cancelledStartup.value; check(false,"Cancellation during startup construction retains its physical close owner") }
+        catch { check(startupApp.windows.count == 1 && cancelledStartupSurface.closeRequests == 1 && cancelledStartupSurface.eventHandler != nil,
+                      "Cancellation during startup construction retains its physical close owner") }
+        cancelledStartupSurface.confirmClose()
+        check(startupApp.windows.isEmpty,"Confirmed close cleans up cancelled startup construction")
+        let foreignStartupSurface = WindowSurface(); foreignStartupSurface.eventHandler = { _ in }
+        do { _ = try startupApp.createStartupWindow(isPrivate:false) { foreignStartupSurface }; check(false,"Startup creation cannot adopt another owner's native surface") }
+        catch { check(startupApp.windows.isEmpty && foreignStartupSurface.closeRequests == 0 && foreignStartupSurface.eventHandler != nil,
+                      "Startup creation cannot adopt another owner's native surface") }
+        _ = startupApp.engineWillShutDown()
+        let beforeStoppedFactory = startupFactoryCalls
+        do { _ = try startupApp.createStartupWindow(isPrivate:false,makeSurface:startupSurface); check(false,"Stopped engine refuses startup creation without touching native windows") }
+        catch { check(startupFactoryCalls == beforeStoppedFactory && startupApp.windows.isEmpty,"Stopped engine refuses startup creation without touching native windows") }
+        startupApp.runReturned()
+        let helperStartup = try Application(root:root); try helperStartup.begin(role:.helper)
+        do { _ = try helperStartup.createStartupWindow(isPrivate:false,makeSurface:startupSurface); check(false,"Helpers never create startup UI") }
+        catch { check(startupFactoryCalls == beforeStoppedFactory,"Helpers never create startup UI") }
+        helperStartup.runReturned()
+        let stoppingStartupApp = try Application(root:root), stoppingStartupProfiles = WindowProfiles(root)
+        try stoppingStartupApp.begin(role:.browser)
+        _ = try stoppingStartupApp.engineDidStart { authority in
+            stoppingStartupProfiles.authority = authority
+            return try EngineProfilePool(provider:stoppingStartupProfiles,authority:authority,root:root)
+        }
+        let stoppingStartupSurface = WindowSurface()
+        do {
+            _ = try stoppingStartupApp.createStartupWindow(isPrivate:false) {
+                _ = stoppingStartupApp.engineWillShutDown(); return stoppingStartupSurface
+            }
+            check(false,"Engine shutdown during startup construction revokes ownership without native close")
+        } catch {
+            check(stoppingStartupApp.windows.isEmpty && stoppingStartupSurface.eventHandler == nil && stoppingStartupSurface.closeRequests == 0,
+                  "Engine shutdown during startup construction revokes ownership without native close")
+        }
+        stoppingStartupApp.runReturned()
+        let registeringStartupApp = try Application(root:root), registeringProfiles = WindowProfiles(root)
+        try registeringStartupApp.begin(role:.browser)
+        _ = try registeringStartupApp.engineDidStart { authority in
+            registeringProfiles.authority = authority
+            return try EngineProfilePool(provider:registeringProfiles,authority:authority,root:root)
+        }
+        var registeredDuringStartup = false
+        let registrationObserver = registeringStartupApp.observe {
+            guard !registeredDuringStartup, !registeringStartupApp.windows.isEmpty else { return }
+            registeredDuringStartup = true
+            try? registeringStartupApp.setRegisteredStorage([storage])
+        }
+        let registeringSurface = WindowSurface()
+        let registeredWindow = try? registeringStartupApp.createStartupWindow(isPrivate:false) { registeringSurface }
+        check(registeredDuringStartup && registeredWindow?.phase == .open && registeringSurface.closeRequests == 0 && registeringStartupApp.windows.count == 1,
+              "Metadata registration during startup tracking preserves the healthy native window")
+        check(registeringProfiles.regular.isEmpty && registeringProfiles.privates.isEmpty,
+              "Metadata registration alone never loads a startup profile")
+        registeringStartupApp.removeObserver(registrationObserver)
+        registeringSurface.confirmClose()
+        let unavailableStartupSurface = WindowSurface(); unavailableStartupSurface.isAvailable = false
+        do {
+            _ = try registeringStartupApp.createStartupWindow(isPrivate:false) { unavailableStartupSurface }
+            check(false,"An unavailable startup surface cannot be returned to UI")
+        } catch { check(true,"An unavailable startup surface cannot be returned to UI") }
+        check(registeringStartupApp.engineIsReady && registeringStartupApp.windows.count == 1 && unavailableStartupSurface.eventHandler != nil && unavailableStartupSurface.closeRequests == 0,
+              "An unavailable nonclosed startup surface retains its physical close owner")
+        if let unavailable = registeringStartupApp.windows.first {
+            do { try await unavailable.bind(binding); check(false,"Failed startup UI cannot attach late metadata") }
+            catch { check(unavailable.phase == .closing,"Failed startup UI cannot attach late metadata") }
+        } else { check(false,"Failed startup UI cannot attach late metadata") }
+        unavailableStartupSurface.isAvailable = true; unavailableStartupSurface.confirmClose()
+        check(registeringStartupApp.windows.isEmpty && unavailableStartupSurface.eventHandler == nil,
+              "Confirmed native closure cleans up a previously unavailable startup surface")
+        registeringStartupApp.runReturned()
         print("\(checks) startup checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }

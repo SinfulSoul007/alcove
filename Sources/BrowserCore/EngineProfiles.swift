@@ -132,6 +132,14 @@ extension EngineProfileProvider {
     public func hasOwner(_ owner: any EngineProfileAuthority, root: URL) -> Bool {
         !stopped && authority === owner && directories.root == root.standardizedFileURL
     }
+    /// Readiness without choosing or accessing any profile. A startup window
+    /// may exist while saved metadata has not supplied its storage keys yet.
+    var isReadyForWindowCreation: Bool {
+        guard !stopped, let authority, authority.engineIsReady, provider.isAvailable,
+              !stopped, authority.engineIsReady else { return false }
+        return true
+    }
+    var hasLiveEngineAuthority: Bool { authority?.engineIsAlive == true }
     private func requireAvailable(_ key: EngineProfileKey) throws {
         guard !stopped else { throw EngineProfileError.closed }
         guard provider.isAvailable, authority?.engineIsReady == true else { throw EngineProfileError.unavailable }

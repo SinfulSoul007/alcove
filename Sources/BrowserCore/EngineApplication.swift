@@ -90,6 +90,16 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
         for window in windows { window.engineStopped() }
         pool = nil
     }
+    public func createStartupWindow(isPrivate: Bool, makeSurface: @MainActor () throws -> Surface) throws -> Session {
+        guard engineIsReady, let pool, !EngineNativeEvents.isDelivering else { throw EngineApplicationError.unavailable }
+        let session = try Session.createStartup(isPrivate:isPrivate,pool:pool,
+                                                onCreated:{ self.track($0) },makeSurface:makeSurface)
+        do {
+            try Task.checkCancellation()
+            guard engineIsReady, self.pool === pool, session.phase == .open else { throw EngineApplicationError.unavailable }
+            return session
+        } catch { retireUnreturned(session); throw error }
+    }
     public func createWindow(binding: EngineWindowBinding, makeSurface: @MainActor () throws -> Surface) async throws -> Session {
         guard engineIsReady, let pool else { throw EngineApplicationError.unavailable }
         // Session.create owns retirement when it throws; only retire a session

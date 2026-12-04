@@ -111,12 +111,33 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
     private var selectionTask: Task<Void, Never>?
     private var selectionWorkVersion: UInt64?
 
-    private init(surface: Surface, pool: EngineProfilePool<Provider>, binding: EngineWindowBinding, lease: EngineProfileLease<Profile>) {
-        self.surface = surface; self.pool = pool; isPrivate = binding.key.isPrivate
-        bindings[binding.profileID] = Binding(value: binding, lease: lease); activeProfileID = binding.profileID
+    private init(surface: Surface, pool: EngineProfilePool<Provider>, isPrivate: Bool, binding: Binding? = nil) {
+        self.surface = surface; self.pool = pool; self.isPrivate = isPrivate
+        if let binding {
+            bindings[binding.value.profileID] = binding; activeProfileID = binding.value.profileID
+        }
         // Keep leases alive with the actual window even if a UI caller drops
         // its reference. Confirmed close/engine-stop clears this lifetime link.
         surface.eventHandler = { event in self.receive(event) }
+    }
+    /// Mount startup UI without loading a guessed profile or creating a page.
+    /// Bind exact metadata-backed profiles later on this same physical owner.
+    public static func createStartup(isPrivate: Bool, pool: EngineProfilePool<Provider>,
+                                     onCreated: (@MainActor (EngineWindowSession) -> Void)? = nil,
+                                     makeSurface: @MainActor () throws -> Surface) throws -> EngineWindowSession {
+        try Task.checkCancellation()
+        guard !EngineNativeEvents.isDelivering, pool.isReadyForWindowCreation else { throw EngineWindowError.unavailable }
+        let surface = try makeSurface()
+        guard surface.eventHandler == nil else { throw EngineWindowError.busy }
+        // Even an interrupted factory result needs a tracked close handler.
+        let session = EngineWindowSession(surface:surface,pool:pool,isPrivate:isPrivate)
+        onCreated?(session)
+        do {
+            try Task.checkCancellation()
+            guard session.phase == .open, surface.isAvailable, !surface.isClosed,
+                  pool.isReadyForWindowCreation else { throw EngineWindowError.unavailable }
+            return session
+        } catch { session.retireFailedCreation(); throw error }
     }
     public static func create(initialBinding: EngineWindowBinding, pool: EngineProfilePool<Provider>,
                               onCreated: (@MainActor (EngineWindowSession) -> Void)? = nil,
@@ -143,7 +164,8 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
             guard lease.profile != nil else { throw EngineWindowError.unavailable }
             let surface = try makeSurface()
             guard surface.eventHandler == nil else { throw EngineWindowError.busy }
-            let session = EngineWindowSession(surface: surface, pool: pool, binding: initialBinding, lease: lease)
+            let session = EngineWindowSession(surface: surface, pool: pool, isPrivate: initialBinding.key.isPrivate,
+                                              binding: Binding(value: initialBinding, lease: lease))
             created = session; onCreated?(session)
             try Task.checkCancellation()
             guard session.phase == .open, surface.isAvailable, !surface.isClosed, lease.profile != nil else { throw EngineWindowError.unavailable }
@@ -156,12 +178,20 @@ public enum EngineWindowError: Error { case unavailable, closed, busy, wrongScop
         }
     }
     private func retireFailedCreation() {
+        guard phase == .open || phase == .closing else { return }
         if EngineNativeEvents.isDelivering {
             EngineNativeEvents.scheduleAfterDelivery { [weak self] in self?.retireFailedCreation() }
             return
         }
+        guard pool.hasLiveEngineAuthority else { engineStopped(); return }
         if surface.isClosed { finish(.closed); return }
-        guard surface.isAvailable else { engineStopped(); return }
+        guard surface.isAvailable else {
+            // Unavailability does not confirm physical destruction. Keep the
+            // native handler/owner until close confirmation or engine shutdown,
+            // and reject metadata attaching to this failed construction.
+            if phase == .open { phase = .closing; cancelPending(); notifyObservers() }
+            return
+        }
         _ = requestClose()
     }
     public func bind(_ binding: EngineWindowBinding) async throws {
