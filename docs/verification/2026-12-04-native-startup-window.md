@@ -47,7 +47,11 @@ The compiler used the authenticated public header and framework at engine source
 
 ## Remaining gates
 
-Focused macOS 15/26 CI is pending for this checkpoint. Actual native constructor,
+Functional checkpoint `5d048540392b50bab209a125c2ce050866b44f13` is pushed on
+`feature/chromium-startup-window`. Its exact-source diagnostic
+`491ea0991b71646c56df2f826cfeaf20c4ee69e3` changes only the workflow.
+[Focused macOS 15/26 CI 47341323967](https://github.com/SinfulSoul007/alcove/actions/runs/47341323967)
+is pending for this checkpoint. Actual native constructor,
 visible UI, close/download decisions and runtime behavior have not been qualified
 by these model/compile results. A factory that allocates then throws retains
 responsibility for that allocation; the current native factory throws before

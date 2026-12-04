@@ -58,10 +58,15 @@
   `stored-page-test`, `engine-native-window-test` and `page-retirement-test`.
 - [x] Compile actual pinned Chromium consumer and default consumer without host
   GUI execution. Verify compiler inputs are unchanged during each invocation.
-- [ ] Request one fresh whole-change review, resolve material findings with
+- [x] Request one fresh whole-change review, resolve material findings with
   regression evidence, then commit and push a scoped development checkpoint.
 - [ ] Run the focused existing CI on macOS 15/26 and authenticate results. Record
   actual runtime and broader browser/release gates as unqualified.
 
 Expected: Foundation checks pass with no failures; compiler stages exit zero;
 focused CI confirms its own scope. No claim of live native browser qualification.
+
+Development checkpoint: `5d048540392b50bab209a125c2ce050866b44f13`, pushed on
+`feature/chromium-startup-window`. Exact-source diagnostic
+`491ea0991b71646c56df2f826cfeaf20c4ee69e3` changes only the workflow. Focused
+CI run `47341323967` is pending; the existing full regression run is not restarted.
