@@ -50,7 +50,13 @@ import BrowserCore
                           page.committedDocumentCount == document, window.isVisible, !window.isMiniaturized,
                           source.permissionPage(ticket) === page, page.committedDocumentCount == document,
                           self.entries[window] === entry, !entry.confirmedClosed, entry.runtime.session.phase == .open else { return false }
-                    return ObjectIdentifier(store.metadataWriter) == writerID && store.authorizesNativePermission(source:source,attachmentID:attachment,binding:ticket.binding)
+                    let authorized = store.authorizesNativePermission(source:source,attachmentID:attachment,binding:ticket.binding)
+                    // All potentially reentrant engine/view queries are above.
+                    // End on the original cached document/model/owner identity.
+                    return authorized && ObjectIdentifier(store.metadataWriter) == writerID &&
+                        source.permissionTicketIsCurrent(ticket,page:page) && !self.stopped &&
+                        self.runtime.application.engineIsReady && self.entries[window] === entry &&
+                        !entry.confirmedClosed && entry.runtime.session.phase == .open
                 }
                 guard current() else { return nil }
                 return EnginePermissionTarget(surface:window,isPrivate:store.isPrivate,isCurrent:current,
@@ -68,12 +74,16 @@ import BrowserCore
                                 MainActor.assumeIsolated { callback() }
                             }
                         }
+                        let mountNotification = NotificationCenter.default.addObserver(forName:NativePageHost.permissionPresentationChanged,object:nil,queue:.main) { _ in
+                            MainActor.assumeIsolated { callback() }
+                        }
                         return { [weak source,weak store,weak writer,weak application] in
                             source?.removeObserver(sourceToken); store?.removeProfileStateObserver(storeToken)
                             if let writerToken { writer?.removeProfileStateObserver(writerToken) }
                             application?.removeObserver(applicationToken)
                             ProfileDataOperations.shared.removeObserver(operationToken)
                             notifications.forEach(NotificationCenter.default.removeObserver)
+                            NotificationCenter.default.removeObserver(mountNotification)
                         }
                     })
             }

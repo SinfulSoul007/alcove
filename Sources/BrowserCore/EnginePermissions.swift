@@ -69,6 +69,12 @@ public enum EnginePermissionChoice: String, Sendable { case allow, block, dismis
             self.id = id; self.request = request; self.locate = locate
         }
     }
+    private final class Reply {
+        let id: String
+        var revoked = false
+        init(_ id:String) { self.id = id }
+    }
+    private var replies: [String:Reply] = [:]
     private let isReady: @MainActor () -> Bool, isAlive: @MainActor () -> Bool
     private let schedule: @MainActor (@escaping @MainActor () -> Void) -> Void
     private let present: @MainActor (EnginePermissionRequest,Target,@escaping @MainActor (EnginePermissionChoice) -> Void) -> Cancel?
@@ -84,21 +90,23 @@ public enum EnginePermissionChoice: String, Sendable { case allow, block, dismis
         self.isReady = isReady; self.isAlive = isAlive; self.schedule = schedule; self.present = present; self.resolve = resolve
     }
     public func receive(_ dictionary:[String:Any], locate:@escaping @MainActor () -> Target?) {
-        guard let id = EnginePermissionRequest.requestID(in:dictionary), pending[id] == nil, !terminal.contains(id) else { return }
+        guard let id = EnginePermissionRequest.requestID(in:dictionary), pending[id] == nil, replies[id] == nil, !terminal.contains(id) else { return }
         if stopped || pending.count >= 64 {
             remember(id)
-            schedule { [weak self] in guard let self,self.isAlive() else { return }; self.resolve(id,.dismiss,false) }
+            let reply = beginReply(id)
+            schedule { self.deliver(reply,.dismiss,remember:false) }
             return
         }
         let item = Pending(id:id,request:EnginePermissionRequest(dictionary:dictionary),locate:locate)
         pending[id] = item; order.append(id); reconcile()
     }
     public func dismiss(_ id:String) {
+        replies[id]?.revoked = true
         guard let item = pending[id] else { return }
         // Retire identity immediately, but presentation cleanup still leaves the
         // native delivery stack. A queued user answer can no longer grant it.
         remove(item)
-        schedule { [weak self] in self?.clean(item) }
+        schedule { Self.clean(item) }
         reconcile()
     }
     public func reconcile() {
@@ -157,23 +165,34 @@ public enum EnginePermissionChoice: String, Sendable { case allow, block, dismis
     private func remove(_ item:Pending) {
         pending.removeValue(forKey:item.id); order.removeAll { $0 == item.id }; remember(item.id)
     }
-    private func clean(_ item:Pending) {
+    private static func clean(_ item:Pending) {
         let cancel = item.dismiss, unobserve = item.unobserve
         item.dismiss = nil; item.unobserve = nil; item.target = nil
         unobserve?(); cancel?()
     }
     private func finish(_ item:Pending,_ choice:EnginePermissionChoice) {
         guard current(item) else { return }
-        let target = item.target
-        remove(item); clean(item)
+        let target = item.target, reply = beginReply(item.id)
+        remove(item); Self.clean(item)
         // Ending a native sheet/removing observations can synchronously revoke
         // the page. The final authority check must follow that teardown too.
         var result = choice
         if result != .dismiss {
-            guard isAlive() else { reconcile(); return }
+            guard isAlive() else { replies.removeValue(forKey:item.id); reconcile(); return }
             if stopped || !isReady() || target?.isCurrent() != true || stopped || !isReady() { result = .dismiss }
         }
-        if isAlive() { resolve(item.id,result,result != .dismiss && target?.isPrivate == false) }
+        deliver(reply,result,remember:result != .dismiss && target?.isPrivate == false)
         reconcile()
+    }
+    private func beginReply(_ id:String) -> Reply {
+        let reply = Reply(id); replies[id] = reply; return reply
+    }
+    private func deliver(_ reply:Reply,_ choice:EnginePermissionChoice,remember:Bool) {
+        let alive = isAlive()
+        guard replies[reply.id] === reply else { return }
+        // Keep the token through sheet teardown and the final authority/native
+        // queries. Engine dismissal can revoke it until this exact handoff.
+        replies.removeValue(forKey:reply.id)
+        if alive, !reply.revoked { resolve(reply.id,choice,remember) }
     }
 }

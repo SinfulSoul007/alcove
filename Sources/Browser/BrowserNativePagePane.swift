@@ -4,6 +4,25 @@ import SwiftUI
 
 /// Owns only its presented page, never Chrome's window/content/delegate.
 @MainActor final class NativePageHost: NSView, BrowserPageHandoffHost {
+    static let permissionPresentationChanged = Notification.Name("Alcove.NativePermissionPresentationChanged")
+    /// Verify the actual mount without refreshing it or repairing presentation.
+    /// A selected tab is insufficient when SwiftUI shows a placeholder instead.
+    static func isPresentedForPermission(_ view:NSView,identity:BrowserPagePresentationIdentity,window:NSWindow) -> Bool {
+        guard !EngineNativeEvents.isDelivering, let mount = mounts[ObjectIdentifier(view)],
+              let host = mount.host, mount.view === view, !host.updating,
+              host.mountedView === view, view.superview === host, host.cachedIdentity == identity,
+              host.presentation?.identity == identity, host.cachedWindow === window, host.requiresWindow,
+              host.window === window, view.window === window, window.isVisible, !window.isMiniaturized,
+              !host.isHiddenOrHasHiddenAncestor, !view.isHiddenOrHasHiddenAncestor,
+              !host.visibleRect.isEmpty, !view.visibleRect.isEmpty else { return false }
+        var ancestor: NSView? = view
+        while let current = ancestor { if current.alphaValue <= 0 { return false }; ancestor = current.superview }
+        return mounts[ObjectIdentifier(view)]?.host === host && host.mountedView === view &&
+            view.superview === host && host.cachedIdentity == identity && host.window === window
+    }
+    private func permissionPresentationDidChange() {
+        NotificationCenter.default.post(name:Self.permissionPresentationChanged,object:self)
+    }
     private struct Mount { weak var host: NativePageHost?; weak var view: NSView? }
     private static var mounts: [ObjectIdentifier:Mount] = [:]
     private weak var mountedView: NSView?
@@ -25,6 +44,8 @@ import SwiftUI
         intent &+= 1; self.ownerID = nil; presentation = nil; clearOwnedContent()
     }
     private func clearOwnedContent() {
+        let changed = cachedIdentity != nil || mountedView != nil
+        defer { if changed { permissionPresentationDidChange() } }
         cachedIdentity = nil; cachedVersion = nil; cachedWindow = nil; requiresWindow = false
         guard let view = mountedView else { return }; mountedView = nil
         let key = ObjectIdentifier(view)
@@ -90,12 +111,17 @@ import SwiftUI
         cache(presentation,snapshot:snapshot); fitContent(); return intent == original && presentation.isCurrent(version:snapshot.version)
     }
     private func cache(_ presentation:BrowserPagePresentation,snapshot:(page:BrowserBoundPagePresentation,version:UInt64)) {
+        let changed = cachedIdentity != presentation.identity || cachedWindow !== snapshot.page.window || cachedVersion != snapshot.version
         cachedIdentity = presentation.identity; cachedVersion = snapshot.version
         cachedWindow = snapshot.page.window; requiresWindow = snapshot.page.window != nil
+        if changed { permissionPresentationDidChange() }
     }
     private func fitContent() { if let view = mountedView, view.superview === self, view.frame != bounds { view.frame = bounds } }
-    override func layout() { super.layout(); _ = refresh(); fitContent() }
-    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); _ = refresh() }
+    override func layout() { super.layout(); _ = refresh(); fitContent(); permissionPresentationDidChange() }
+    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); _ = refresh(); permissionPresentationDidChange() }
+    override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); permissionPresentationDidChange() }
+    override func viewDidHide() { super.viewDidHide(); permissionPresentationDidChange() }
+    override func viewDidUnhide() { super.viewDidUnhide(); permissionPresentationDidChange() }
     override func hitTest(_ point:NSPoint) -> NSView? { guard refresh() else { return nil }; return super.hitTest(point) }
     override var safeAreaInsets: NSEdgeInsets { .init(top:0,left:0,bottom:0,right:0) }
 }

@@ -32,18 +32,23 @@ enum BrowserPageSourceError: Error { case unavailable, wrongScope, busy }
 
 extension BrowserStore {
     func authorizesNativePermission(source:any BrowserPageSource,attachmentID:UUID,binding:StoredPageBinding) -> Bool {
+        let writer = metadataWriter
         func model() -> Bool {
-            guard !EngineNativeEvents.isDelivering, pageEngine == .chromium,
+            guard !EngineNativeEvents.isDelivering, pageEngine == .chromium, metadataWriter === writer,
                   nativeProfileBindingReady, matchesPageSourceModel(source,attachmentID:attachmentID,binding:binding),
                   visiblePaneIDs.contains(binding.tabID) else { return false }
             if !isPrivate {
-                let writer = metadataWriter
                 guard writer.acceptsNewRuntimeWork, writer.savingEnabled, !writer.awaitingInitialMetadata,
-                      !writer.profileInUse, writer.vault != nil, savingEnabled, !awaitingInitialMetadata, !profileInUse else { return false }
+                      !writer.profileInUse, writer.vault != nil, savingEnabled, !awaitingInitialMetadata, !profileInUse,
+                      let lease = writer.metadataOwnership else { return false }
+                do { try lease.validate() } catch { return false }
             }
             return true
         }
-        guard model(), source.isCurrent(binding) else { return false }
+        guard model(), source.isCurrent(binding), model(),
+              let page = resolvePagePresentation(source,attachmentID:attachmentID,tabID:binding.tabID,binding:binding),
+              let window = page.window,
+              NativePageHost.isPresentedForPermission(page.view,identity:BrowserPagePresentationIdentity(source:ObjectIdentifier(source),attachment:attachmentID,binding:binding),window:window) else { return false }
         return model()
     }
     func attachPageSource(_ source:any BrowserPageSource,ownerID:UUID) throws {

@@ -23,4 +23,7 @@ import ArdiaCore
     service.receive(["id":"p1","origin":"https://site.test/","permissions":["camera"]],tab:page)
     service.dismiss("p1"); service.stop()
 }
+@MainActor func checkChromiumPermissionCacheFence(source:ChromiumStoredPages,ticket:ChromiumPermissionPageTicket,page:ArdiaCoreTab) -> Bool {
+    source.permissionTicketIsCurrent(ticket,page:page)
+}
 #endif

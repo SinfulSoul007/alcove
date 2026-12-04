@@ -67,7 +67,7 @@ def main():
     assert all(name in consumer_symbols for name in ['BrowserApplicationUI', 'ChromiumApplicationUIEvents', 'engineRunReturned']), 'Complete consumer lost native application UI composition'
     assert all(name in consumer_symbols for name in ['ChromiumProfileBindingsRuntime', 'BrowserProfileBindings', 'checkChromiumProfileBindingComposition']), 'Complete consumer lost actual profile binding composition'
     assert all(name in consumer_symbols for name in ['checkChromiumTabAdoptionComposition', 'transferPage', 'recoverMove']), 'Complete consumer lost actual tab adoption composition'
-    assert all(name in consumer_symbols for name in ['ChromiumPermissionRequests', 'checkChromiumPermissionComposition', 'permissionLocator']), 'Complete consumer lost actual permission composition'
+    assert all(name in consumer_symbols for name in ['ChromiumPermissionRequests', 'checkChromiumPermissionComposition', 'permissionLocator', 'checkChromiumPermissionCacheFence', 'permissionTicketIsCurrent']), 'Complete consumer lost actual permission composition'
     assert b'resolvePermission:result:remember:' in (out/'AlcoveCompileOnly').read_bytes(), 'Actual SDK permission resolver was not linked'
     assert all(selector in library.read_bytes() for selector in [b'canAdoptTab:', b'adoptTab:']), 'Actual SDK adoption selectors were not linked'
     assert all(sha(Path(path)) == digest for path, digest in inputs.items())

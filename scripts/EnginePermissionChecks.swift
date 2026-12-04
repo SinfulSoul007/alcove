@@ -3,6 +3,7 @@ import BrowserCore
 
 @MainActor private final class PermissionSurface {
     var valid = true, available = true
+    var onValidate: (@MainActor () -> Void)?
     var observers: [UUID: @MainActor () -> Void] = [:]
     func changed() { for callback in Array(observers.values) { callback() } }
 }
@@ -23,7 +24,7 @@ import BrowserCore
         ["id":id,"origin":origin,"permissions":kinds]
     }
     func target(_ surface: PermissionSurface, isPrivate: Bool = false) -> EnginePermissionTarget<PermissionSurface> {
-        EnginePermissionTarget(surface:surface,isPrivate:isPrivate,isCurrent:{ surface.valid },canPresent:{ surface.available },observe:{ callback in
+        EnginePermissionTarget(surface:surface,isPrivate:isPrivate,isCurrent:{ surface.onValidate?(); return surface.valid },canPresent:{ surface.available },observe:{ callback in
             let id = UUID(); surface.observers[id] = callback; self.onObserve?()
             return { surface.observers.removeValue(forKey:id) }
         })
@@ -166,6 +167,13 @@ import BrowserCore
             actions.removeLast()()
             while !actions.isEmpty {actions.removeFirst()()}
             check(!visible && !observing,"Retired sheet cleanup survives terminal drain running first and releasing its coordinator")
+        }
+        do {
+            let f=PermissionFixture(), surface=PermissionSurface();f.receive("final-query",surface:surface);f.drain()
+            var reads=0
+            surface.onValidate={reads += 1;if reads == 2 {f.requests.dismiss("final-query")}}
+            f.shown[0].1(.allow);f.drain()
+            check(f.replies.isEmpty,"An engine dismissal inside final native validation cancels the outgoing reply token")
         }
         print("Engine permissions: \(count) checks, \(failures) failures"); if failures > 0 { exit(1) }
     }

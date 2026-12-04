@@ -99,20 +99,23 @@ struct ChromiumPermissionPageTicket {
               pendingMoves[record.binding.tabID] == nil, retirements[record.binding.tabID] == nil else { return nil }
         return ChromiumPermissionPageTicket(binding:record.binding,recordID:ObjectIdentifier(record),documentEpoch:record.documentEpoch)
     }
+    /// Final cache fence: never query engine getters after this identity check.
+    func permissionTicketIsCurrent(_ ticket:ChromiumPermissionPageTicket,page:ArdiaCoreTab) -> Bool {
+        guard !invalidated, application?.engineIsReady == true,
+              let record = records[ticket.binding.tabID], record.page === page, record.binding == ticket.binding,
+              ObjectIdentifier(record) == ticket.recordID, record.documentEpoch == ticket.documentEpoch,
+              !preparations.contains(ticket.binding.tabID), !moves.contains(ticket.binding.tabID),
+              pendingMoves[ticket.binding.tabID] == nil, retirements[ticket.binding.tabID] == nil else { return false }
+        return true
+    }
     func permissionPage(_ ticket:ChromiumPermissionPageTicket) -> ArdiaCoreTab? {
-        func cached() -> Bool {
-            guard !invalidated, application?.engineIsReady == true,
-                  let record = records[ticket.binding.tabID], record.binding == ticket.binding,
-                  ObjectIdentifier(record) == ticket.recordID, record.documentEpoch == ticket.documentEpoch,
-                  !preparations.contains(ticket.binding.tabID), !moves.contains(ticket.binding.tabID),
-                  pendingMoves[ticket.binding.tabID] == nil, retirements[ticket.binding.tabID] == nil else { return false }
-            return true
-        }
-        guard !EngineNativeEvents.isDelivering, cached(),
+        guard !EngineNativeEvents.isDelivering, let page = records[ticket.binding.tabID]?.page,
+              permissionTicketIsCurrent(ticket,page:page),
               let resolved = table.resolve(tabID:ticket.binding.tabID), resolved.binding == ticket.binding,
-              resolved.owner.phase == .open, records[ticket.binding.tabID]?.page === resolved.page,
-              !resolved.page.closed, cached(), table.page(for:ticket.binding) === resolved.page, cached() else { return nil }
-        return resolved.page
+              resolved.page === page, resolved.owner.phase == .open, !page.closed,
+              permissionTicketIsCurrent(ticket,page:page), table.page(for:ticket.binding) === page,
+              permissionTicketIsCurrent(ticket,page:page) else { return nil }
+        return page
     }
     func hasOwner(_ ownerID:UUID) -> Bool {
         guard !invalidated, application?.engineIsReady == true else { return false }
