@@ -31,6 +31,21 @@ enum BrowserPageSourceError: Error { case unavailable, wrongScope, busy }
 }
 
 extension BrowserStore {
+    func authorizesNativePermission(source:any BrowserPageSource,attachmentID:UUID,binding:StoredPageBinding) -> Bool {
+        func model() -> Bool {
+            guard !EngineNativeEvents.isDelivering, pageEngine == .chromium,
+                  nativeProfileBindingReady, matchesPageSourceModel(source,attachmentID:attachmentID,binding:binding),
+                  visiblePaneIDs.contains(binding.tabID) else { return false }
+            if !isPrivate {
+                let writer = metadataWriter
+                guard writer.acceptsNewRuntimeWork, writer.savingEnabled, !writer.awaitingInitialMetadata,
+                      !writer.profileInUse, writer.vault != nil, savingEnabled, !awaitingInitialMetadata, !profileInUse else { return false }
+            }
+            return true
+        }
+        guard model(), source.isCurrent(binding) else { return false }
+        return model()
+    }
     func attachPageSource(_ source:any BrowserPageSource,ownerID:UUID) throws {
         guard acceptsNewRuntimeWork, nativeProfileAuthorityValid else { throw BrowserPageSourceError.unavailable }
         guard source.isPrivate == isPrivate, source.engine == .chromium, pageEngine == source.engine,

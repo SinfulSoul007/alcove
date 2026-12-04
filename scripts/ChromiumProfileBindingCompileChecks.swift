@@ -17,4 +17,10 @@ import ArdiaCore
     let _: Bool = source.canTransferPage(binding,to:ownerID)
     let _: StoredPageBinding = try source.transferPage(binding,to:ownerID)
 }
+/// Actual permission composition, not a shadow SDK. Never run on the host.
+@MainActor func checkChromiumPermissionComposition(runtime:ChromiumApplicationRuntime,windows:ChromiumPrimaryWindows,page:ArdiaCoreTab) {
+    let service = ChromiumPermissionRequests(runtime:runtime,locate:windows.permissionLocator)
+    service.receive(["id":"p1","origin":"https://site.test/","permissions":["camera"]],tab:page)
+    service.dismiss("p1"); service.stop()
+}
 #endif

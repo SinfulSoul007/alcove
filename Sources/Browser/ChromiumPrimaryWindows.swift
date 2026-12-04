@@ -1,6 +1,7 @@
 #if canImport(ArdiaCore)
 import AppKit
 import ArdiaCore
+import ArdiaCore
 import BrowserCore
 
 /// Owns Alcove's UI subtree and observations; the engine owns the window itself.
@@ -25,6 +26,60 @@ import BrowserCore
         profiles = BrowserProfileBindings(runtime: ChromiumProfileBindingsRuntime(runtime: runtime))
     }
 
+    /// This first pass reads cached model identities only. It is safe on the
+    /// engine callback stack; every actual engine/window query is in the locator.
+    func permissionLocator(for page:ArdiaCoreTab) -> ChromiumPermissionRequests.Locator? {
+        guard !stopped, runtime.application.engineIsReady else { return nil }
+        for (window,entry) in entries {
+            guard !entry.confirmedClosed, let source = entry.store.pageSource as? ChromiumStoredPages,
+                  let attachment = entry.store.pageSourceAttachmentID,
+                  let ticket = source.permissionTicket(for:page,ownerID:entry.runtime.session.pageBackendOwnerID) else { continue }
+            let writerID = ObjectIdentifier(entry.store.metadataWriter)
+            return { [weak self,weak entry,weak source,weak page,weak window] in
+                guard let self,let entry,let source,let page,let window,
+                      !EngineNativeEvents.isDelivering, self.entries[window] === entry,
+                      source.permissionPage(ticket) === page, let profile = page.profile, !profile.destroyed else { return nil }
+                let document = page.committedDocumentCount, store = entry.store
+                let current: @MainActor () -> Bool = { [weak self,weak entry,weak source,weak page,weak profile,weak window,weak store] in
+                    guard let self,let entry,let source,let page,let profile,let window,let store,
+                          !EngineNativeEvents.isDelivering, !self.stopped, self.runtime.application.engineIsReady,
+                          self.entries[window] === entry, !entry.confirmedClosed, entry.runtime.session.phase == .open,
+                          ObjectIdentifier(store.metadataWriter) == writerID,
+                          store.authorizesNativePermission(source:source,attachmentID:attachment,binding:ticket.binding),
+                          source.permissionPage(ticket) === page, page.profile === profile, !profile.destroyed,
+                          page.committedDocumentCount == document, window.isVisible, !window.isMiniaturized,
+                          source.permissionPage(ticket) === page, page.committedDocumentCount == document,
+                          self.entries[window] === entry, !entry.confirmedClosed, entry.runtime.session.phase == .open else { return false }
+                    return ObjectIdentifier(store.metadataWriter) == writerID && store.authorizesNativePermission(source:source,attachmentID:attachment,binding:ticket.binding)
+                }
+                guard current() else { return nil }
+                return EnginePermissionTarget(surface:window,isPrivate:store.isPrivate,isCurrent:current,
+                    canPresent:{ [weak window] in window?.attachedSheet == nil },observe:{ [weak self,weak source,weak store,weak window] callback in
+                        guard let self,let source,let store,let window else { callback(); return {} }
+                        let sourceToken = source.observe { _,_ in callback() }
+                        let storeToken = store.observeProfileState(callback), writer = store.metadataWriter
+                        let writerToken = writer === store ? nil : writer.observeProfileState(callback)
+                        let application = self.runtime.application, applicationToken = application.observe(callback)
+                        let operationToken = ProfileDataOperations.shared.observe(callback)
+                        let names: [Notification.Name] = [NSWindow.willCloseNotification,NSWindow.didMiniaturizeNotification,
+                            NSWindow.didEndSheetNotification,NSWindow.didChangeOcclusionStateNotification]
+                        let notifications = names.map { name in
+                            NotificationCenter.default.addObserver(forName:name,object:window,queue:.main) { _ in
+                                MainActor.assumeIsolated { callback() }
+                            }
+                        }
+                        return { [weak source,weak store,weak writer,weak application] in
+                            source?.removeObserver(sourceToken); store?.removeProfileStateObserver(storeToken)
+                            if let writerToken { writer?.removeProfileStateObserver(writerToken) }
+                            application?.removeObserver(applicationToken)
+                            ProfileDataOperations.shared.removeObserver(operationToken)
+                            notifications.forEach(NotificationCenter.default.removeObserver)
+                        }
+                    })
+            }
+        }
+        return nil
+    }
     func createWindow(store: BrowserStore, updates: UpdateController, callbacks: BrowserPrimaryWindowCallbacks) throws -> NSWindow {
         guard !stopped, store.pageEngine == .chromium, store.acceptsNewRuntimeWork,
               !EngineNativeEvents.isDelivering else { throw BrowserPrimaryWindowError.unavailable }

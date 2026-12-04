@@ -8,6 +8,7 @@ import BrowserCore
 /// or unqualified URL/profile routing are supplied by this integration layer.
 @MainActor final class ChromiumApplicationUIEvents: NSObject, @preconcurrency ArdiaCoreEngineDelegate, ChromiumApplicationRunLoopObserving {
     let ui: BrowserApplicationUI
+    private let permissions: ChromiumPermissionRequests
     private let services: any ArdiaCoreEngineDelegate
     init(runtime: ChromiumApplicationRuntime,
          makeServices: @MainActor (BrowserApplicationUI) throws -> any ArdiaCoreEngineDelegate,
@@ -25,24 +26,28 @@ import BrowserCore
                 guard runtime?.application.engineIsAlive == true else { return }
                 ArdiaCoreEngine.reservedShortcutsChanged()
             })
-        self.ui = ui; services = try makeServices(ui)
+        self.ui = ui
+        permissions = ChromiumPermissionRequests(runtime:runtime,locate:{ [weak ui] page in
+            (ui?.host?.primaryWindows as? ChromiumPrimaryWindows)?.permissionLocator(for:page)
+        })
+        services = try makeServices(ui)
         super.init()
     }
     func engineDidStart() { ui.engineDidStart(); services.engineDidStart() }
-    func engineWillShutDown() { ui.engineWillShutDown(); services.engineWillShutDown() }
+    func engineWillShutDown() { permissions.stop(); ui.engineWillShutDown(); services.engineWillShutDown() }
     func engineQuitCancelled() { ui.engineQuitCancelled(); services.engineQuitCancelled() }
     func engineRunReturned() {
-        ui.engineRunReturned()
+        permissions.stop(); ui.engineRunReturned()
         (services as? any ChromiumApplicationRunLoopObserving)?.engineRunReturned()
     }
     func engineWindowForNewBrowser(of profile: ArdiaCoreProfile, type: String) -> ArdiaCoreWindow? {
         services.engineWindowForNewBrowser(of: profile, type: type)
     }
     func engine(_ engine: ArdiaCoreEngine, permissionRequest request: [String:Any], tab: ArdiaCoreTab) {
-        services.engine(engine, permissionRequest: request, tab: tab)
+        permissions.receive(request,tab:tab)
     }
     func engine(_ engine: ArdiaCoreEngine, permissionRequestDismissed requestId: String) {
-        services.engine(engine, permissionRequestDismissed: requestId)
+        permissions.dismiss(requestId)
     }
     func engine(_ engine: ArdiaCoreEngine, extensionSidePanel panel: [String:Any], tab: ArdiaCoreTab) {
         services.engine(engine, extensionSidePanel: panel, tab: tab)

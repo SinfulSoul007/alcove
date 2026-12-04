@@ -127,6 +127,20 @@ import BrowserCore
             f.onCancel={ s.valid=false }; f.shown[0].1(.allow); f.drain()
             check(f.replies.count == 1 && f.replies[0].1 == .dismiss,"Sheet teardown cannot grant after synchronously revoking page authority")
         }
+        do {
+            let surface=PermissionSurface()
+            var actions:[@MainActor () -> Void]=[], visible=false, replies=0
+            var service:EnginePermissionRequests<PermissionSurface>?=EnginePermissionRequests(isReady:{true},isAlive:{true},schedule:{actions.append($0)},present:{_,_,_ in visible=true; return {visible=false}},resolve:{_,_,_ in replies += 1})
+            weak var weakService=service
+            defer { weakService=nil }
+            service?.receive(["id":"lifetime","origin":"https://site.test/","permissions":["camera"]]) {
+                EnginePermissionTarget(surface:surface,isPrivate:false,isCurrent:{true},observe:{_ in {}})
+            }
+            while !actions.isEmpty {actions.removeFirst()()}
+            service?.stop(); service=nil
+            while !actions.isEmpty {actions.removeFirst()()}
+            check(!visible && replies == 1 && weakService == nil,"Terminal cleanup survives release of the application event delegate and then releases itself")
+        }
         print("Engine permissions: \(count) checks, \(failures) failures"); if failures > 0 { exit(1) }
     }
 }

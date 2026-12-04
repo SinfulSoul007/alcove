@@ -105,7 +105,12 @@ public enum EnginePermissionChoice: String, Sendable { case allow, block, dismis
         guard !scheduled else { return }; scheduled = true
         schedule { [weak self] in guard let self else { return }; self.scheduled = false; self.drain() }
     }
-    public func stop() { guard !stopped else { return }; stopped = true; reconcile() }
+    public func stop() {
+        guard !stopped else { return }; stopped = true
+        // Event delegates can disappear immediately after engine run return.
+        // Retain this final cleanup until its owned sheets/observations end.
+        schedule { self.drain() }
+    }
     private func current(_ item:Pending) -> Bool { pending[item.id] === item }
     private func usable(_ item:Pending) -> Bool {
         guard current(item), !stopped, isReady(), isAlive(), current(item), let target = item.target,

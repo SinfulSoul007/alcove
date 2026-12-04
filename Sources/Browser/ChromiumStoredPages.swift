@@ -3,6 +3,12 @@ import AppKit
 import ArdiaCore
 import BrowserCore
 
+struct ChromiumPermissionPageTicket {
+    let binding: StoredPageBinding
+    let recordID: ObjectIdentifier
+    let documentEpoch: UInt64
+}
+
 /// One source per logical tab model; ordinary windows share it, independent
 /// private models do not. Native windows/pages remain owned by the runtime.
 @MainActor final class ChromiumStoredPages: BrowserPageSource {
@@ -47,6 +53,7 @@ import BrowserCore
         weak var source: ChromiumStoredPages?
         weak var page: ArdiaCoreTab?
         var binding: StoredPageBinding
+        var documentEpoch: UInt64 = 0
         var backend: ChromiumPageBackend
         init(source:ChromiumStoredPages,page:ArdiaCoreTab,binding:StoredPageBinding,backend:ChromiumPageBackend) {
             self.source = source; self.page = page; self.binding = binding; self.backend = backend
@@ -65,9 +72,11 @@ import BrowserCore
         func tabDidChangeAudio(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tabDidChangeSecurity(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tabDidCommitDocument(_ tab:ArdiaCoreTab) {
+            guard tab === page else { return }; documentEpoch &+= 1
             EngineNativeEvents.perform { source?.presentationChanged(); emit(tab,[.title,.address,.state]); source?.refreshRetirements() }
         }
         func tabWillClose(_ tab:ArdiaCoreTab) {
+            guard tab === page else { return }; documentEpoch &+= 1
             EngineNativeEvents.perform { source?.presentationChanged(); emit(tab,.state); source?.refreshRetirements() }
         }
     }
@@ -79,6 +88,31 @@ import BrowserCore
     deinit {
         let application = application, token = lifetimeObservation
         if let token { Task { @MainActor in application?.removeObserver(token) } }
+    }
+    /// Cache-only: capture the requesting page generation on the actual callback
+    /// stack before a queued commit, adoption or replacement can change it.
+    func permissionTicket(for page:ArdiaCoreTab,ownerID:UUID) -> ChromiumPermissionPageTicket? {
+        guard !invalidated, application?.engineIsReady == true,
+              let record = records.values.first(where: { $0.page === page }),
+              record.binding.context.ownerID == ownerID,
+              !preparations.contains(record.binding.tabID), !moves.contains(record.binding.tabID),
+              pendingMoves[record.binding.tabID] == nil, retirements[record.binding.tabID] == nil else { return nil }
+        return ChromiumPermissionPageTicket(binding:record.binding,recordID:ObjectIdentifier(record),documentEpoch:record.documentEpoch)
+    }
+    func permissionPage(_ ticket:ChromiumPermissionPageTicket) -> ArdiaCoreTab? {
+        func cached() -> Bool {
+            guard !invalidated, application?.engineIsReady == true,
+                  let record = records[ticket.binding.tabID], record.binding == ticket.binding,
+                  ObjectIdentifier(record) == ticket.recordID, record.documentEpoch == ticket.documentEpoch,
+                  !preparations.contains(ticket.binding.tabID), !moves.contains(ticket.binding.tabID),
+                  pendingMoves[ticket.binding.tabID] == nil, retirements[ticket.binding.tabID] == nil else { return false }
+            return true
+        }
+        guard !EngineNativeEvents.isDelivering, cached(),
+              let resolved = table.resolve(tabID:ticket.binding.tabID), resolved.binding == ticket.binding,
+              resolved.owner.phase == .open, records[ticket.binding.tabID]?.page === resolved.page,
+              !resolved.page.closed, cached(), table.page(for:ticket.binding) === resolved.page, cached() else { return nil }
+        return resolved.page
     }
     func hasOwner(_ ownerID:UUID) -> Bool {
         guard !invalidated, application?.engineIsReady == true else { return false }
