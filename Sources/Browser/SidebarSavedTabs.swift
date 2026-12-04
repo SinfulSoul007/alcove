@@ -177,7 +177,7 @@ struct SidebarSavedTabs: View {
                     if folder.expanded {
                         let tabs = layout.tabsByFolder[folder.name, default: []]
                         ForEach(tabs, id: \.savedRowID) { tab in
-                            savedRow(tab).padding(.leading, indentation(folder.depth + 1)).sidebarTabScrollTarget(tab.savedRowID)
+                            savedRow(tab, depth: folder.depth + 1).sidebarTabScrollTarget(tab.savedRowID)
                         }
                         if tabs.isEmpty && layout.tree.children(of: folder.name).isEmpty {
                             Text("Drop tabs here").font(.system(size: 11))
@@ -203,8 +203,9 @@ struct SidebarSavedTabs: View {
 
     private func indentation(_ depth: Int) -> Double { Double(min(depth, 4)) * 11 }
 
-    private func savedRow(_ tab: BrowserCore.Tab) -> some View {
+    private func savedRow(_ tab: BrowserCore.Tab, depth: Int = 0) -> some View {
         SidebarTabRow(tab: tab, spaceID: layout.spaceID, store: store, theme: theme, appearance: appearance, motion: motion)
+            .padding(.leading, indentation(depth))
     }
 
     private var activeTabDot: some View {
