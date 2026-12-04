@@ -40,8 +40,8 @@ existing saved-row tab/folder IDs and add a distinct empty-folder ID.
   VM. Check nested/favorite/collapse behavior and retain before/after captures.
 - [x] Authenticate the existing macOS 26 sidebar layout/interaction regressions,
   complete the source review, and push the development checkpoint.
-- [ ] Observe and authenticate the queued macOS 15 job in CI 47332629195 before
-  claiming both supported test environments are qualified.
+- [x] Observe and authenticate the macOS 15 job in CI 47332629195. Both jobs
+  completed successfully with 289 existing regression assertions per OS.
 
 This is a reversible layout correction. Use the observed live failure and
 existing integration checks; do not add a test that merely repeats the padding
@@ -49,4 +49,4 @@ formula. Record any unverified visual or motion scope explicitly.
 
 Implementation checkpoint: `49c8e0fad508605c6a01c4295b0e56f824b7c5d2`.
 See `docs/verification/2026-12-04-sidebar-folder-indentation.md` for the passing
-scope and pending cross-OS gate.
+scope and remaining browser/motion gates.

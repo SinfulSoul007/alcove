@@ -35,28 +35,33 @@ Normal saved metadata stayed preserved and locked after the unsigned rebuild;
 the live checks used temporary private-window metadata.
 
 [CI 47332629195](https://github.com/SinfulSoul007/alcove/actions/runs/47332629195)
-completed the macOS 26 job successfully. The archive digest and all 639 tracked
-source files were authenticated against Git before and after execution.
+completed both macOS 15 and 26 jobs successfully. Both archive digests and all
+639 tracked source files per worker were authenticated against Git before and
+after execution.
 
-| Existing regression group | Passed assertions |
-| --- | ---: |
-| Sidebar interaction | 61 |
-| Sidebar layout | 71 |
-| Sidebar organization/layout | 101 |
-| Native chrome | 56 |
-| Total | 289 |
+| Existing regression group | macOS 15 | macOS 26 |
+| --- | ---: | ---: |
+| Sidebar interaction | 61 | 61 |
+| Sidebar layout | 71 | 71 |
+| Sidebar organization/layout | 101 | 101 |
+| Native chrome | 56 | 56 |
+| Total | 289 | 289 |
 
 Artifact `15841725819`, 2,018,523 bytes,
 SHA256 `c4887989118a68c1afcde52693acaf24626b437e7cfaed85517b05ec0911ab3e`,
-also retains ten static layout PNGs. A fresh read-only source review reported no
+retains ten static layout PNGs. The macOS 15 artifact is `15840803844`,
+2,030,341 bytes, SHA256
+`869bd0739cc78e970f6e75c26721462d31b80b1a0240ea9196cb98a59665332c`,
+and retains ten more. The original image hashes were verified; nested-folder,
+collapsed-parent and small-window captures from each OS were directly inspected.
+A fresh read-only source review reported no
 Critical, Important or Minor findings. The host performed compile-only checks;
 no host GUI or Chromium runtime was executed.
 
 ## Pending scope
 
-The macOS 15 job `145039899652` in that same run was still queued at this
-checkpoint. Its result must be observed and authenticated before claiming
-cross-OS qualification. Frame-by-frame animation quality, large-list performance,
+The two-OS sidebar regression gate is complete for this source. Frame-by-frame
+animation quality, large-list performance,
 unsaved-document preservation and the complete browser remain unqualified.
 
 The separate full tab-lifecycle run `47324115804` is still required for its own
