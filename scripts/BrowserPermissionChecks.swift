@@ -37,11 +37,25 @@ import CryptoKit
     let store = BrowserStore(pageEngine:.chromium,dataRoot:root,keyProvider:{_ in key})
     defer { store.shutdown() }
     let tab=store.selectedID!, source=SourceFixture(tabID:tab,profileID:store.activeProfileID)
+    source.presentationWindow=window
+    let pageHost=NativePageHost(frame:NSRect(x:0,y:0,width:440,height:280)), mountOwner=UUID()
+    window.contentView?.addSubview(pageHost)
     try store.attachPageSource(source,ownerID:source.ownerID)
     let attachment=store.pageSourceAttachmentID!, binding=source.binding
     store.nativeProfileBindingReady=true
+    check(pageHost.bind(store.pagePresentation(forTabID:tab)!,ownerID:mountOwner),"Permission model fixture mounts its exact source page in the owning native host")
     func authorized() -> Bool { store.authorizesNativePermission(source:source,attachmentID:attachment,binding:binding) }
     check(authorized(),"An exact visible native pane can authorize its bound permission target")
+    pageHost.isHidden=true
+    check(!authorized(),"A selected pane with a hidden actual native host cannot prompt or grant access")
+    pageHost.isHidden=false
+    source.page.view.removeFromSuperview()
+    check(!authorized(),"A detached native document cannot prompt merely because its tab remains selected")
+    _=pageHost.bind(store.pagePresentation(forTabID:tab)!,ownerID:mountOwner)
+    pageHost.frame.origin.x=10000
+    check(!authorized(),"An offscreen native pane cannot authorize access in a visible outer window")
+    pageHost.frame.origin.x=0
+
     store.nativeProfileBindingReady=false; check(!authorized(),"An account still binding cannot authorize permissions"); store.nativeProfileBindingReady=true
     store.savingEnabled=false; check(!authorized(),"Unavailable normal metadata revokes permissions before any engine answer"); store.savingEnabled=true
     store.nativeProfileAuthorityValid=false; check(!authorized(),"Native authority loss revokes permission access immediately"); store.nativeProfileAuthorityValid=true
@@ -60,4 +74,42 @@ import CryptoKit
     check(source.callbacks.count == before+1,"The permission validation helper allocates no additional source observers")
     store.shutdown()
     check(!store.authorizesNativePermission(source:source,attachmentID:latest,binding:binding),"Shut down stores cannot authorize a retained permission target")
+    try runPermissionReviewModelChecks(root:root.appendingPathComponent("review"),key:key,check:check)
+}
+
+@MainActor func runPermissionReviewModelChecks(root:URL,key:SymmetricKey,check:(Bool,String)->Void) throws {
+    let window=NSWindow(contentRect:NSRect(x:120,y:120,width:520,height:340),styleMask:[.titled],backing:.buffered,defer:false)
+    window.isReleasedWhenClosed=false; window.orderFront(nil)
+    defer {window.close()}
+    func mount(_ store:BrowserStore,_ source:SourceFixture) throws -> NativePageHost {
+        source.presentationWindow=window
+        let host=NativePageHost(frame:NSRect(x:0,y:0,width:440,height:280));window.contentView?.addSubview(host)
+        try store.attachPageSource(source,ownerID:source.ownerID);store.nativeProfileBindingReady=true
+        _=host.bind(store.pagePresentation(forTabID:source.binding.tabID)!,ownerID:UUID());return host
+    }
+    do {
+        let store=BrowserStore(pageEngine:.chromium,dataRoot:root.appendingPathComponent("lease"),keyProvider:{_ in key})
+        defer{store.shutdown()}
+        let source=SourceFixture(tabID:store.selectedID!,profileID:store.activeProfileID), host=try mount(store,source)
+        defer {host.removeFromSuperview()}
+        let attachment=store.pageSourceAttachmentID!
+        check(store.authorizesNativePermission(source:source,attachmentID:attachment,binding:source.binding),"The lease regression starts with actual mounted page authority")
+        store.metadataOwnership?.release()
+        check(!store.authorizesNativePermission(source:source,attachmentID:attachment,binding:source.binding),"A released metadata lease revokes Allow even while cached flags and lease property stay unchanged")
+    }
+    do {
+        let writer=BrowserStore(pageEngine:.chromium,dataRoot:root.appendingPathComponent("writer"),keyProvider:{_ in key})
+        let group=try BrowserWindowGroup(root:writer)
+        _=try group.openPrimary(copying:nil,claimSelection:false)
+        let child=try group.openPrimary(copying:writer,claimSelection:false)
+        defer {child.windowGroup=group;group.closePrimary(child);group.closePrimary(writer);writer.shutdown()}
+        let tab=child.selectedID!; _=group.claimPresentation(tabID:tab,in:child)
+        let source=SourceFixture(tabID:tab,profileID:child.activeProfileID), host=try mount(child,source)
+        defer{host.removeFromSuperview()}
+        child.vault=writer.vault;child.metadataOwnership=try MetadataOwnership.acquire(for:child.sessionURL)
+        let attachment=child.pageSourceAttachmentID!
+        check(child.authorizesNativePermission(source:source,attachmentID:attachment,binding:source.binding),"The replacement-writer regression begins with valid shared model authority")
+        source.onIsCurrent={child.windowGroup=nil}
+        check(!child.authorizesNativePermission(source:source,attachmentID:attachment,binding:source.binding),"A valid replacement writer during the final native query cannot authorize the original permission ticket")
+    }
 }

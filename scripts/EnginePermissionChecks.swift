@@ -141,6 +141,32 @@ import BrowserCore
             while !actions.isEmpty {actions.removeFirst()()}
             check(!visible && replies == 1 && weakService == nil,"Terminal cleanup survives release of the application event delegate and then releases itself")
         }
+        do {
+            let f=PermissionFixture(), surface=PermissionSurface()
+            f.receive("cancel-reply",surface:surface); f.drain()
+            f.onCancel={f.requests.dismiss("cancel-reply")}
+            f.shown[0].1(.allow); f.drain()
+            check(f.replies.isEmpty,"Engine dismissal during sheet teardown revokes the outgoing Allow token")
+        }
+        do {
+            let f=PermissionFixture(), surface=PermissionSurface()
+            for n in 0..<65 {f.receive("overflow\(n)",surface:surface)}
+            f.requests.dismiss("overflow64"); f.drain()
+            check(!f.replies.contains(where:{$0.0 == "overflow64"}) && f.requests.pendingCount == 64,"Engine dismissal cancels a deferred overflow reply too")
+        }
+        do {
+            let surface=PermissionSurface()
+            var actions:[@MainActor () -> Void]=[], visible=false, observing=false
+            var service:EnginePermissionRequests<PermissionSurface>?=EnginePermissionRequests(isReady:{true},isAlive:{true},schedule:{actions.append($0)},present:{_,_,_ in visible=true;return{visible=false}},resolve:{_,_,_ in})
+            service?.receive(["id":"reordered","origin":"https://site.test/","permissions":["camera"]]) {
+                EnginePermissionTarget(surface:surface,isPrivate:false,isCurrent:{true},observe:{_ in observing=true;return{observing=false}})
+            }
+            while !actions.isEmpty {actions.removeFirst()()}
+            service?.dismiss("reordered"); service?.stop(); service=nil
+            actions.removeLast()()
+            while !actions.isEmpty {actions.removeFirst()()}
+            check(!visible && !observing,"Retired sheet cleanup survives terminal drain running first and releasing its coordinator")
+        }
         print("Engine permissions: \(count) checks, \(failures) failures"); if failures > 0 { exit(1) }
     }
 }
