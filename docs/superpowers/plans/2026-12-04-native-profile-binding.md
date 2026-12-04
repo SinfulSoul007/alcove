@@ -53,10 +53,10 @@
 - MainActor `BrowserProfileBindingRuntime: AnyObject`: `isReady`, `isAlive`; `observe(_:) -> UUID`, `removeObserver(_:)`; `publishStorage(_ ids: Set<UUID>) throws`; `windowState(ownerID: UUID, isPrivate: Bool) -> BrowserProfileWindowState`; `bind(_ binding: EngineWindowBinding, ownerID: UUID) async throws`; `source(ownerID: UUID, modelID: ObjectIdentifier, isPrivate: Bool) throws -> any BrowserPageSource`, `releaseSource(ownerID: UUID)`; `reservePrivateStorage(excluding: Set<UUID>) throws -> UUID`; `retirePrivateStorage(_ id: UUID)`; `reservedPrivateStorage: Set<UUID>`; `stop()`.
 - `BrowserProfileBindings.init(runtime: any BrowserProfileBindingRuntime)`, `register(store: BrowserStore, ownerID: UUID) throws`, `retire(store: BrowserStore, ownerID: UUID)`, `stop()`; one entry per exact store/physical owner, normal domain frozen once.
 
-- [ ] Write controlled-timing tests using actual BrowserStore metadata and the production application/profile/window sessions. New coordinator missing API compile RED first.
-- [ ] Implement atomic account authority, writer-domain checks, independent transient private assignment, lazy target bindings and generation validation; consume Task1 observers/eviction.
-- [ ] Attach only the exact source/owner and resume preparation after valid binding. Preserve existing source through cancellable closes; confirmed closure/replacement invalidates only that entry. Stop removes observers and issues no dead-engine calls.
-- [ ] Prove delayed/failed unlock, save failures, pending clear/delete, multiple normal projections, private without normal key, swapped owner/source, out-of-order loads, native delivery deferral, close/quit cancellation and terminal cleanup. Expect all old213 plus new source assertions0 failures in disposable Macs/VM.
+- [x] Write controlled-timing tests using actual BrowserStore metadata and the production application/profile/window sessions. New coordinator missing API compile RED first.
+- [x] Implement atomic account authority, writer-domain checks, independent transient private assignment, lazy target bindings and generation validation; consume Task1 observers/eviction.
+- [x] Attach only the exact source/owner and resume preparation after valid binding. Preserve existing source through cancellable closes; confirmed closure/replacement invalidates only that entry. Stop removes observers and issues no dead-engine calls.
+- [x] Prove delayed/failed unlock, save failures, pending clear/delete, multiple normal projections, private without normal key, swapped owner/source, out-of-order loads, native delivery deferral, close/quit cancellation and terminal cleanup. Expect all old213 plus new source assertions0 failures in disposable Macs/VM.
 
 ### Task 3: Actual Chromium binding adapter and provider wiring
 

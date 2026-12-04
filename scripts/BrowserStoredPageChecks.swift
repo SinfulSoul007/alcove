@@ -42,8 +42,8 @@ import BrowserCore
     var presentationWindow: NSWindow? { didSet { presentationVersion &+= 1 } }
     var authorizedParent: NSView? { didSet { presentationVersion &+= 1 } }
     var presentationQueries = 0
-    init(tabID:UUID,profileID:UUID,isPrivate:Bool = false) {
-        self.isPrivate = isPrivate; ownerID = UUID()
+    init(tabID:UUID,profileID:UUID,isPrivate:Bool = false,ownerID:UUID = UUID()) {
+        self.isPrivate = isPrivate; self.ownerID = ownerID
         let object = NSObject(); identity = object
         let context = PageContext(ownerID:ownerID,profileID:profileID,pageID:ObjectIdentifier(object),isPrivate:isPrivate)
         binding = StoredPageBinding(tabID:tabID,context:context); page = SourceFixturePage(context)
@@ -254,6 +254,7 @@ import BrowserCore
         try await runBrowserApplicationUIChecks(root:root.appendingPathComponent("native-application-ui"),key:key,check:check)
         try runProfileShutdownBoundaryChecks(root: root.appendingPathComponent("profile-shutdown"), key: key, check: check)
         try runBrowserProfileStateChecks(root: root.appendingPathComponent("profile-state"), key: key, check: check)
+        try await runBrowserProfileBindingChecks(root: root.appendingPathComponent("profile-bindings"), key: key, check: check)
         print("\(checks) browser-source checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }
