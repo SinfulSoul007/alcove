@@ -252,6 +252,7 @@ import BrowserCore
         try await runBrowserNativeTabChecks(root:root.appendingPathComponent("native-tabs"),key:key,check:check)
         try await runBrowserNativePrimaryWindowChecks(root:root.appendingPathComponent("native-primary-windows"),key:key,check:check)
         try await runBrowserApplicationUIChecks(root:root.appendingPathComponent("native-application-ui"),key:key,check:check)
+            try runProfileShutdownBoundaryChecks(root: root.appendingPathComponent("profile-shutdown"), key: key, check: check)
         print("\(checks) browser-source checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }
