@@ -68,6 +68,8 @@ def main():
     assert all(name in consumer_symbols for name in ['ChromiumProfileBindingsRuntime', 'BrowserProfileBindings', 'checkChromiumProfileBindingComposition']), 'Complete consumer lost actual profile binding composition'
     assert all(name in consumer_symbols for name in ['checkChromiumTabAdoptionComposition', 'transferPage', 'recoverMove']), 'Complete consumer lost actual tab adoption composition'
     assert all(name in consumer_symbols for name in ['ChromiumPermissionRequests', 'checkChromiumPermissionComposition', 'permissionLocator', 'checkChromiumPermissionCacheFence', 'permissionTicketIsCurrent']), 'Complete consumer lost actual permission composition'
+    assert all(name in consumer_symbols for name in ['ChromiumExtensionConsent', 'checkChromiumExtensionConsentComposition', 'extensionConsentLocator']), 'Complete consumer lost actual extension consent composition'
+    assert b'resolveExtensionInstallPrompt:accepted:' in (out/'AlcoveCompileOnly').read_bytes(), 'Actual SDK extension consent resolver was not linked'
     assert b'resolvePermission:result:remember:' in (out/'AlcoveCompileOnly').read_bytes(), 'Actual SDK permission resolver was not linked'
     assert all(selector in library.read_bytes() for selector in [b'canAdoptTab:', b'adoptTab:']), 'Actual SDK adoption selectors were not linked'
     assert all(sha(Path(path)) == digest for path, digest in inputs.items())
@@ -76,7 +78,7 @@ def main():
         inputsUnchanged=True, adapterSymbolPresent=True, profileProviderSymbolPresent=True, windowRuntimeSymbolPresent=True,
         windowSurfaceSymbolPresent=True, startupRuntimeSymbolPresent=True, nativeWindowRequestSymbolPresent=True, storedPagesSymbolPresent=True, presentationSymbolPresent=True, actualFrameworkLinked=True,
         librarySHA256=sha(library), dependencies=dependencies, completeConsumerCompiledAndLinked=True,
-        consumerSourcesCount=len(consumer), consumerSHA256=sha(out/'AlcoveCompileOnly'), applicationUISymbolsPresent=True, profileBindingSymbolsPresent=True, tabAdoptionSymbolsPresent=True, actualAdoptionSelectorsPresent=True, permissionCompositionSymbolsPresent=True, actualPermissionSelectorPresent=True,
+        consumerSourcesCount=len(consumer), consumerSHA256=sha(out/'AlcoveCompileOnly'), applicationUISymbolsPresent=True, profileBindingSymbolsPresent=True, tabAdoptionSymbolsPresent=True, actualAdoptionSelectorsPresent=True, permissionCompositionSymbolsPresent=True, actualPermissionSelectorPresent=True, extensionConsentSymbolsPresent=True, actualExtensionConsentSelectorPresent=True,
         consumerDependencies=consumer_dependencies, shippingArtifact=False, nativeEngineExecuted=False,
         browserExecuted=False, signaturesChanged=False, runtimeProtectionChanged=False)
     (out/'receipt.json').write_text(json.dumps(receipt, indent=2)+'\n')

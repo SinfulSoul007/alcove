@@ -46,7 +46,7 @@
 **Files:** Create BrowserExtensionConsentPrompt.swift, ChromiumExtensionConsent.swift and scripts/BrowserExtensionConsentChecks.swift. Modify ChromiumPrimaryWindows.swift, ChromiumApplicationUIEvents.swift, source runner/build, actual SDK probe/verifier and verification doc.
 
 **Interfaces:**
-- Native prompt `makeAlert(request,isPrivate:)` is normal-only through valid targets, showing extension name/id/version and complete localized warnings. Cancel/Escape safe default; action labels match kind, no publisher/store verification claim or icon decoding.
+- Native prompt `makeAlert(request)` is normal-only through valid targets, showing extension name/id/version and complete localized warnings. Cancel/Escape safe default; action labels match kind, no publisher/store verification claim or icon decoding.
 - `ChromiumPrimaryWindows.extensionConsentLocator(for tab:ArdiaCoreTab?,profile:ArdiaCoreProfile) -> ChromiumPermissionRequests.Locator?`. Share existing page-consent target implementation and add exact required normal profile, with final cache-only fences preserved. Existing permissionLocator API remains unchanged.
 - `ChromiumExtensionConsent` consumes actual callback and calls real resolveExtensionInstallPrompt(id,accepted:), outside delivery. Application events own/stop service, consume install prompt once; retain install-failure forwarding to existing services.
 

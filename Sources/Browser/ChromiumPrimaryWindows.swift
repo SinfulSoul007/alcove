@@ -29,16 +29,25 @@ import BrowserCore
     /// This first pass reads cached model identities only. It is safe on the
     /// engine callback stack; every actual engine/window query is in the locator.
     func permissionLocator(for page:ArdiaCoreTab) -> ChromiumPermissionRequests.Locator? {
+        pageConsentLocator(for:page,normalProfile:nil)
+    }
+    func extensionConsentLocator(for page:ArdiaCoreTab?,profile:ArdiaCoreProfile) -> ChromiumPermissionRequests.Locator? {
+        guard let page else { return nil }
+        return pageConsentLocator(for:page,normalProfile:profile)
+    }
+    private func pageConsentLocator(for page:ArdiaCoreTab,normalProfile:ArdiaCoreProfile?) -> ChromiumPermissionRequests.Locator? {
         guard !stopped, runtime.application.engineIsReady else { return nil }
         for (window,entry) in entries {
-            guard !entry.confirmedClosed, let source = entry.store.pageSource as? ChromiumStoredPages,
+            guard normalProfile == nil || !entry.store.isPrivate,
+                  !entry.confirmedClosed, let source = entry.store.pageSource as? ChromiumStoredPages,
                   let attachment = entry.store.pageSourceAttachmentID,
                   let ticket = source.permissionTicket(for:page,ownerID:entry.runtime.session.pageBackendOwnerID) else { continue }
             let writerID = ObjectIdentifier(entry.store.metadataWriter)
             return { [weak self,weak entry,weak source,weak page,weak window] in
                 guard let self,let entry,let source,let page,let window,
                       !EngineNativeEvents.isDelivering, self.entries[window] === entry,
-                      source.permissionPage(ticket) === page, let profile = page.profile, !profile.destroyed else { return nil }
+                      source.permissionPage(ticket) === page, let profile = page.profile, !profile.destroyed,
+                      normalProfile.map({ $0 === profile && !profile.offTheRecord && !entry.store.isPrivate }) ?? true else { return nil }
                 let document = page.committedDocumentCount, store = entry.store
                 let current: @MainActor () -> Bool = { [weak self,weak entry,weak source,weak page,weak profile,weak window,weak store] in
                     guard let self,let entry,let source,let page,let profile,let window,let store,
@@ -47,6 +56,7 @@ import BrowserCore
                           ObjectIdentifier(store.metadataWriter) == writerID,
                           store.authorizesNativePermission(source:source,attachmentID:attachment,binding:ticket.binding),
                           source.permissionPage(ticket) === page, page.profile === profile, !profile.destroyed,
+                          normalProfile.map({ $0 === profile && !profile.offTheRecord && !store.isPrivate }) ?? true,
                           page.committedDocumentCount == document, window.isVisible, !window.isMiniaturized,
                           source.permissionPage(ticket) === page, page.committedDocumentCount == document,
                           self.entries[window] === entry, !entry.confirmedClosed, entry.runtime.session.phase == .open else { return false }

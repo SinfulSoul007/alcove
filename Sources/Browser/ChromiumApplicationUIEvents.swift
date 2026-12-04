@@ -9,6 +9,7 @@ import BrowserCore
 @MainActor final class ChromiumApplicationUIEvents: NSObject, @preconcurrency ArdiaCoreEngineDelegate, ChromiumApplicationRunLoopObserving {
     let ui: BrowserApplicationUI
     private let permissions: ChromiumPermissionRequests
+    private let extensionConsent: ChromiumExtensionConsent
     private let services: any ArdiaCoreEngineDelegate
     init(runtime: ChromiumApplicationRuntime,
          makeServices: @MainActor (BrowserApplicationUI) throws -> any ArdiaCoreEngineDelegate,
@@ -30,14 +31,17 @@ import BrowserCore
         permissions = ChromiumPermissionRequests(runtime:runtime,locate:{ [weak ui] page in
             (ui?.host?.primaryWindows as? ChromiumPrimaryWindows)?.permissionLocator(for:page)
         })
+        extensionConsent = ChromiumExtensionConsent(runtime:runtime,locate:{ [weak ui] profile,page in
+            (ui?.host?.primaryWindows as? ChromiumPrimaryWindows)?.extensionConsentLocator(for:page,profile:profile)
+        })
         services = try makeServices(ui)
         super.init()
     }
     func engineDidStart() { ui.engineDidStart(); services.engineDidStart() }
-    func engineWillShutDown() { permissions.stop(); ui.engineWillShutDown(); services.engineWillShutDown() }
+    func engineWillShutDown() { permissions.stop(); extensionConsent.stop(); ui.engineWillShutDown(); services.engineWillShutDown() }
     func engineQuitCancelled() { ui.engineQuitCancelled(); services.engineQuitCancelled() }
     func engineRunReturned() {
-        permissions.stop(); ui.engineRunReturned()
+        permissions.stop(); extensionConsent.stop(); ui.engineRunReturned()
         (services as? any ChromiumApplicationRunLoopObserving)?.engineRunReturned()
     }
     func engineWindowForNewBrowser(of profile: ArdiaCoreProfile, type: String) -> ArdiaCoreWindow? {
@@ -65,7 +69,7 @@ import BrowserCore
         ui.isReservedKey(key: key, unshiftedKey: unshiftedKey, modifiers: modifiers) || services.engineIsReservedKey(key, unshiftedKey: unshiftedKey, modifiers: modifiers)
     }
     func engine(_ engine: ArdiaCoreEngine, extensionInstallPrompt prompt: [String:Any], profile: ArdiaCoreProfile, tab: ArdiaCoreTab?) {
-        services.engine(engine, extensionInstallPrompt: prompt, profile: profile, tab: tab)
+        extensionConsent.receive(prompt,profile:profile,tab:tab)
     }
     func engine(_ engine: ArdiaCoreEngine, extensionInstallFailed message: String, tab: ArdiaCoreTab?) {
         services.engine(engine, extensionInstallFailed: message, tab: tab)

@@ -26,4 +26,11 @@ import ArdiaCore
 @MainActor func checkChromiumPermissionCacheFence(source:ChromiumStoredPages,ticket:ChromiumPermissionPageTicket,page:ArdiaCoreTab) -> Bool {
     source.permissionTicketIsCurrent(ticket,page:page)
 }
+@MainActor func checkChromiumExtensionConsentComposition(runtime:ChromiumApplicationRuntime,windows:ChromiumPrimaryWindows,profile:ArdiaCoreProfile,page:ArdiaCoreTab?) {
+    let service = ChromiumExtensionConsent(runtime:runtime,locate:{profile,page in
+        windows.extensionConsentLocator(for:page,profile:profile)
+    })
+    service.receive(["requestId":"install1","id":String(repeating:"a",count:32),"name":"Example","version":"1","type":"install","permissions":[]],profile:profile,tab:page)
+    service.stop()
+}
 #endif
