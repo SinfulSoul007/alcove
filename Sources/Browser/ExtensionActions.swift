@@ -58,6 +58,7 @@ extension BrowserStore {
     var extensionStagingRoot:URL { sessionURL.deletingLastPathComponent().appendingPathComponent("ExtensionStaging",isDirectory:true) }
     func extensionRecords(profileID:UUID) -> [BrowserExtensionRecord] { library(for:profileID).extensions ?? [] }
     private func requireExtensionEdits(_ profileID:UUID) throws -> BrowserProfile {
+        guard pageEngine == .webKit else { throw ProfileError.wrongEngine }
         guard !isShuttingDown else { throw CancellationError() }
         guard !isPrivate else { throw ProfileError.privateMode }
         guard savingEnabled, vault != nil, let metadataOwnership else { throw ProfileError.locked }
@@ -105,6 +106,7 @@ extension BrowserStore {
         guard !records.contains(where:{$0.id != replacing && $0.runtimeIdentifier == approval.record.runtimeIdentifier}) else { throw ExtensionActionError.stale }
     }
     @discardableResult func installExtension(_ package:PreparedExtensionPackage,replacing:UUID? = nil,approval:ExtensionInstallApproval) async throws -> UUID {
+        guard pageEngine == .webKit else { throw ProfileError.wrongEngine }
         guard !approval.consumed else { throw ExtensionActionError.stale }; approval.consumed = true
         try validateExtensionReview(approval,replacing:replacing)
         guard package.digest == approval.record.packageDigest, package.source == approval.record.source,
@@ -174,6 +176,7 @@ extension BrowserStore {
     }
     /// Used during extension startup/repair before native contexts are loaded.
     @discardableResult func reconcileExtensionPackages() async throws -> Int {
+        guard pageEngine == .webKit else { throw ProfileError.wrongEngine }
         guard !isShuttingDown else {throw CancellationError()}
         guard !isPrivate else {throw ProfileError.privateMode}
         guard savingEnabled, vault != nil, let metadataOwnership else {throw ProfileError.locked}

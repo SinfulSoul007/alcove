@@ -8,7 +8,7 @@ import BrowserCore
     override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); moves += 1 }
 }
 @MainActor func runNativePageHostChecks(root:URL,key:SymmetricKey,check:(Bool,String) -> Void) throws {
-    let store = BrowserStore(isPrivate:true,dataRoot:root,keyProvider:{_ in key})
+    let store = BrowserStore(isPrivate:true,pageEngine:.chromium,dataRoot:root,keyProvider:{_ in key})
     defer { store.shutdown() }
     let id = store.selectedID!, source = SourceFixture(tabID:id,profileID:BrowserProfile.defaultID,isPrivate:true)
     let page = NativeFocusFixture(); source.page.view = page

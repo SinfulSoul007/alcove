@@ -68,6 +68,10 @@ jobs:
           set -o pipefail
           bash scripts/build.sh stored-page-source-test 2>&1 | tee .build/chromium-source-evidence/stored-page-source.log
           bash scripts/build.sh page-backend-native-test 2>&1 | tee .build/chromium-source-evidence/webkit-page.log
+      - name: Check real native fullscreen and toolbar remounts
+        run: |
+          set -o pipefail
+          bash scripts/build.sh native-fullscreen-test 2>&1 | tee .build/chromium-source-evidence/native-fullscreen.log
       - name: Verify source stayed unchanged
         if: always()
         run: |

@@ -105,7 +105,7 @@ if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
 run_browser_stored_page_checks() {
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/BrowserStoredPageChecks.swift scripts/NativePageHostChecks.swift -o "$MANUAL/browser-stored-page-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/BrowserStoredPageChecks.swift scripts/NativePageHostChecks.swift scripts/BrowserNativeRootChecks.swift scripts/NativeWindowRootReviewChecks.swift -o "$MANUAL/browser-stored-page-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-stored-page-checks"; fi
 }
 if [[ "${1:-}" == "stored-page-source-test" ]]; then run_browser_stored_page_checks "$@"; exit; fi
@@ -764,10 +764,10 @@ if [[ "${1:-}" == "sidebar-layout-test" ]]; then
     exit
 fi
 run_native_fullscreen_checks() {
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library Sources/Browser/NativeWindowChrome.swift scripts/NativeChromeFullscreenChecks.swift -o "$MANUAL/native-fullscreen-checks"
-    "$MANUAL/native-fullscreen-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library Sources/Browser/NativeChromeToolbarLeases.swift Sources/Browser/NativeWindowChrome.swift scripts/NativeChromeFullscreenChecks.swift -o "$MANUAL/native-fullscreen-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-fullscreen-checks"; fi
 }
-if [[ "${1:-}" == "native-fullscreen-test" ]]; then run_native_fullscreen_checks; exit; fi
+if [[ "${1:-}" == "native-fullscreen-test" ]]; then run_native_fullscreen_checks "$@"; exit; fi
 run_browser_sheet_quit_checks() {
     xcrun swiftc "${FLAGS[@]}" -warnings-as-errors -parse-as-library -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/BrowserSheetQuitChecks.swift -o "$MANUAL/browser-sheet-quit-checks"
     "$MANUAL/browser-sheet-quit-checks"
