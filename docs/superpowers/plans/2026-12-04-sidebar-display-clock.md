@@ -1,6 +1,6 @@
 # Sidebar Display-Clock Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans inline. Steps use checkbox (`- [ ]`) syntax.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans inline. Steps use checkbox (`- [x]`) syntax.
 
 **Goal:** Determine whether display-clock frame updates repair actual live-page
 alignment during sidebar width changes.
@@ -62,8 +62,8 @@ modify .github/workflows/ci.yml temporarily for6case diagnostic, restore before 
       Compile both driver paths againstSDK26.5, expect0 and no host execution.
 - [x] One fresh whole-change read-only review before native dispatch; one fix pass
       for material findings, minors ledgered. No per-task builder/reviewer agents.
-- [ ] Commit/push frozen diagnostic, dispatch registeredCI410925127 once, follow same
+- [x] Commit/push frozen diagnostic, dispatch registeredCI410925127 once, follow same
       run/handles. Independently authenticate6archives/workerinputs/binary/images
       and recompute actual pixel predicates. Valid RED is evidence, not a fix.
-- [ ] Record outcome/next action from evidence; restore productionCI, commit/push,
+- [x] Record outcome/next action from evidence; restore productionCI, commit/push,
       archive this plan's evidence and remove only its privateSDD workspace.

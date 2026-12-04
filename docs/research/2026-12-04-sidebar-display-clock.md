@@ -39,7 +39,7 @@ under identical0.28s linear travel across coupled/translation/resize axes. A
 revocable clock ticket protects cancelled/replaced/offscreen completion. Ten
 Python guard/result/artifact tests, fourteen Foundation clock checks and six direct
 runtime guard checks pass after
-observed missing APIs and wrapper-entry failures. Native measurement is pending.
+observed missing APIs and wrapper-entry failures. The native outcome is recorded below.
 
 Host execution is compile-only. The wrapper and native entry point refuse runtime
 outside a disposable GitHub-hosted macOS26 ARM64/Xcode26.5/SDK26.5 worker. Every
@@ -58,5 +58,14 @@ measured phases require completion from their selected clock and declared timing
 so an offscreen fallback cannot qualify alignment. Every image matches a non-idle
 frame row by phase/time, with all three phases captured. Native entry queries its
 actual selected Xcode and SDK before AppKit allocation. Pure checks are green;
-final compiled and native evidence remain pending. Duplicate QuartzCore import is
+both corrected consumers compile and the exact worker checks pass. Duplicate QuartzCore import is
 a deferred Minor finding with no runtime effect; no second review is requested.
+
+## Measured decision
+
+CI47429513973 at afd01e4 completed all six valid measurements. Both clocks passed
+translation39/39 and failed resize/coupled33/39. All six artifact digests and688
+worker inputs before/after matched Git;243 stream frames/249 original PNGs were
+independently verified. The display clock does not repair the measured width-change
+defect and is rejected for product integration. The original sidebar gate stays
+open. See [the full evidence record](../verification/2026-12-04-sidebar-display-clock.md).
