@@ -5,6 +5,10 @@ import BrowserCore
 
 enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyInitialized, missingEngine, unavailable }
 
+@MainActor protocol ChromiumApplicationRunLoopObserving: AnyObject {
+    func engineRunReturned()
+}
+
 /// Calls the actual engine run loop. The required UI bridge must defer AppKit
 /// initialization until the real engine start callback. Helpers never build it.
 @MainActor final class ChromiumApplicationRuntime: NSObject, @preconcurrency ArdiaCoreEngineDelegate {
@@ -31,7 +35,9 @@ enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyIn
         guard NSApp == nil else { throw ChromiumApplicationError.applicationAlreadyInitialized }
         try application.begin(role: launch.role)
         defer {
-            inRunLoop = false; application.runReturned(); engine = nil; events = nil
+            inRunLoop = false; application.runReturned()
+            (events as? any ChromiumApplicationRunLoopObserving)?.engineRunReturned()
+            engine = nil; events = nil
         }
         if launch.role == .browser {
             try EngineDataDirectory.prepare(launch.dataRoot)
@@ -87,6 +93,11 @@ enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyIn
         return true
     }
     func hostConsideringTermination() { _ = application.requestQuit() }
+    func reportUIStartupFailure(_ error: Error) {
+        guard inRunLoop, launch.role == .browser, startupFailure == nil,
+              application.phase == .starting || application.engineIsAlive else { return }
+        failStartup(error)
+    }
     private func terminateIfRequested() {
         guard inRunLoop, application.phase == .quitRequested else { return }
         NSApp?.terminate(nil)
