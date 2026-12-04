@@ -32,5 +32,12 @@
 - [x] Implement generated-copy runner and isolate both autoresizing/fitContent in the candidate only. Assert unchanged production and exact single-file generated difference.
 - [x] Compile both complete consumers with `BROWSER_SDK=...26.5.sdk python3 diagnostics/sidebar-host-transaction/run.py VARIANT --compile-only`; expect exit0, no app execution.
 - [x] One fresh whole-change read-only review; fix material gaps in one pass before dispatch.
-- [ ] Commit/push diagnostic and dispatch once; follow exact jobs through terminal. Authenticate all recorded input/PNG hashes,43 assertion counts and unchanged Sources. Accept or reject experiment using the spec.
-- [ ] Record result/limitations and next justified action; keep complete browser goal active.
+- [x] Commit/push diagnostic and dispatch once; follow exact jobs through terminal. Authenticate all recorded input/PNG hashes,43 assertion counts and unchanged Sources. Accept or reject experiment using the spec.
+- [x] Record result/limitations and next justified action; keep complete browser goal active.
+
+Result: CI47368229366 is terminal and authenticated. Both complete43-check cases
+are valid pixel RED (control36/7, isolated35/8). Candidate rejected; production
+unchanged. All657 worker files,166 generated sources,2 Core products and actual
+executables matched per variant;135 PNG hashes/133 all-frame pixel measurements
+verified. See `docs/research/2026-12-04-sidebar-rendering-boundary.md`. This
+experiment is complete; the full browser goal and original visual gate remain.
