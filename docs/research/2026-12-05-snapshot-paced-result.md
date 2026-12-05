@@ -1,5 +1,8 @@
 # Whole-frame paced renderer — first native result
 
+Further investigation stopped: the macOS software-snapshot path is unsuitable
+for a general browser surface; see [the rendered-surface assessment](2026-12-05-rendered-surface-direction.md). Historical results follow unchanged.
+
 Status: implemented throwaway prototype; **not release qualified** and not wired
 to BrowserUI. This follows the rejected single-old-image experiment. Source
 `73ad04ccfc15abfa7bac423a0cba41ba14fa0318`, actual disposable macOS run
