@@ -20,6 +20,16 @@ import SwiftUI
         return mounts[ObjectIdentifier(view)]?.host === host && host.mountedView === view &&
             view.superview === host && host.cachedIdentity == identity && host.window === window
     }
+    @MainActor final class PermissionLease {
+        let isCurrent:@MainActor()->Bool
+        init(isCurrent:@escaping @MainActor()->Bool){self.isCurrent=isCurrent}
+    }
+    static func permissionLease(_ view:NSView,identity:BrowserPagePresentationIdentity,window:NSWindow)->PermissionLease? {
+        guard isPresentedForPermission(view,identity:identity,window:window) else{return nil}
+        return PermissionLease(isCurrent:{[weak view,weak window] in
+            guard let view,let window else{return false};return isPresentedForPermission(view,identity:identity,window:window)
+        })
+    }
     private func permissionPresentationDidChange() {
         NotificationCenter.default.post(name:Self.permissionPresentationChanged,object:self)
     }
