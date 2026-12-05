@@ -2,13 +2,23 @@ import Foundation
 import BrowserCore
 
 @MainActor struct BrowserNativeURLNavigationRequest {
-    let source: any BrowserPageSource
+    weak var source: (any BrowserPageSource)?
     let ownerID: UUID
     let attachmentID: UUID
     let profileID: UUID
     let spaceID: UUID
     let groupID: ObjectIdentifier?
     let windowID: UUID?
+}
+@MainActor struct BrowserPendingNativeURLNavigation {
+    let id = UUID()
+    let request: BrowserNativeURLNavigationRequest
+    let generation: UUID
+    let url: URL
+    let tab: BrowserCore.Tab
+    let original: BrowserCore.Tab?
+    let previousSelection: UUID?
+    let previousPane: UUID?
 }
 enum BrowserNativeURLNavigationError: LocalizedError {
     case unavailable, invalidAddress
@@ -24,6 +34,7 @@ extension BrowserStore {
     func cancelNativePageWork() {
         nativeInitialClaimTask?.cancel(); nativeInitialClaimTask = nil
         pendingNativeInitialClaim = nil; pendingNativeInitialSelection = nil
+        pendingNativeURLNavigation = nil
         suspendNativePagePreparation()
         nativeTabCloseRequests.removeAll()
     }
@@ -52,45 +63,116 @@ extension BrowserStore {
         guard source.hasOwner(ownerID),matchesNativeURLRequest(request) else { throw BrowserNativeURLNavigationError.unavailable }
         return request
     }
-    private func matchesNativeURLRequest(_ request:BrowserNativeURLNavigationRequest) -> Bool {
-        matchesNativeNavigationSource(request.source,ownerID:request.ownerID,attachmentID:request.attachmentID) &&
-        activeProfileID == request.profileID && space.id == request.spaceID &&
-        windowGroup.map(ObjectIdentifier.init) == request.groupID && windowGroupID == request.windowID
+    private func matchesNativeURLRequest(_ request:BrowserNativeURLNavigationRequest,requiresReady:Bool = true) -> Bool {
+        guard let source = request.source else { return false }
+        return (!requiresReady || nativeProfileBindingReady) &&
+            matchesNativeSource(source,ownerID:request.ownerID,attachmentID:request.attachmentID) &&
+            activeProfileID == request.profileID && space.id == request.spaceID &&
+            windowGroup.map(ObjectIdentifier.init) == request.groupID && windowGroupID == request.windowID
     }
-    func navigateNativePage(_ id:UUID,to url:URL,request:BrowserNativeURLNavigationRequest,generation:UUID) throws {
-        guard BrowserNativeURLPolicy.permits(url) else { throw BrowserNativeURLNavigationError.invalidAddress }
-        guard matchesNativeURLRequest(request),tabSelectionGeneration == generation,focusedID == id,ownsNativeTab(id,profileID:request.profileID),
-              nativeTabCloseRequests[id] == nil,let original = tab(id) else { throw BrowserNativeURLNavigationError.unavailable }
-        let source = request.source
-        func model() -> Bool {
-            matchesNativeURLRequest(request) && tabSelectionGeneration == generation && focusedID == id &&
-            ownsNativeTab(id,profileID:request.profileID) && nativeTabCloseRequests[id] == nil
-        }
-        nativePreparingTabIDs.insert(id)
-        defer { nativePreparingTabIDs.remove(id) }
-        let binding = try source.preparePage(tabID:id,profileID:request.profileID,ownerID:request.ownerID)
-        guard binding.tabID == id,binding.context.ownerID == request.ownerID,binding.context.profileID == request.profileID,
-              binding.context.isPrivate == isPrivate,source.isCurrent(binding),model(),tab(id) == original else {
+    private func matchesNativeURLIntent(_ pending:BrowserPendingNativeURLNavigation,requiresReady:Bool = true) -> Bool {
+        matchesNativeURLRequest(pending.request,requiresReady:requiresReady) && tabSelectionGeneration == pending.generation &&
+            focusedID == pending.tab.id && ownsNativeTab(pending.tab.id,profileID:pending.request.profileID) &&
+            nativeTabCloseRequests[pending.tab.id] == nil
+    }
+    private func matchesPendingNativeURL(_ pending:BrowserPendingNativeURLNavigation,requiresReady:Bool = true) -> Bool {
+        pendingNativeURLNavigation?.id == pending.id && matchesNativeURLIntent(pending,requiresReady:requiresReady) &&
+            tab(pending.tab.id) == pending.tab
+    }
+    private func setNativeURLTab(_ value:BrowserCore.Tab,in candidate:inout BrowserDocument,profileID:UUID) throws {
+        guard let space = candidate.session.spaces.firstIndex(where: { $0.tabs.contains(where: { $0.id == value.id }) }),
+              let index = candidate.session.spaces[space].tabs.firstIndex(where: { $0.id == value.id }) else {
             throw BrowserNativeURLNavigationError.unavailable
         }
-        var pending = original; pending.url = url.absoluteString; pending.title = url.host ?? "Page"
-        update(id) { $0.url = pending.url; $0.title = pending.title }
-        // Roll back only this request's untouched model transaction. Readiness
-        // may have disappeared; never query a native object to undo local data.
-        func rollback() {
-            guard acceptsNewRuntimeWork,pageSource === source,pageSourceAttachmentID == request.attachmentID,
-                  pageSourceOwnerID == request.ownerID,profileID(for:id) == request.profileID,
-                  tabSelectionGeneration == generation,tab(id) == pending else { return }
-            update(id) { $0.url = original.url; $0.title = original.title }
+        candidate.session.spaces[space].tabs[index] = value
+        if value.favorite == true {
+            var library = candidate.library(for:profileID),favorites = library.favoriteTabs ?? []
+            if let index = favorites.firstIndex(where: { $0.id == value.id }) { favorites[index] = value }
+            else { favorites.append(value) }
+            library.favoriteTabs = favorites; candidate.setLibrary(library,for:profileID)
         }
-        guard model(),tab(id) == pending else { rollback(); throw BrowserNativeURLNavigationError.unavailable }
-        let loaded = source.loadPageURL(binding,url:url,userInitiated:true,onlyIfInitial:false,
-                                        validating:{ model() && self.tab(id) == pending })
-        guard loaded,model(),source.isCurrent(binding),model() else {
-            rollback(); throw BrowserNativeURLNavigationError.unavailable
+    }
+    func navigateNativePage(_ existingID:UUID?,to url:URL,request:BrowserNativeURLNavigationRequest,generation:UUID) throws {
+        guard BrowserNativeURLPolicy.permits(url) else { throw BrowserNativeURLNavigationError.invalidAddress }
+        guard matchesNativeURLRequest(request),tabSelectionGeneration == generation else { throw BrowserNativeURLNavigationError.unavailable }
+        let original = existingID.flatMap { tab($0) }
+        if let existingID {
+            guard focusedID == existingID,ownsNativeTab(existingID,profileID:request.profileID),
+                  nativeTabCloseRequests[existingID] == nil,original != nil else { throw BrowserNativeURLNavigationError.unavailable }
         }
-        let selected = source.selectPage(binding)
-        guard selected,model(),source.isCurrent(binding),model() else { throw BrowserNativeURLNavigationError.unavailable }
+        var target = original ?? BrowserCore.Tab()
+        target.url = url.absoluteString; target.title = url.host ?? "Page"
+        let pending = BrowserPendingNativeURLNavigation(request:request,generation:generation,url:url,tab:target,
+            original:original,previousSelection:selectedID,previousPane:activePaneID)
+        var candidate = makeDocument()
+        if original == nil {
+            guard let index = candidate.session.spaces.firstIndex(where: { $0.id == request.spaceID }) else {
+                throw BrowserNativeURLNavigationError.unavailable
+            }
+            candidate.session.spaces[index].tabs.append(target); candidate.session.spaces[index].selected = target.id
+        }
+        try setNativeURLTab(target,in:&candidate,profileID:request.profileID)
+        // The existing encrypted transaction publishes target, favorite shelf
+        // and new-tab selection together, before allocating a native page.
+        try commitQuickDocument(candidate)
+        guard matchesNativeURLIntent(pending,requiresReady:false),tab(target.id) == target else {
+            rollbackNativeURLNavigation(pending); throw BrowserNativeURLNavigationError.unavailable
+        }
+        pendingNativeURLNavigation = pending
+        // Publishing the first visible URL starts the existing lazy profile
+        // binder. Its readiness pause keeps this exact weak-source intent.
+        if nativeProfileBindingReady { try performPendingNativeURLNavigation(pending) }
+    }
+    private func rollbackNativeURLNavigation(_ pending:BrowserPendingNativeURLNavigation) {
+        let request = pending.request,id = pending.tab.id
+        let sameSource = request.source.map { pageSource === $0 && pageSourceAttachmentID == request.attachmentID } ?? false
+        guard acceptsNewRuntimeWork,(sameSource || pageSource == nil),space.id == request.spaceID,
+              activeProfileID == request.profileID,windowGroup.map(ObjectIdentifier.init) == request.groupID,
+              windowGroupID == request.windowID,tabSelectionGeneration == pending.generation,focusedID == id,
+              nativeTabCloseRequests[id] == nil,tab(id) == pending.tab else { return }
+        var candidate = makeDocument()
+        do {
+            if let original = pending.original { try setNativeURLTab(original,in:&candidate,profileID:request.profileID) }
+            else {
+                guard let index = candidate.session.spaces.firstIndex(where: { $0.id == request.spaceID }),
+                      pending.previousSelection.map({ selected in candidate.session.spaces[index].tabs.contains(where: { $0.id == selected }) }) ?? false else { return }
+                candidate.session.spaces[index].tabs.removeAll { $0.id == id }
+                candidate.session.spaces[index].selected = pending.previousSelection
+            }
+            // Only the untouched requested tab is reverted; unrelated model
+            // changes remain in the current candidate document.
+            try commitQuickDocument(candidate)
+            if activePaneID == id { activePaneID = pending.previousPane }
+        } catch { message = error.localizedDescription }
+    }
+    private func performPendingNativeURLNavigation(_ pending:BrowserPendingNativeURLNavigation) throws {
+        let request = pending.request,id = pending.tab.id
+        guard let source = request.source,matchesPendingNativeURL(pending) else { throw BrowserNativeURLNavigationError.unavailable }
+        var dispatched = false
+        do {
+            nativePreparingTabIDs.insert(id)
+            defer { nativePreparingTabIDs.remove(id) }
+            let binding = try source.preparePage(tabID:id,profileID:request.profileID,ownerID:request.ownerID)
+            guard binding.tabID == id,binding.context.ownerID == request.ownerID,binding.context.profileID == request.profileID,
+                  binding.context.isPrivate == isPrivate,source.isCurrent(binding),matchesPendingNativeURL(pending) else {
+                throw BrowserNativeURLNavigationError.unavailable
+            }
+            let loaded = source.loadPageURL(binding,url:pending.url,userInitiated:true,onlyIfInitial:false,
+                                            validating:{ self.matchesPendingNativeURL(pending) })
+            dispatched = loaded
+            if loaded,pendingNativeURLNavigation?.id == pending.id { pendingNativeURLNavigation = nil }
+            guard loaded,matchesNativeURLIntent(pending),source.isCurrent(binding),matchesNativeURLIntent(pending) else {
+                throw BrowserNativeURLNavigationError.unavailable
+            }
+            let selected = source.selectPage(binding)
+            guard selected,matchesNativeURLIntent(pending),source.isCurrent(binding),matchesNativeURLIntent(pending) else {
+                throw BrowserNativeURLNavigationError.unavailable
+            }
+        } catch {
+            if pendingNativeURLNavigation?.id == pending.id { pendingNativeURLNavigation = nil }
+            if !dispatched { rollbackNativeURLNavigation(pending) }
+            throw error
+        }
     }
     private func ownsNativeTab(_ id:UUID,profileID:UUID,removingFromSidebar:Bool = false) -> Bool {
         guard tab(id) != nil,self.profileID(for:id) == profileID,!profileUnavailable(profileID) else { return false }
@@ -103,6 +185,9 @@ extension BrowserStore {
             !session.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) })
     }
     func scheduleNativePages() {
+        if let pending = pendingNativeURLNavigation,!matchesPendingNativeURL(pending,requiresReady:false) {
+            pendingNativeURLNavigation = nil
+        }
         guard nativeProfileBindingReady, pageEngine == .chromium, let source = pageSource, let ownerID = pageSourceOwnerID,
               let attachmentID = pageSourceAttachmentID,
               matchesNativeSource(source,ownerID:ownerID,attachmentID:attachmentID) else { return }
@@ -125,6 +210,14 @@ extension BrowserStore {
     private func prepareNativePages(_ source:any BrowserPageSource,ownerID:UUID,attachmentID:UUID,generation:UUID) {
         guard matchesNativeNavigationSource(source,ownerID:ownerID,attachmentID:attachmentID),source.hasOwner(ownerID),
               matchesNativeNavigationSource(source,ownerID:ownerID,attachmentID:attachmentID),nativePageWorkGeneration == generation else { return }
+        if let pending = pendingNativeURLNavigation {
+            if matchesPendingNativeURL(pending) {
+                do { try performPendingNativeURLNavigation(pending) }
+                catch { message = error.localizedDescription }
+            } else { pendingNativeURLNavigation = nil }
+        }
+        guard matchesNativeNavigationSource(source,ownerID:ownerID,attachmentID:attachmentID),
+              nativePageWorkGeneration == generation else { return }
         let ids = visiblePaneIDs, focused = focusedID
         var prepared = false
         for id in ids {

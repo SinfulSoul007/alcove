@@ -56,9 +56,9 @@ struct ChromiumPermissionPageTicket {
         var documentEpoch: UInt64 = 0
         var initialNavigationRequested = false
         var backend: ChromiumPageBackend
-        init(source:ChromiumStoredPages,page:ArdiaCoreTab,binding:StoredPageBinding,backend:ChromiumPageBackend) {
+        init(source:ChromiumStoredPages,page:ArdiaCoreTab,binding:StoredPageBinding,backend:ChromiumPageBackend,initialNavigationRequested:Bool) {
             self.source = source; self.page = page; self.binding = binding; self.backend = backend
-            initialNavigationRequested = !page.committedInitial
+            self.initialNavigationRequested = initialNavigationRequested
             super.init()
         }
         private func emit(_ tab:ArdiaCoreTab,_ fields:BrowserPageFields) {
@@ -204,7 +204,10 @@ struct ChromiumPermissionPageTicket {
         guard existing == nil || (observation?.source === self && observation?.page === page) else { throw StoredPageError.busy }
         let binding = try table.bind(tabID:tabID,page:page,in:window.session)
         if let old = records[tabID], old !== observation { retire(old) }
-        let record = observation ?? Observation(source:self,page:page,binding:binding,backend:backend)
+        // An adopted engine page can already have a provisional navigation.
+        // Only our made-ahead blank needs its saved destination loaded here.
+        let record = observation ?? Observation(source:self,page:page,binding:binding,backend:backend,
+            initialNavigationRequested:!preparations.contains(tabID) || !page.committedInitial)
         record.binding = binding; record.backend = backend; records[tabID] = record; page.delegate = record
         presentationChanged(binding:binding)
         var fields: BrowserPageFields = [.state,.presentation]

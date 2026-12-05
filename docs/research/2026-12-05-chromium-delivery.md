@@ -24,13 +24,28 @@ window creation. Those windows do not yet have Alcove's custom interface.
 
 ## Reproduce without launching
 
-From the repository root, with the retained pinned engine inputs available:
+From a fresh clone on an ARM64 Mac with a matching Swift compiler/macOS SDK:
 
 ```sh
+python3 scripts/fetch-chromium-preview-inputs.py
 python3 scripts/prepare-chromium-preview.py \
-  --engine-inputs /absolute/path/to/work/chromium-engine-spike \
-  --sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
+  --engine-inputs .build/chromium-preview-inputs
 ```
+
+The committed public-input manifest records the immutable release/source URLs,
+exact sizes and digests for all eight prerequisites. The bootstrap cross-checks
+those entries against the builder's pins, bounds downloads, rejects corrupt
+cache entries and publishes only fully verified files. It runs no upstream
+code and needs no account, credentials or private workspace. Cold-cache input
+downloads total about 111 MB. Existing authenticated caches remain usable via
+`--destination` and `--engine-inputs`; `--verify-only` performs no network or
+writes.
+
+Signing-role provenance is independently reproducible from public pinned
+`embed.sh`, upstream Info.plist and GPU/renderer entitlement data. These source
+files are downloaded as data and never executed or applied. No private signing
+manifest must be committed. Commit the bootstrap, manifest and builder together;
+vendor archives remain fetched/cache inputs, outside Git.
 
 The fresh output directory defaults to `.build/chromium-preview`; `--output`
 selects a different fresh directory. The builder authenticates the complete
@@ -72,8 +87,52 @@ in 15 assertions (exit1). Fresh implementation from those assertions produced
 application and service behavior is compile/link-only evidence on the host.
 
 The selected host SDK27.0 is incompatible with its Swift6.3.3 compiler. Explicit
-SDK26.5 selection is required in this environment and is used in the command
-above.
+SDK26.5 selection is required in this environment: append
+`--sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk` to its build
+command. Other contributors may omit the option when xcrun selects a matching
+installed compiler/SDK.
+
+Bootstrap verification used four real local-HTTP tests. Empty implementation
+bodies produced six behavioral assertion failures; the implementation passed
+all four tests. Actual download verification fetched/authenticated the six
+small immutable public metadata inputs (32,167 bytes) and reauthenticated both
+retained archive inputs without downloading their bodies again. This leaves
+the frozen checkpoint source, app and receipts unchanged.
+
+The first optimized mutable-worktree preflight was rejected by Swift because
+`BrowserNativeExtensionManager.swift` changed during compilation. It produced
+no accepted build receipt. A subsequent source snapshot copied 276 required
+files with matching before/after hashes, then built from those immutable bytes.
+That checkpoint package completed both compiler/link commands with exit0 and
+empty compiler logs. It contains 191 consumer sources, the actual preview
+services/configuration and linked Chromium engine, all 531 unchanged framework
+members, and 16 native images covered by the signing-role inventory. BrowserCore
+is statically linked into the owner.
+
+The retained checkpoint lives under the task workspace's
+`work/chromium-preview-delivery-checkpoint`, with `receipt.json` and
+`delivery-check.json`. It is an unoptimized source/packaging checkpoint,
+predating final native URL persistence and initial profile-readiness work;
+it must not be represented as that work's GREEN result or runtime evidence.
+
+The final package from frozen source is retained separately at
+`work/chromium-preview-delivery-final-20261205/AlcoveChromiumPreview.app`.
+Both compiler/link commands exited 0 with empty logs. Its 278 frozen source/resource
+inputs still matched the working checkout after compilation; independent
+verification also matched every original framework member and the signing
+inventory for all 16 native images. Demangled owner symbols include final pending native URL
+navigation and actual local extension installation, and the real SDK
+`loadURL:userInitiated:` selector is linked. The original checkpoint is retained
+unchanged. These are compile/link/package results; qualified behavior checks
+and actual engine runtime evidence remain separate.
+
+The final owner's SHA256 is
+`99ac9247f52675c47fa3c7e9b037beea4cc60a50c97a22b3f64f45e6fb70d060`.
+Its `receipt.json`, independent `delivery-check.json`, and the neighboring
+`chromium-preview-delivery-final-source-20261205/source-snapshot.json` retain
+the exact source, output, dependency, role and signature evidence. Strict
+bundle verification still exits 1/unsealed as expected; no signature was
+changed and no Chromium executable was launched.
 
 ## Remaining runtime and release gates
 
@@ -84,7 +143,7 @@ Chromium owner sandbox policy still needs runtime qualification; this work
 applies no policy or signing changes and adds no sandbox, library-validation
 or hardened-runtime exception.
 
-Native runtime verification remains unavailable: the official disposable Mac
+The actual Chromium preview has not been executed: the official disposable Mac
 tools currently report no guest display. The host has performed only
 Foundation checks, filesystem checks, native compilation/linking and read-only
 binary/signature inspection. Website rendering, device/cast/side-panel UX,

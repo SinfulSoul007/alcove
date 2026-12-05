@@ -240,8 +240,11 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         didSet { if !nativeProfileBindingReady { suspendNativePagePreparation() } }
     }
     var nativeProfileAuthorityValid = true {
-        didSet { if !nativeProfileAuthorityValid { suspendNativePagePreparation() } }
+        didSet {
+            if !nativeProfileAuthorityValid { pendingNativeURLNavigation = nil; suspendNativePagePreparation() }
+        }
     }
+    var pendingNativeURLNavigation: BrowserPendingNativeURLNavigation?
     var nativePagePreparationTask: Task<Void,Never>?
     var nativePageWorkGeneration = UUID()
     var nativeTabCloseRequests: [UUID:UUID] = [:]
@@ -746,13 +749,15 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
                   extensionPopupProfileID == nil || space.effectiveProfileID == extensionPopupProfileID else { throw ProfileError.pending }
             let url = try resolveSearchInput(input, selection: editing ? commandSiteSearch : nil)
             if pageEngine == .chromium {
+                let generation = UUID(); tabSelectionGeneration = generation
                 let request = try nativeURLNavigationRequest()
                 let reusableBlank = selectedTab?.url.isEmpty == true
-                let id = new && !reusableBlank ? newTab() : (focusedID ?? newTab())
-                if let windowGroup, !windowGroup.claimPresentation(tabID:id,in:self) { throw SearchInputError.contextChanged }
-                let generation = UUID(); tabSelectionGeneration = generation
-                try existingEaselDrafts?.flush(tabID:id)
-                try navigateNativePage(id,to:url,request:request,generation:generation)
+                let existingID = new && !reusableBlank ? nil : focusedID
+                if let existingID {
+                    if let windowGroup,!windowGroup.claimPresentation(tabID:existingID,in:self) { throw SearchInputError.contextChanged }
+                    try existingEaselDrafts?.flush(tabID:existingID)
+                }
+                try navigateNativePage(existingID,to:url,request:request,generation:generation)
                 commandVisible = false
                 return
             }

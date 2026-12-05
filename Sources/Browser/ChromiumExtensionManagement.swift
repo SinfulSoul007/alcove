@@ -91,8 +91,8 @@ import AppKit
         }
         let actions=BrowserNativeExtensionInstallationActions(isCurrent:available,browse:{destination in
             guard available() else{return false};return browse(destination)
-        },loadUnpacked:{[weak entry,weak installer] window,complete in
-            guard let entry,let installer,entry.controller?.window === window,available() else{complete(.failure(.unavailable));return {}}
+        },loadUnpacked:{[weak self,weak entry,weak installer] window,complete in
+            guard let self,let entry,let installer,entry.controller?.window === window,available() else{complete(.failure(.unavailable));return {}}
             return installer.chooseLocalPackage(kind:.unpacked,from:window,profileName:profileName,scope:entry.scope,
                 cachedCurrent:{[weak self,weak entry] in
                     guard let self,let entry else{return false}

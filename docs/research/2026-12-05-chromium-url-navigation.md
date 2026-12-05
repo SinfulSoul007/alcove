@@ -41,7 +41,27 @@ document from inside the engine-load boundary and forces a write failure with
 a MetadataStore targeting an owned temporary directory. It uses an explicit
 symmetric key and never requests a Keychain key. The existing
 `commitProfileDocument` transaction is the intended write-before-dispatch path.
-Its implementation and final qualified verification are pending.
+The second pinned qualified run, source
+`7dd05979a25f074377fbe135685d844b8113d0a6`, run `47574010675`,
+ran all 29 checks: the 27 native/private/restoration/reentrancy checks passed,
+and exactly the two normal persistence assertions failed. That demonstrates
+the asynchronous save defect before replacing it with the durable transaction.
+
+An empty native window intentionally becomes ready without loading a profile.
+Publishing its first visible URL causes BrowserProfileBindings to load the
+exact profile, briefly pausing native preparation. Loading before publishing
+that URL cannot start this process. A pending explicit request therefore needs
+to retain only weak native-source authority, the exact original attachment,
+owner/profile/private/space/window context, selection generation and target.
+It must survive the expected binding pause, retain its user-initiated flag,
+and lose authority after detachment, shutdown, source replacement or a new
+selection generation, including a selection/source identity ABA.
+
+The expanded fixture adds private/normal binding-pause/resume, attachment and
+selection ABA, and a new-tab write-failure case. The latter requires one
+candidate document transaction for the tab, target and selection, so a failed
+save cannot publish a new selection or allocate a page. This implementation
+and its final qualified verification remain pending.
 
 Native/AppKit fixtures and the vendor engine are not executed on the host.
 Host verification is limited to Foundation execution and native compile/link.
