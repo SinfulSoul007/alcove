@@ -82,6 +82,11 @@ final class PinnedTitleTidyTests: XCTestCase {
         for output in ["", "  \n ", "Two\nLines", "One\rTwo", "Hidden\u{0000}text", "Hidden\u{202e}text", "Hidden\u{2066}text", String(repeating: "x", count: 41), original.pinnedTitle!, String(repeating: "x", count: 100_000), "e" + String(repeating: "\u{0301}", count: 300)] {
             XCTAssertNil(apply(output, original, r), "Invalid model output must leave the bookmark unchanged")
         }
+        var short = original; short.pinnedTitle = "Swift Guide"
+        let shortRequest = try request(short)
+        XCTAssertNotNil(apply("Swift", short, shortRequest))
+        XCTAssertNil(apply("Swift Guide", short, shortRequest))
+        XCTAssertNil(apply("Swift Reference Guide", short, shortRequest))
     }
     func testBoundedUnicodeAndOuterQuotesProduceReadableLabels() throws {
         let original = tab(), r = try request(original)
