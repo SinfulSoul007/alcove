@@ -82,6 +82,18 @@ import Foundation
             resolve:{id,result,_ in state.resolve(id,result)})
     }
     deinit{lifetime.invalidate();let broker=broker;Task{@MainActor in broker.stop()}}
+    /// Preserve the original caller's revocable authority through the deferred
+    /// broker and the transport's final native-dispatch capability check.
+    @discardableResult public func load(target:Target,isCurrent:@escaping @MainActor()->Bool,complete:@escaping Completion)->Cancel {
+        let current:@MainActor()->Bool={
+            guard isCurrent(),target.isCurrent(),isCurrent(),target.surface.isCurrent() else{return false}
+            return isCurrent()
+        }
+        return load(locate:{
+            guard isCurrent(),let scope=Scope(profile:target.surface.profile,directory:target.surface.directory,isCurrent:current) else{return nil}
+            return Target(surface:scope,isPrivate:target.isPrivate,isCurrent:current,observe:target.observe)
+        },complete:complete)
+    }
     @discardableResult public func load(locate:@escaping @MainActor()->Target?,complete:@escaping Completion) -> Cancel {
         guard !state.stopped else {schedule{complete(.failure(.unavailable))};return {}}
         guard state.callbacks.count < 64 else {schedule{complete(.failure(.busy))};return {}}

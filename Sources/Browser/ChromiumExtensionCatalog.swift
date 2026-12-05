@@ -24,6 +24,16 @@ private func chromiumExtensionCatalogReply(_ context:UnsafeMutableRawPointer?,_ 
     }
     @discardableResult func load(for page:ArdiaCoreTab,complete:@escaping Requests.Completion) -> Cancel {
         guard !stopped else {EngineNativeEvents.scheduleAfterDelivery{complete(.failure(.unavailable))};return {}}
+        // Only cached page identities are captured here. Actual profile/window
+        // queries occur in this locator after the native delivery stack unwinds.
+        let locator=locate(page)
+        return requests().load(locate:{locator?()},complete:complete)
+    }
+    @discardableResult func load(target:Requests.Target,isCurrent:@escaping @MainActor()->Bool,complete:@escaping Requests.Completion)->Cancel {
+        guard !stopped else {EngineNativeEvents.scheduleAfterDelivery{complete(.failure(.unavailable))};return {}}
+        return requests().load(target:target,isCurrent:isCurrent,complete:complete)
+    }
+    private func requests()->Requests {
         if client == nil {
             client=Requests(isReady:{[weak runtime] in runtime?.application.engineIsReady == true},
                 schedule:EngineNativeEvents.scheduleAfterDelivery,startTimeout:{expired in
@@ -36,10 +46,7 @@ private func chromiumExtensionCatalogReply(_ context:UnsafeMutableRawPointer?,_ 
                     return self.invoke(scope,answer:answer)
                 })
         }
-        // Only cached page identities are captured here. Actual profile/window
-        // queries occur in this locator after the native delivery stack unwinds.
-        let locator=locate(page)
-        return client!.load(locate:{locator?()},complete:complete)
+        return client!
     }
     private func invoke(_ scope:EngineExtensionCatalogScope<ArdiaCoreProfile>,answer:@escaping @MainActor(EngineExtensionCatalogReply)->Void) -> Cancel {
         guard !EngineNativeEvents.isDelivering,let runtime,runtime.application.engineIsReady,

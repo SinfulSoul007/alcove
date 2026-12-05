@@ -63,6 +63,9 @@ import BrowserCore
     @discardableResult func loadExtensionCatalog(for page:ArdiaCoreTab,complete:@escaping ChromiumExtensionCatalog.Requests.Completion) -> ChromiumExtensionCatalog.Cancel {
         extensionCatalog.load(for:page,complete:complete)
     }
+    @discardableResult func loadExtensionCatalog(target:ChromiumExtensionCatalog.Requests.Target,isCurrent:@escaping @MainActor()->Bool,complete:@escaping ChromiumExtensionCatalog.Requests.Completion)->ChromiumExtensionCatalog.Cancel {
+        extensionCatalog.load(target:target,isCurrent:isCurrent,complete:complete)
+    }
     func receiveExtensionPopup(_ payload:[String:Any],page:ArdiaCoreTab)->Bool {
         guard !stopped else{return false};return extensionControls.receivePopup(payload,page:page)
     }

@@ -39,6 +39,11 @@ if [[ "${1:-}" == "extension-popup-test" ]]; then
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/extension-popup-checks"; fi
     exit
 fi
+if [[ "${1:-}" == "engine-extension-control-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionCatalogAuthorityChecks.swift -o "$MANUAL/engine-extension-control-checks"
+    "$MANUAL/engine-extension-control-checks"
+    exit
+fi
 if [[ "${1:-}" == "engine-extension-action-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionActionChecks.swift -o "$MANUAL/extension-action-checks"
     "$MANUAL/extension-action-checks"
@@ -159,6 +164,11 @@ run_browser_stored_page_checks() {
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-stored-page-checks"; fi
 }
 if [[ "${1:-}" == "stored-page-source-test" ]]; then run_browser_stored_page_checks "$@"; exit; fi
+if [[ "${1:-}" == "native-extension-request-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestChecks.swift -o "$MANUAL/native-extension-request-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-request-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "native-extension-control-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionControlRoutingChecks.swift -o "$MANUAL/native-extension-control-routing-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-control-routing-checks"; fi
