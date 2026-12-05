@@ -14,7 +14,7 @@ def generate(source):
     return '// THROWAWAY GENERATED RESEARCH: original pixel/motion predicates unchanged.\n'+source
 
 
-def generate_compositor(source, opacity_style="fading", placement_transaction="split"):
+def generate_compositor(source, opacity_style="fading", placement_transaction="split", viewport_clip="view"):
     """Timing only; no geometry, ownership, opacity or scheduling changes."""
     replacements=[
         ('        guard let image else { return }\n        NSImage(cgImage:',
@@ -47,4 +47,22 @@ def generate_compositor(source, opacity_style="fading", placement_transaction="s
         source=source.replace(old,'        FrameRunLoopTrace.recordGeometry(clip, web, oldView)\n',1)
         header='// THROWAWAY GENERATED TRANSACTION: placement shares geometry transaction; original oracle unchanged.\n'
     elif placement_transaction!='split':raise ValueError('Unknown placement transaction')
+    if viewport_clip=='layer-mask':
+        if opacity_style!='opaque' or placement_transaction!='atomic':raise ValueError('Mask probe requires opaque and atomic baseline')
+        changes=[
+            ('    private let oldView = FrameImageView()\n','    private let oldView = FrameImageView()\n    private let viewportMask = CALayer()\n'),
+            ('    var viewportRect: CGRect { clip.convert(clip.bounds, to: nil) }','    var viewportRect: CGRect { clip.convert(viewportMask.frame, to: nil) }'),
+            ('        clip.wantsLayer = true; clip.layer?.masksToBounds = true; clip.autoresizesSubviews = false\n','        clip.wantsLayer = true; clip.layer?.masksToBounds = true; clip.autoresizesSubviews = false\n        viewportMask.anchorPoint = .zero; viewportMask.backgroundColor = NSColor.white.cgColor\n        clip.layer?.mask = viewportMask\n'),
+            ('        return context() == scope && ownerRevision() == epoch && web.superview === clip && clip.superview === root &&','        return clip.layer?.mask === viewportMask && context() == scope && ownerRevision() == epoch && web.superview === clip && clip.superview === root &&'),
+            ('            guard revision == operation, web.superview === clip, clip.superview === root else { return false }','            guard revision == operation, clip.layer?.mask === viewportMask, web.superview === clip, clip.superview === root else { return false }'),
+            ('            clip.frame = root.convert(rect, from: nil)\n            guard authorized() else { return }\n            setLiveSize(live.size)',
+             '            let container = old.map { rect.union(live).union($0) } ?? rect\n            let containerFrame = root.convert(container, from: nil)\n            if clip.frame != containerFrame { clip.frame = containerFrame }\n            guard authorized() else { return }\n            viewportMask.frame = clip.convert(rect, from: nil)\n            guard authorized() else { return }\n            setLiveSize(live.size)'),
+            ('            web.setFrameOrigin(clip.convert(live.origin, from: nil))','            let liveOrigin = clip.convert(live.origin, from: nil)\n            if web.frame.origin != liveOrigin { web.setFrameOrigin(liveOrigin) }'),
+            ('            if let old { oldView.setFrameOrigin(clip.convert(old.origin, from: nil)) }','            if let old {\n                let oldOrigin = clip.convert(old.origin, from: nil)\n                if oldView.frame.origin != oldOrigin { oldView.setFrameOrigin(oldOrigin) }\n            }'),
+        ]
+        for old,new in changes:
+            if source.count(old)!=1:raise ValueError('Ambiguous mask geometry substitution')
+            source=source.replace(old,new,1)
+        header='// THROWAWAY GENERATED MASK: fixed native viewport with owned layer mask; original oracle unchanged.\n'
+    elif viewport_clip!='view':raise ValueError('Unknown viewport clip')
     return header+source

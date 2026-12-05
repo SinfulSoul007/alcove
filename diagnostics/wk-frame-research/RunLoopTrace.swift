@@ -23,6 +23,11 @@ import QuartzCore
                 value["modelPosition"] = NSStringFromPoint(layer.position); value["modelAnchor"] = NSStringFromPoint(layer.anchorPoint)
                 value["modelMask"] = layer.masksToBounds; value["modelOpacity"] = layer.opacity
                 value["modelAnimations"] = layer.animationKeys() ?? []
+                if let mask = layer.mask {
+                    value["ownedMaskFrame"] = NSStringFromRect(mask.frame)
+                    value["ownedMaskHasSuperlayer"] = mask.superlayer != nil
+                    if let shown = mask.presentation() { value["ownedMaskPresentationFrame"] = NSStringFromRect(shown.frame) }
+                }
                 value["parentIsClip"] = layer.superlayer === clip.layer
                 value["hasPresentation"] = layer.presentation() != nil
                 if let shown = layer.presentation() {
