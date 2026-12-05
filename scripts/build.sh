@@ -64,6 +64,11 @@ run_extension_profile_consent_checks() {
     "$MANUAL/extension-profile-consent-checks"
 }
 if [[ "${1:-}" == "extension-profile-consent-core-test" ]]; then run_extension_profile_consent_checks; exit; fi
+run_update_product_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/UpdateProductChecks.swift -o "$MANUAL/update-product-checks"
+    "$MANUAL/update-product-checks"
+}
+if [[ "${1:-}" == "update-product-core-test" ]]; then run_update_product_checks; exit; fi
 if [[ "${1:-}" == "native-extension-crx-ui-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionCRXActionsChecks.swift -o "$MANUAL/native-extension-crx-ui-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-crx-ui-checks"; fi
@@ -204,6 +209,11 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+if [[ "${1:-}" == "sidebar-native-rendering-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/SidebarNativeRenderingChecks.swift -o "$MANUAL/sidebar-native-rendering-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/sidebar-native-rendering-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "chromium-incoming-link-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/ChromiumIncomingLinkChecks.swift -o "$MANUAL/chromium-incoming-link-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/chromium-incoming-link-checks"; fi
@@ -988,6 +998,7 @@ if [[ "${1:-}" == "test" ]]; then
     run_chromium_initial_navigation_checks
     run_chromium_preview_update_checks
     run_extension_profile_consent_checks
+    run_update_product_checks
     run_page_retirement_checks
     run_presentation_checks
     run_stored_page_checks

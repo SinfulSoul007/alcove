@@ -5,11 +5,12 @@ import BrowserCore
 
 enum LinkRoutingWebsiteError: Error { case missingFixture, timedOut, invalidPage, failed }
 @main struct LinkRoutingWebsiteChecks {
-    @MainActor static func ready(_ web: WKWebView, _ expected: String) async throws {
+    @MainActor static func ready(_ web: WKWebView, _ expected: String, waitForLoadCompletion: Bool = false) async throws {
         let quoted = String(decoding:try JSONEncoder().encode(expected),as:UTF8.self)
         let deadline = ContinuousClock.now.advanced(by:.seconds(40))
         while ContinuousClock.now < deadline {
-            if (try? await web.evaluateJavaScript("window.alcoveRoutingReady === true && location.href === \(quoted)")) as? Bool == true { return }
+            if !waitForLoadCompletion || !web.isLoading,
+               (try? await web.evaluateJavaScript("window.alcoveRoutingReady === true && location.href === \(quoted)")) as? Bool == true { return }
             try await Task.sleep(for:.milliseconds(15))
         }
         print("FAIL: Timed out waiting for owned routing page \(expected)"); throw LinkRoutingWebsiteError.timedOut
@@ -244,7 +245,10 @@ enum LinkRoutingWebsiteError: Error { case missingFixture, timedOut, invalidPage
         privateStore.togglePin(privatePromoted)
         privatePeek.load(URLRequest(url: URL(string: origin + "private-pinned-drift")!))
         try await ready(privatePeek, origin + "private-pinned-drift")
-        guard let keptPrivate = try privateStore.returnToPinnedAddress(privatePromoted, keepingCurrentPage: true) else { throw LinkRoutingWebsiteError.failed }
+        guard let keptPrivate = try privateStore.returnToPinnedAddress(privatePromoted, keepingCurrentPage: true),
+              let privateHome = privateStore.views[privatePromoted] else { throw LinkRoutingWebsiteError.failed }
+        // Finish the reset's required home request before measuring local host comparisons.
+        try await ready(privateHome, origin + "private-peek", waitForLoadCompletion: true)
         check(privateStore.views[keptPrivate] === privatePeek && !privatePeek.configuration.websiteDataStore.isPersistent
               && privateReads == 0 && !FileManager.default.fileExists(atPath: privateStore.sessionURL.path),
               "Returning home with a private pin preserves the live page without persisting a session")
@@ -287,6 +291,7 @@ enum LinkRoutingWebsiteError: Error { case missingFixture, timedOut, invalidPage
         let homeRequestsBeforeReturn = try await count("/alias-private-home")
         guard let kept = try store.returnToPinnedAddress(id, keepingCurrentPage: true), let returned = store.views[id] else { throw LinkRoutingWebsiteError.failed }
         check(store.views[kept] === web && returned !== web, "Private return keeps the old page and creates its home page")
+        try await ready(returned, home, waitForLoadCompletion: true)
         let completeAtBoundary = !returned.isLoading && returned.url?.absoluteString == home
         print("TRACE alias boundary: homeURL=\(returned.url?.absoluteString ?? "nil") isLoading=\(returned.isLoading) ready=\(completeAtBoundary)")
         check(completeAtBoundary, "Private home navigation is complete before the host alias request baseline")
@@ -300,7 +305,6 @@ enum LinkRoutingWebsiteError: Error { case missingFixture, timedOut, invalidPage
         let afterAliases = try await count(), homeAfterAliases = try await count("/alias-private-home")
         print("TRACE alias requests: total \(beforeAliases)->\(afterAliases); home \(homeBeforeAliases)->\(homeAfterAliases); home before return=\(homeRequestsBeforeReturn)")
         check(afterAliases == beforeAliases, "Host alias comparisons use local URL parsing without navigation")
-        try await ready(returned, home)
         check(try await count("/alias-private-home") == homeRequestsBeforeReturn + 1, "The preceding private reset sends exactly its required home request")
         return failures
     }

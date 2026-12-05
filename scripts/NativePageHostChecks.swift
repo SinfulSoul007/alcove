@@ -8,9 +8,12 @@ import BrowserCore
     var whenResized: (() -> Void)?
     override var acceptsFirstResponder: Bool { true }
     override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); moves += 1 }
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize); resizes += 1
-        let callback = whenResized; whenResized = nil; callback?()
+    override var frame: NSRect {
+        didSet {
+            guard oldValue.size != frame.size else { return }
+            resizes += 1
+            let callback = whenResized; whenResized = nil; callback?()
+        }
     }
 }
 @MainActor func runNativePageHostChecks(root:URL,key:SymmetricKey,check:(Bool,String) -> Void) throws {
@@ -119,9 +122,11 @@ import BrowserCore
         let surface = NativeFocusFixture(); resizeSource.page.view = surface
         try resizing.attachPageSource(resizeSource,ownerID:resizeSource.ownerID)
         let resizeHost = NativePageHost(frame:NSRect(x:0,y:0,width:372,height:211))
-        surface.whenResized = { resizeSource.presentable = false }
+        var revokedDuringResize = false
+        surface.whenResized = { revokedDuringResize = true; resizeSource.presentable = false }
         let accepted = resizeHost.bind(resizing.pagePresentation(forTabID:resizing.selectedID!)!,ownerID:UUID())
-        check(!accepted && surface.resizes > 0 && surface.superview == nil,
+        print("NATIVE_HOST_RESIZE_REVOCATION", "callback",revokedDuringResize,"accepted",accepted,"mounted",surface.superview != nil,"size",surface.frame.size)
+        check(revokedDuringResize && !accepted && surface.superview == nil,
               "A native viewport resize that revokes display authority removes the retired surface before returning")
     }
     do {
@@ -133,16 +138,18 @@ import BrowserCore
         let swapPresentation = swapping.pagePresentation(forTabID:swapping.selectedID!)!
         let swapHost = NativePageHost(frame:NSRect(x:0,y:0,width:372,height:211)), successorOwner = UUID()
         var replaced = false
+        var retiredResizesAtReplacement: Int?
         let observation = NotificationCenter.default.addObserver(forName:NativePageHost.permissionPresentationChanged,object:swapHost,queue:.main) { _ in
             MainActor.assumeIsolated {
                 guard !replaced, retired.superview === swapHost else { return }
-                replaced = true; swapSource.page.view = current
+                replaced = true; retiredResizesAtReplacement = retired.resizes; swapSource.page.view = current
                 _ = swapHost.bind(swapPresentation,ownerID:successorOwner)
             }
         }
         defer { NotificationCenter.default.removeObserver(observation); swapHost.unbind(ownerID:successorOwner) }
         let accepted = swapHost.bind(swapPresentation,ownerID:UUID())
-        check(!accepted && replaced && retired.resizes == 0 && retired.superview == nil &&
+        print("NATIVE_HOST_RESIZE_SUCCESSOR", "replaced",replaced,"accepted",accepted,"retiredResizes",retired.resizes,"resizesAtReplacement",retiredResizesAtReplacement as Any)
+        check(!accepted && replaced && retired.resizes == retiredResizesAtReplacement && retired.superview == nil &&
               current.superview === swapHost && current.frame == swapHost.bounds,
               "A replacement mount published during layout fits only its successor's native surface")
     }

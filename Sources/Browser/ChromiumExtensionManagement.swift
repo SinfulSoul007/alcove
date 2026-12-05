@@ -89,16 +89,17 @@ import AppKit
             guard let self,let entry,!self.stopped,self.entries[entry.key]===entry else{return false}
             return entry.scope.isCurrent()
         }
-        let actions=BrowserNativeExtensionInstallationActions(isCurrent:available,browse:{destination in
-            guard available() else{return false};return browse(destination)
-        },loadUnpacked:{[weak self,weak entry,weak installer] window,complete in
+        let choose:@MainActor(EngineExtensionInstallationCommand.Kind,NSWindow,@escaping BrowserNativeExtensionInstallationActions.Completion)->BrowserNativeExtensionInstallationActions.Cancel = {[weak self,weak entry,weak installer] kind,window,complete in
             guard let self,let entry,let installer,entry.controller?.window === window,available() else{complete(.failure(.unavailable));return {}}
-            return installer.chooseLocalPackage(kind:.unpacked,from:window,profileName:profileName,scope:entry.scope,
+            return installer.chooseLocalPackage(kind:kind,from:window,profileName:profileName,scope:entry.scope,
                 cachedCurrent:{[weak self,weak entry] in
                     guard let self,let entry else{return false}
                     return !self.stopped && self.entries[entry.key]===entry && cachedCurrent()
                 },observe:observe,complete:complete)
-        })
+        }
+        let actions=BrowserNativeExtensionInstallationActions(isCurrent:available,browse:{destination in
+            guard available() else{return false};return browse(destination)
+        },loadUnpacked:{window,complete in choose(.unpacked,window,complete)},installCRX:{window,complete in choose(.crx,window,complete)})
         let model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:profileName,installationActions:actions,makeSession:{changed in transport.makeSession(scope:entry.scope,changed:changed)})
         let controller=BrowserNativeExtensionManagerWindow(model:model,sourceWindow:source,closed:{[weak self,weak entry] in guard let self,let entry else{return};self.remove(entry)})
         entry.controller=controller;entries[key]=entry

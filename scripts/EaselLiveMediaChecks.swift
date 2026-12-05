@@ -15,38 +15,63 @@ private enum LiveMediaFixtureError: Error { case timeout }
         guard await websites.cleanup() else { exit(1) }
         var checks = 0, failures = 0
         func check(_ value: Bool, _ name: String) { checks += 1; print("\(value ? "PASS" : "FAIL"): \(name)"); if !value { failures += 1 } }
+        func trace(_ stage: String) {
+            if ProcessInfo.processInfo.environment["ALCOVE_LIVE_MEDIA_TRACE"] == "1" { print("TRACE live media: \(stage)") }
+        }
         func wait(_ condition: () async -> Bool) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(12))
             while ContinuousClock.now < deadline { if await condition() { return }; try await Task.sleep(for: .milliseconds(15)) }
             throw LiveMediaFixtureError.timeout
         }
         func state(_ web: WKWebView) async -> WKMediaPlaybackState {
-            await withCheckedContinuation { reply in web.requestMediaPlaybackState { reply.resume(returning: $0) } }
+            let identity = ObjectIdentifier(web)
+            trace("native state request \(identity)")
+            return await withCheckedContinuation { reply in
+                web.requestMediaPlaybackState { state in
+                    trace("native state reply \(identity): \(state.rawValue)")
+                    reply.resume(returning: state)
+                }
+            }
         }
         func play(_ web: WKWebView) async throws {
+            trace("JavaScript play begin \(ObjectIdentifier(web))")
             _ = try await web.callAsyncJavaScript("const a=document.getElementById('player'); a.volume=0; await a.play(); return true;", contentWorld: .page)
+            trace("JavaScript play replied \(ObjectIdentifier(web))")
             try await wait { await state(web) == .playing }
+            trace("native playing observed \(ObjectIdentifier(web))")
         }
         func exercise(isPrivate: Bool) async throws {
+            let scope = isPrivate ? "Private" : "Protected normal"
+            trace("\(scope) setup begin")
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.LiveMedia." + UUID().uuidString)
             let key = SymmetricKey(size: .bits256)
             let store = BrowserStore(isPrivate: isPrivate, dataRoot: root, keyProvider: { _ in
                 precondition(!isPrivate, "Private media requested a normal saved-data key"); return key
             })
+            trace("\(scope) store initialized")
             store.preferences.onboardingCompleted = true; store.onboardingVisible = false
             let profile: UUID
             if isPrivate { profile = BrowserProfile.defaultID }
             else { profile = try store.createProfile(name: "Owned live media"); try websites.register(profile) }
+            trace("\(scope) profile registered")
             let owner = isPrivate ? nil : BrowserWindowOwner(store: store)
             let lease = try owner?.acquirePrimaryStore().lease
-            let scope = isPrivate ? "Private" : "Protected normal"
+            trace("\(scope) owner lease acquired")
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 700), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             var extraWindow: NSWindow?, extraLease: UUID?
             defer {
-                window.contentView = nil; window.close(); extraWindow?.contentView = nil; extraWindow?.close()
+                trace("\(scope) teardown begin")
+                window.contentView = nil
+                trace("\(scope) window content detached")
+                window.close(); extraWindow?.contentView = nil; extraWindow?.close()
+                trace("\(scope) windows closed")
                 if let extraLease { owner?.release(extraLease) }; if let lease { owner?.release(lease) }
-                store.shutdown(); try? FileManager.default.removeItem(at: root)
+                trace("\(scope) owner leases released")
+                store.shutdown()
+                trace("\(scope) store shutdown returned")
+                try? FileManager.default.removeItem(at: root)
+                trace("\(scope) teardown complete")
             }
             let raster = try EaselRaster(data: Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQyAv4DwADjgHmDCzF+wAAAABJRU5ErkJggg==")!)
             let geometry = EaselCaptureGeometry(viewport: try EaselCaptureViewport(width: 800, height: 600, scrollX: 0, scrollY: 0, pageZoom: 1), crop: try EaselCaptureCrop(x: 0, y: 0, width: 1, height: 1))
@@ -61,9 +86,15 @@ private enum LiveMediaFixtureError: Error { case timeout }
             let canvas = EaselCanvasView(store: store, tabID: tab); canvas.frame = window.contentLayoutRect; window.contentView = canvas; window.orderFrontRegardless()
             let firstKey = EaselLivePageKey(tabID: tab, itemID: first.id), secondKey = EaselLivePageKey(tabID: tab, itemID: second.id)
             let board = store.easelContext(for: tab)!.easel, session = store.makeDocument().session
+            trace("\(scope) canvas mounted; capture creation begin")
             let firstWeb = try store.playEaselCapture(firstKey, in: canvas), secondWeb = try store.playEaselCapture(secondKey, in: canvas)
+            trace("\(scope) captures created \(ObjectIdentifier(firstWeb)) \(ObjectIdentifier(secondWeb)); load wait begin")
             try await wait { !firstWeb.isLoading && !secondWeb.isLoading && firstWeb.url == address && secondWeb.url == address }
-            try await play(firstWeb); try await play(secondWeb)
+            trace("\(scope) both pages loaded; first play begin")
+            try await play(firstWeb)
+            trace("\(scope) first play complete; second play begin")
+            try await play(secondWeb)
+            trace("\(scope) second play complete; initial states begin")
             let firstPlayback = await state(firstWeb), secondPlayback = await state(secondWeb)
             check(firstPlayback == .playing && secondPlayback == .playing, "\(scope) two independently registered live captures play actual decoded audio")
             let firstID = store.liveCaptureID(for: firstWeb)!, secondID = store.liveCaptureID(for: secondWeb)!

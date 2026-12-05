@@ -21,7 +21,12 @@ import BrowserCore
     func receive(_ payload:[String:Any],profile:ArdiaCoreProfile,tab:ArdiaCoreTab?) {
         // The factory captures cached scope only. Its locator is evaluated by
         // the shared broker after leaving the actual engine callback stack.
-        let locator=locate(profile,tab)
+        let locator:Locator?
+        if tab == nil,let request=EngineExtensionConsentRequest(dictionary:payload),let runtime {
+            // A nil-tab callback has no initiating-origin attestation. Only an
+            // explicit outstanding operation may lend its original profile UI.
+            locator=runtime.extensionConsentOwners.capture(profile:profile,request:request)
+        }else{locator=locate(profile,tab)}
         requests.receive(payload,locate:locator ?? {nil})
     }
     func stop() {requests.stop()}

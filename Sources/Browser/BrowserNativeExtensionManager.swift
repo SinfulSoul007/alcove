@@ -51,13 +51,21 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         clearConfirmation();installationError=nil
         guard actions.isCurrent(),actions.browse(destination) else{installationError = .unavailable;return}
     }
-    func installCRX(from window:NSWindow){}
+    var hasCRXInstallationAction:Bool{installationActions?.installCRX != nil}
+    func installCRX(from window:NSWindow){
+        guard let choose=installationActions?.installCRX else{return}
+        beginInstallation(from:window,choose:choose)
+    }
     func loadUnpacked(from window:NSWindow){
+        guard let choose=installationActions?.loadUnpacked else{return}
+        beginInstallation(from:window,choose:choose)
+    }
+    private func beginInstallation(from window:NSWindow,choose:@MainActor(NSWindow,@escaping BrowserNativeExtensionInstallationActions.Completion)->Cancel){
         guard let actions=installationActions,!isClosed,!busy else{return}
         clearConfirmation();installationError=nil
         guard actions.isCurrent() else{installationError = .unavailable;return}
         let request=Installation();installation=request;latestInstallationID=request.id;busy=true
-        let cancel=actions.loadUnpacked(window){[weak self,weak request] result in
+        let cancel=choose(window){[weak self,weak request] result in
             guard let self,let request,self.installation===request else{return}
             self.installation=nil;self.busy=self.session?.busy==true
             let cancel=request.cancel;request.cancel=nil;cancel?()
@@ -156,7 +164,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         super.init(window:window)
         window.title="Extensions · "+model.profileName+" · Alcove";window.minSize=NSSize(width:560,height:400);window.isReleasedWhenClosed=false
         window.delegate=self;Self.registry[ObjectIdentifier(window)]=Weak(self)
-        window.contentView=NSHostingView(rootView:NativeExtensionManagerView(model:model,remove:{[weak self] id in self?.remove(id)},load:{[weak self] in guard let self,let window=self.window else{return};self.model.loadUnpacked(from:window)}))
+        window.contentView=NSHostingView(rootView:NativeExtensionManagerView(model:model,remove:{[weak self] id in self?.remove(id)},load:{[weak self] in guard let self,let window=self.window else{return};self.model.loadUnpacked(from:window)},installCRX:{[weak self] in guard let self,let window=self.window else{return};self.model.installCRX(from:window)}))
         sourceObservation=NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:sourceWindow,queue:.main){[weak self] _ in
             MainActor.assumeIsolated{self?.close()}
         }
@@ -198,6 +206,7 @@ private struct NativeExtensionManagerView:View {
     @ObservedObject var model:BrowserNativeExtensionManagerModel
     let remove:(String)->Void
     let load:()->Void
+    let installCRX:()->Void
     var body:some View {
         VStack(alignment:.leading,spacing:16){
             HStack{
@@ -213,8 +222,11 @@ private struct NativeExtensionManagerView:View {
                         Button("Original uBlock Releases",systemImage:"arrow.up.right.square"){model.browse(.originalUBlockReleases)}
                         Spacer(minLength:0)
                     }
-                    Button("Load Unpacked Extension…",systemImage:"folder.badge.plus",action:load)
-                    Text("CRX file installation isn’t available in this preview. Use an unpacked extension folder.").font(.caption).foregroundStyle(.secondary)
+                    HStack{
+                        if model.hasCRXInstallationAction{Button("Install CRX File…",systemImage:"shippingbox",action:installCRX)}
+                        Button("Load Unpacked Extension…",systemImage:"folder.badge.plus",action:load)
+                    }
+                    Text("Use Add to Chrome in the Web Store, or choose a local CRX file to review. For original uBlock, extract its Chromium release ZIP and load the unpacked folder.").font(.caption).foregroundStyle(.secondary)
                 }.disabled(model.busy || model.isClosed)
             }
             TextField("Search installed extensions",text:$model.query).textFieldStyle(.roundedBorder)

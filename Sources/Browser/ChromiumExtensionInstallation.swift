@@ -43,7 +43,7 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
     deinit{let selections=Array(selections.values);Task{@MainActor in for selection in selections{selection.finish(.failure(.cancelled))}}}
 
     @discardableResult func chooseLocalPackage(kind:EngineExtensionInstallationCommand.Kind,from window:NSWindow,profileName:String,scope:Scope,
-        cachedCurrent:@escaping @MainActor()->Bool,observe:@MainActor(@escaping @MainActor()->Void)->Cancel,complete:@escaping Completion)->Cancel {
+        cachedCurrent:@escaping @MainActor()->Bool,observe:@escaping @MainActor(@escaping @MainActor()->Void)->Cancel,complete:@escaping Completion)->Cancel {
         guard !stopped,!EngineNativeEvents.isDelivering,runtime?.application.engineIsReady==true,
               !scope.profile.destroyed,!scope.profile.offTheRecord,scope.profile.path==scope.directory,
               window.isVisible,window.attachedSheet==nil,!profileName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
@@ -80,23 +80,44 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
                   let values=try? url.resourceValues(forKeys:[.isDirectoryKey,.isRegularFileKey]),
                   (kind == .unpacked ? values.isDirectory==true:values.isRegularFile==true),
                   let command=EngineExtensionInstallationCommand(kind:kind,url:url) else{self.finish(selection,.failure(.unavailable));return}
-            let session=self.makeSession(scope:selection.scope);selection.session=session
+            guard let target=self.consentTarget(selection,profileName:profileName,observe:observe) else{self.finish(selection,.failure(.cancelled));return}
+            let session=self.makeSession(scope:selection.scope,consentTarget:target);selection.session=session
             _ = session.install(command){[weak self,weak selection] result in guard let self,let selection else{return};self.finish(selection,result)}
         }
         return{[weak self,weak selection] in guard let self,let selection else{return};self.finish(selection,.failure(.cancelled))}
     }
 
-    private func makeSession(scope:Scope)->Session {
+    private func consentTarget(_ selection:Selection,profileName:String,observe:@escaping @MainActor(@escaping @MainActor()->Void)->Cancel)->EnginePermissionTarget<NSWindow>? {
+        guard let window=selection.window else{return nil}
+        let current:@MainActor()->Bool = {[weak self,weak selection,weak window] in
+            guard let self,let selection,let window,!EngineNativeEvents.isDelivering,
+                  !self.stopped,self.selections[selection.id]===selection,!selection.finished,
+                  selection.scope.isCurrent(),window.isVisible,!window.isMiniaturized else{return false}
+            return !self.stopped && self.selections[selection.id]===selection && !selection.finished
+        }
+        guard current() else{return nil}
+        return EnginePermissionTarget(surface:window,isPrivate:false,profileName:profileName,isCurrent:current,
+            canPresent:{[weak window] in window?.attachedSheet==nil},observe:{[weak window] changed in
+                guard let window else{changed();return {}}
+                let cancel=observe(changed)
+                let names:[Notification.Name]=[NSWindow.willCloseNotification,NSWindow.didMiniaturizeNotification,NSWindow.didEndSheetNotification,NSWindow.didChangeOcclusionStateNotification]
+                let notifications=names.map{name in
+                    NotificationCenter.default.addObserver(forName:name,object:window,queue:.main){_ in MainActor.assumeIsolated{changed()}}
+                }
+                return{cancel();notifications.forEach(NotificationCenter.default.removeObserver)}
+            })
+    }
+    private func makeSession(scope:Scope,consentTarget:EnginePermissionTarget<NSWindow>)->Session {
         Session(scope:scope,isReady:{[weak self] in self?.stopped==false && self?.runtime?.application.engineIsReady==true},schedule:EngineNativeEvents.scheduleAfterDelivery,
             startTimeout:{expired in
                 let task=Task{@MainActor in do{try await Task.sleep(for:.seconds(120));expired()}catch{}}
                 return{task.cancel()}
             },invoke:{[weak self] scope,command,current,answer in
                 guard let self else{answer(.failure(.unavailable));return {}}
-                return self.invoke(scope:scope,command:command,isCurrent:current,complete:answer)
+                return self.invoke(scope:scope,command:command,consentTarget:consentTarget,isCurrent:current,complete:answer)
             })
     }
-    private func invoke(scope:Scope,command:EngineExtensionInstallationCommand,isCurrent:@escaping @MainActor()->Bool,complete:@escaping Completion)->Cancel {
+    private func invoke(scope:Scope,command:EngineExtensionInstallationCommand,consentTarget:EnginePermissionTarget<NSWindow>,isCurrent:@escaping @MainActor()->Bool,complete:@escaping Completion)->Cancel {
         guard !stopped,!EngineNativeEvents.isDelivering,let runtime,runtime.application.engineIsReady,
               !scope.profile.destroyed,!scope.profile.offTheRecord,scope.profile.path==scope.directory else{complete(.failure(.unavailable));return {}}
         // Individual public service exports are fixed in the authenticated pin.
@@ -104,13 +125,19 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
         let name=command.kind == .unpacked ? "ac_extensions_install":"ac_extensions_install_crx"
         guard let address=dlsym(UnsafeMutableRawPointer(bitPattern:-2),name) else{complete(.failure(.unavailable));return {}}
         let function=unsafeBitCast(address,to:ac_engine_call_t.self),tokens=EngineServiceReplyTokens.shared
+        let revokeConsent:Cancel?
+        if command.kind == .crx {
+            guard isCurrent(),scope.isCurrent(),
+                  let revoke=runtime.extensionConsentOwners.register(profile:scope.profile,target:consentTarget,kind:.install) else{complete(.failure(.busy));return {}}
+            revokeConsent=revoke
+        }else{revokeConsent=nil}
         guard let token=tokens.register({result in
             Task{@MainActor in
                 do{complete(.success(try EngineExtensionInstallationCommand.installedID(from:result.get())))}
                 catch{complete(.failure(error as? EngineExtensionCatalogFailure ?? .invalidReply))}
             }
-        }) else{complete(.failure(.busy));return {}}
-        let cancel:Cancel={tokens.cancel(token)}
+        }) else{revokeConsent?();complete(.failure(.busy));return {}}
+        let cancel:Cancel={tokens.cancel(token);revokeConsent?()}
         scope.directory.withCString{directory in command.argumentsJSON.withCString{arguments in
             guard !stopped,!EngineNativeEvents.isDelivering,runtime.application.engineIsReady,scope.isCurrent(),isCurrent() else{cancel();complete(.failure(.cancelled));return}
             function(directory,arguments,chromiumExtensionInstallationReply,UnsafeMutableRawPointer(bitPattern:token))

@@ -16,6 +16,7 @@ enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyIn
     typealias EventsFactory = @MainActor (ChromiumApplicationRuntime) throws -> any ArdiaCoreEngineDelegate
     let launch: EngineLaunchPlan
     let application: Application
+    let extensionConsentOwners=EngineExtensionProfileConsentOwners<ArdiaCoreProfile,NSWindow>()
     private let makeEvents: EventsFactory
     private var events: (any ArdiaCoreEngineDelegate)?
     private weak var engine: ArdiaCoreEngine?
