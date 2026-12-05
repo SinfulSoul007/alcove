@@ -13,9 +13,18 @@ import BrowserCore
         guard enabled,isCurrent() else{return};perform()
     }
 }
+/// Captured on the toolbar's UI action, independently of any page/action state.
+@MainActor final class BrowserNativeExtensionManagerAction {
+    private let validate:@MainActor()->Bool,perform:@MainActor()->Bool
+    private(set) var consumed=false
+    init(isCurrent:@escaping @MainActor()->Bool,perform:@escaping @MainActor()->Bool){validate=isCurrent;self.perform=perform}
+    var isCurrent:Bool{!consumed && validate() && !consumed}
+    @discardableResult func invoke()->Bool{guard !consumed else{return false};consumed=true;guard validate() else{return false};return perform()}
+}
+
 @MainActor enum BrowserNativeExtensionMenu {
     static func make(catalog:EngineExtensionCatalog,states:[String:EngineExtensionActionState],
-                     isCurrent:@escaping @MainActor()->Bool,perform:@escaping @MainActor(String)->Void,manage:(@MainActor()->Void)?=nil)->NSMenu {
+                     isCurrent:@escaping @MainActor()->Bool,perform:@escaping @MainActor(String)->Void,manage:(@MainActor()->Void)?=nil,managerIsCurrent:(@MainActor()->Bool)?=nil)->NSMenu {
         let menu=NSMenu(title:"Extensions");menu.autoenablesItems=false
         let actions=catalog.entries.filter{$0.enabled && !$0.blockedByPolicy && states[$0.id] != nil}
         let pinned=actions.filter{$0.pinned}.sorted{($0.pinnedIndex ?? 4096)<($1.pinnedIndex ?? 4096)}
@@ -36,17 +45,20 @@ import BrowserCore
             let item=NSMenuItem(title:catalog.entries.isEmpty ? "No extensions installed" : "No extension actions on this page",action:nil,keyEquivalent:"")
             item.isEnabled=false;menu.addItem(item)
         }
-        if let manage {
-            menu.addItem(.separator())
-            let action=NativeExtensionMenuAction(enabled:true,isCurrent:isCurrent,perform:manage)
-            let item=NSMenuItem(title:"Manage Extensions…",action:#selector(NativeExtensionMenuAction.invoke(_:)),keyEquivalent:"")
-            item.target=action;item.representedObject=action;menu.addItem(item)
-        }
+        if let manage{appendManager(to:menu,isCurrent:managerIsCurrent ?? isCurrent,perform:manage)}
         return menu
     }
-    static func unavailable()->NSMenu {
+    private static func appendManager(to menu:NSMenu,isCurrent:@escaping @MainActor()->Bool,perform:@escaping @MainActor()->Void){
+        menu.addItem(.separator())
+        let action=NativeExtensionMenuAction(enabled:true,isCurrent:isCurrent,perform:perform)
+        let item=NSMenuItem(title:"Manage Extensions…",action:#selector(NativeExtensionMenuAction.invoke(_:)),keyEquivalent:"")
+        item.target=action;item.representedObject=action;menu.addItem(item)
+    }
+    static func unavailable(isCurrent:@escaping @MainActor()->Bool={true},manage:(@MainActor()->Void)?=nil)->NSMenu {
         let menu=NSMenu(title:"Extensions");menu.autoenablesItems=false
         let item=NSMenuItem(title:"Extensions are currently unavailable",action:nil,keyEquivalent:"")
-        item.isEnabled=false;menu.addItem(item);return menu
+        item.isEnabled=false;menu.addItem(item)
+        if let manage{appendManager(to:menu,isCurrent:isCurrent,perform:manage)}
+        return menu
     }
 }

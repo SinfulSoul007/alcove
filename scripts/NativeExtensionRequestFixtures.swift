@@ -13,7 +13,7 @@ import BrowserCore
     var nativeChecks=0,creates=0,shows=0,retires=0,cancels=0,executes=0,menus:[NSMenu]=[]
     var onNativeCheck:(@MainActor()->Void)?,onCreate:(@MainActor()->Void)?
     var sourceAvailable=true,canResolve=true,valid=true,actionEnabled=true,hasActionState=true,statesAvailable=true
-    var managerOpens=0,managerValid=true,managerProfiles:[UUID]=[]
+    var managerOpens=0,managerValid=true,managerEnabled=false,managerProfiles:[UUID]=[]
     var popup:String,foreground=true,outcome="popup",delivering=false
     var instant=ContinuousClock.now
     var onPrepareExecute:(@MainActor()->Void)?,onExecute:(@MainActor()->Void)?
@@ -27,7 +27,11 @@ import BrowserCore
             if anchor === self.shortcutAnchors[index]{return self.shortcutSources[key]}
             return nil
         },
-        manage:{[weak self] _,store in guard let self,self.managerValid else{return};self.managerOpens+=1;self.managerProfiles.append(store.activeProfileID)},
+        managerSource:{[weak self] store,_ in
+            guard let self,self.managerEnabled else{return nil}
+            let profile=store.activeProfileID
+            return BrowserNativeExtensionManagerAction(isCurrent:{[weak self] in self?.managerValid==true},perform:{[weak self] in guard let self,self.managerValid else{return false};self.managerOpens+=1;self.managerProfiles.append(profile);return true})
+        },
         schedule:{[weak self] in self?.queue.append($0)},startTimeout:{_,_ in {}},now:{[weak self] in self?.instant ?? .now},isForeground:{[weak self] _ in self?.events.append("foreground");return self?.foreground==true},
         present:{[weak self] menu,_ in self?.events.append("menu");self?.menus.append(menu)})
     init(){popup="chrome-extension://"+String(repeating:"a",count:32)+"/popup.html"}

@@ -62,14 +62,18 @@ import AppKit
     private struct Key:Hashable {let window:ObjectIdentifier,profile:UUID}
     @MainActor private final class Entry {
         let key:Key,scope:ChromiumExtensionManagement.Session.Scope
+        let lifetime:EngineExtensionManagementLifetime
         var controller:BrowserNativeExtensionManagerWindow?,cancel:(@MainActor()->Void)?
-        init(key:Key,scope:ChromiumExtensionManagement.Session.Scope){self.key=key;self.scope=scope}
+        init(key:Key,original:ChromiumExtensionManagement.Session.Scope,cachedCurrent:@escaping @MainActor()->Bool){
+            self.key=key;let lifetime=EngineExtensionManagementLifetime(cachedCurrent:cachedCurrent);self.lifetime=lifetime
+            scope=ChromiumExtensionManagement.Session.Scope(profile:original.profile,directory:original.directory,isCurrent:{[weak lifetime] in lifetime?.isCurrent(original.isCurrent)==true})!
+        }
     }
     private weak var runtime:ChromiumApplicationRuntime?
     private var entries:[Key:Entry]=[:]
     private var stopped=false
     init(runtime:ChromiumApplicationRuntime){self.runtime=runtime}
-    func open(source:NSWindow,profileID:UUID,profileName:String,scope:ChromiumExtensionManagement.Session.Scope,
+    func open(source:NSWindow,profileID:UUID,profileName:String,scope:ChromiumExtensionManagement.Session.Scope,cachedCurrent:@escaping @MainActor()->Bool,
               observe:@MainActor(@escaping @MainActor()->Void)->(@MainActor()->Void))->Bool {
         guard !stopped,!EngineNativeEvents.isDelivering,let runtime,runtime.application.engineIsReady,scope.isCurrent() else{return false}
         let key=Key(window:ObjectIdentifier(source),profile:profileID)
@@ -78,23 +82,25 @@ import AppKit
             remove(existing)
         }
         guard !stopped,entries.count<8,scope.isCurrent() else{return false}
-        let entry=Entry(key:key,scope:scope),transport=ChromiumExtensionManagement(runtime:runtime)
-        let model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:profileName,makeSession:{changed in transport.makeSession(scope:scope,changed:changed)})
+        let entry=Entry(key:key,original:scope,cachedCurrent:cachedCurrent),transport=ChromiumExtensionManagement(runtime:runtime)
+        let model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:profileName,makeSession:{changed in transport.makeSession(scope:entry.scope,changed:changed)})
         let controller=BrowserNativeExtensionManagerWindow(model:model,sourceWindow:source,closed:{[weak self,weak entry] in guard let self,let entry else{return};self.remove(entry)})
         entry.controller=controller;entries[key]=entry
         let cancel=observe{[weak self,weak entry] in
+            guard let self,let entry,self.entries[entry.key]===entry else{return}
+            entry.lifetime.authorityChanged()
             EngineNativeEvents.scheduleAfterDelivery{
-                guard let self,let entry,self.entries[entry.key]===entry else{return}
+                guard self.entries[entry.key]===entry else{return}
                 if !entry.scope.isCurrent(){self.remove(entry)}
             }
         }
-        guard !stopped,entries[key]===entry,scope.isCurrent() else{cancel();remove(entry);return false}
+        guard !stopped,entries[key]===entry,entry.scope.isCurrent() else{cancel();remove(entry);return false}
         entry.cancel=cancel;controller.surface()
-        guard entries[key]===entry,scope.isCurrent() else{remove(entry);return false}
+        guard entries[key]===entry,entry.scope.isCurrent() else{remove(entry);return false}
         model.refresh();return entries[key]===entry
     }
     private func remove(_ entry:Entry){
-        guard entries[entry.key]===entry else{return};entries.removeValue(forKey:entry.key)
+        guard entries[entry.key]===entry else{return};entry.lifetime.invalidate();entries.removeValue(forKey:entry.key)
         let cancel=entry.cancel;entry.cancel=nil;cancel?()
         let controller=entry.controller;entry.controller=nil;controller?.model.close();controller?.close()
     }

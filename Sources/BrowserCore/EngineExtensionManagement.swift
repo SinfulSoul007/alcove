@@ -13,6 +13,11 @@ public enum EngineExtensionManagementCommand:Equatable,Sendable {
         guard let data=try? JSONSerialization.data(withJSONObject:args,options:.sortedKeys) else{return nil}
         return String(data:data,encoding:.utf8)
     }
+    public func canApply(to entry:EngineExtensionCatalogEntry)->Bool {
+        guard extensionID==entry.id,!entry.blockedByPolicy else{return false}
+        if case .setPinned=self{return true}
+        return entry.mayModify
+    }
     public static func validateAcknowledgement(_ data:Data) throws {
         guard data.count<=32768,let row=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] else{throw EngineExtensionCatalogFailure.invalidReply}
         if let error=row["error"] {
@@ -62,7 +67,7 @@ public enum EngineExtensionManagementCommand:Equatable,Sendable {
     public func perform(_ command:EngineExtensionManagementCommand){
         guard !isClosed,!busy else{return}
         guard command.argumentsJSON != nil,let entry=catalog?.entries.first(where:{$0.id==command.extensionID}) else{error = .invalidReply;changed();return}
-        guard entry.mayModify,!entry.blockedByPolicy else{error = .engine("This extension is managed by policy and cannot be changed.");changed();return}
+        guard command.canApply(to:entry) else{error = .engine("This extension is managed by policy and cannot be changed.");changed();return}
         begin(.mutation(command))
     }
     public func close(){
@@ -110,4 +115,19 @@ public enum EngineExtensionManagementCommand:Equatable,Sendable {
     }
     private func fail(_ error:EngineExtensionCatalogFailure,work:Work){guard pending===work,!isClosed else{return};self.error=error;finish(work)}
     private func finish(_ work:Work){guard pending===work,!isClosed else{return};pending=nil;busy=false;work.stop();changed()}
+}
+
+/// Callback-safe authority history for one profile manager.
+@MainActor public final class EngineExtensionManagementLifetime {
+    private let cachedCurrent:@MainActor()->Bool
+    public init(cachedCurrent:@escaping @MainActor()->Bool){self.cachedCurrent=cachedCurrent}
+    private var revoked=false
+    public func invalidate(){revoked=true}
+    /// Called synchronously by lifecycle observers: reads host caches only.
+    public func authorityChanged(){if !cachedCurrent(){revoked=true}}
+    public func isCurrent(_ validate:@MainActor()->Bool)->Bool {
+        authorityChanged();guard !revoked else{return false}
+        guard validate() else{invalidate();return false}
+        authorityChanged();return !revoked
+    }
 }

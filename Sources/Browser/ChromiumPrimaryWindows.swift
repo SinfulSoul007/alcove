@@ -68,29 +68,33 @@ import BrowserCore
         extensionCatalog.load(target:target,isCurrent:isCurrent,complete:complete)
     }
     func manageExtensions(from window:NSWindow,store:BrowserStore,profileID:UUID)->Bool {
+        extensionManagerAction(from:window,store:store,profileID:profileID)?.invoke()==true
+    }
+    func extensionManagerAction(from window:NSWindow,store:BrowserStore,profileID:UUID)->BrowserNativeExtensionManagerAction? {
         guard !stopped,!EngineNativeEvents.isDelivering,!store.isPrivate,
               let entry=entries[window],entry.store === store,!entry.confirmedClosed,
               let nativeScope=entry.runtime.session.extensionManagementScope(profileID:profileID),
               let metadata=store.metadataWriter.profiles.first(where:{$0.id==profileID}),
-              let lease=store.metadataWriter.metadataOwnership else{return false}
+              let lease=store.metadataWriter.metadataOwnership else{return nil}
         let writer=store.metadataWriter,owner=entry.runtime.session.pageBackendOwnerID
-        let current:@MainActor()->Bool = {[weak self,weak entry,weak store,weak writer,weak lease,weak window] in
+        // This predicate is intentionally callback-safe: no SDK, view or file
+        // getters. A temporary loss is latched by the manager before deferring UI.
+        let cached:@MainActor()->Bool = {[weak self,weak entry,weak store,weak writer,weak lease,weak window] in
             guard let self,let entry,let store,let writer,let lease,let window else{return false}
-            @MainActor func model()->Bool {
-                !self.stopped && self.runtime.application.engineIsReady && self.entries[window] === entry && !entry.confirmedClosed &&
-                    entry.runtime.session.phase == .open && entry.store === store && !store.isPrivate && store.acceptsNewRuntimeWork && writer.acceptsNewRuntimeWork &&
-                    store.metadataWriter === writer && writer.metadataOwnership === lease && writer.savingEnabled && !writer.awaitingInitialMetadata &&
-                    !writer.profileInUse && writer.vault != nil && store.savingEnabled && !store.awaitingInitialMetadata && !store.profileInUse &&
-                    !store.profileUnavailable(profileID) && BrowserNativeWindowHost.currentOwner(for:store)==owner &&
-                    writer.profiles.contains(where:{$0.id==profileID && $0.name==metadata.name})
-            }
-            guard !EngineNativeEvents.isDelivering,model() else{return false}
-            do{try lease.validate()}catch{return false}
-            guard nativeScope.isCurrent() else{return false}
-            return model()
+            return !self.stopped && self.runtime.application.isStorageAvailable(EngineProfileKey(storageID:profileID,isPrivate:false)) &&
+                self.entries[window] === entry && !entry.confirmedClosed && entry.runtime.session.phase == .open && entry.store === store &&
+                !store.isPrivate && store.acceptsNewRuntimeWork && writer.acceptsNewRuntimeWork && store.metadataWriter === writer &&
+                writer.metadataOwnership === lease && writer.savingEnabled && !writer.awaitingInitialMetadata && !writer.profileInUse && writer.vault != nil &&
+                store.savingEnabled && !store.awaitingInitialMetadata && !store.profileInUse && !store.profileUnavailable(profileID) &&
+                BrowserNativeWindowHost.currentOwner(for:store)==owner && writer.profiles.contains(where:{$0.id==profileID && $0.name==metadata.name})
         }
-        guard current(),let scope=EngineExtensionCatalogScope(profile:nativeScope.profile,directory:nativeScope.directory,isCurrent:current) else{return false}
-        return extensionManagers.open(source:window,profileID:profileID,profileName:metadata.name,scope:scope,observe:{[weak store,weak writer,weak session=entry.runtime.session,weak application=runtime.application] changed in
+        let current:@MainActor()->Bool = {[weak lease] in
+            guard !EngineNativeEvents.isDelivering,cached(),let lease else{return false}
+            do{try lease.validate()}catch{return false}
+            guard nativeScope.isCurrent() else{return false};return cached()
+        }
+        guard current(),let scope=EngineExtensionCatalogScope(profile:nativeScope.profile,directory:nativeScope.directory,isCurrent:current) else{return nil}
+        let observe:@MainActor(@escaping @MainActor()->Void)->(@MainActor()->Void) = {[weak store,weak writer,weak session=entry.runtime.session,weak application=runtime.application] changed in
             guard let store,let writer,let session,let application else{changed();return {}}
             let storeToken=store.observeProfileState(changed),writerToken=writer === store ? nil:writer.observeProfileState(changed)
             let sessionToken=session.observe(changed),applicationToken=application.observe(changed),operationToken=ProfileDataOperations.shared.observe(changed)
@@ -98,6 +102,10 @@ import BrowserCore
                 store?.removeProfileStateObserver(storeToken);if let writerToken{writer?.removeProfileStateObserver(writerToken)}
                 session?.removeObserver(sessionToken);application?.removeObserver(applicationToken);ProfileDataOperations.shared.removeObserver(operationToken)
             }
+        }
+        return BrowserNativeExtensionManagerAction(isCurrent:current,perform:{[weak self,weak window] in
+            guard let self,let window,current() else{return false}
+            return self.extensionManagers.open(source:window,profileID:profileID,profileName:metadata.name,scope:scope,cachedCurrent:cached,observe:observe)
         })
     }
     func receiveExtensionShortcut(_ payload:[String:Any],page:ArdiaCoreTab)->Bool {

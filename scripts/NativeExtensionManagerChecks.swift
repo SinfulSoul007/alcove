@@ -15,7 +15,8 @@ import BrowserCore
         var valid=true,catalog:EngineExtensionCatalog,interactive=false
         var queue:[@MainActor()->Void]=[],mutations:[EngineExtensionManagementCommand]=[]
         var reply:EngineExtensionManagementSession<Profile>.MutationCompletion?
-        lazy var scope=EngineExtensionCatalogScope(profile:profile,directory:"/profile/one",isCurrent:{[weak self] in self?.valid==true})!
+        var lifetime:EngineExtensionManagementLifetime?
+        lazy var scope=EngineExtensionCatalogScope(profile:profile,directory:"/profile/one",isCurrent:{[weak self] in guard let self else{return false};return self.lifetime?.isCurrent({self.valid}) ?? self.valid})!
         lazy var model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:"Personal",makeSession:{[unowned self] changed in
             EngineExtensionManagementSession(scope:scope,isReady:{true},schedule:{[weak self] work in if self?.interactive==true{Task{@MainActor in work()}}else{self?.queue.append(work)}},startTimeout:{_ in {}},load:{[weak self] _,gate,answer in
                 if let self,gate(){answer(.success(self.catalog))};return {}
@@ -63,7 +64,7 @@ import BrowserCore
         controller.surface();source.performClose(nil)
         check(windowFixture.model.isClosed && closed==1,"Original source-window close tears down its manager")
         for failure in [0,1,2] {
-            let route=RequestFixture();let index=route.addWindow();defer{route.cleanup()}
+            let route=RequestFixture();let index=route.addWindow();route.managerEnabled=true;defer{route.cleanup()}
             check(route.stores[index].focusedID != nil,"Toolbar fixture has a selected tab identity even without a native page")
             if failure==0{route.sourceAvailable=false}
             if failure==2{route.statesAvailable=false}
@@ -77,7 +78,12 @@ import BrowserCore
             check(route.managerOpens==1 && route.managerProfiles==[route.stores[index].activeProfileID],"Toolbar fallback consumes one original-profile manager action")
         }
         let policy=Fixture(try catalog(modifiable:false));policy.start();policy.model.perform(.setPinned(id,true));policy.flush()
-        check(policy.mutations==[.setPinned(id,true)] && !policy.model.canModify(policy.catalog.entries[0]),"Policy-installed extension pinning stays separate from modify controls")
+        check(policy.mutations==[.setPinned(id,true)] && policy.model.canPin(policy.catalog.entries[0]) && !policy.model.canModify(policy.catalog.entries[0]),"Policy-installed extension pinning stays separate from modify controls")
+        let transient=Fixture(try catalog());let authority=EngineExtensionManagementLifetime(cachedCurrent:{[weak transient] in transient?.valid==true});transient.lifetime=authority;transient.start()
+        var pendingApproval:(@MainActor(Bool)->Void)?
+        transient.model.requestRemoval(id,confirm:{_,answer in pendingApproval=answer;return {}})
+        transient.valid=false;authority.authorityChanged();transient.valid=true;pendingApproval?(true);transient.flush()
+        check(transient.mutations.isEmpty && transient.model.isClosed,"Suspend and restore cannot revive an outstanding removal confirmation")
         try await applicationCommands()
         print("Native extension manager: \(count) checks, \(failures) failures")
         if failures==0,CommandLine.arguments.contains("--showcase") {

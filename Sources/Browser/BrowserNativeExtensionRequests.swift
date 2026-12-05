@@ -49,6 +49,7 @@ import BrowserCore
     private enum Request {case menu,popup(String,ContinuousClock.Instant),shortcut(String,ContinuousClock.Instant)}
     @MainActor private final class Entry {
         let source:BrowserNativeExtensionSource,request:Request
+        let manager:BrowserNativeExtensionManagerAction?
         var valid=true,reconciling=false
         var target:BrowserNativeExtensionAuthority?
         var cancel:BrowserNativeExtensionAuthority.Cancel?,observation:(@MainActor()->Void)?
@@ -56,7 +57,7 @@ import BrowserCore
         var departureObservations:[any NSObjectProtocol]=[]
         var loading:NSProgressIndicator?
         var menu:NSMenu?,session:EngineExtensionViewSession<BrowserNativeExtensionHostedView>?
-        init(source:BrowserNativeExtensionSource,request:Request){self.source=source;self.request=request
+        init(source:BrowserNativeExtensionSource,request:Request,manager:BrowserNativeExtensionManagerAction?){self.source=source;self.request=request;self.manager=manager
             switch request {
             case .popup(_,let started),.shortcut(_,let started):deadline=EngineExtensionPopupDeadline(startedAt:started)
             case .menu:break
@@ -68,7 +69,7 @@ import BrowserCore
     private let isProvider:@MainActor(BrowserStore)->Bool
     private let source:@MainActor(BrowserStore,NSView)->BrowserNativeExtensionSource?
     private let popupSource:@MainActor(AnyObject,@MainActor(BrowserStore)->NSView?)->BrowserNativeExtensionSource?
-    private let manage:(@MainActor(NSWindow,BrowserStore)->Void)?
+    private let managerSource:(@MainActor(BrowserStore,NSView)->BrowserNativeExtensionManagerAction?)?
     private let schedule:@MainActor(@escaping @MainActor()->Void)->Void
     private let startTimeout:@MainActor(ContinuousClock.Instant,@escaping @MainActor()->Void)->BrowserNativeExtensionAuthority.Cancel
     private let now:@MainActor()->ContinuousClock.Instant
@@ -83,14 +84,14 @@ import BrowserCore
          isProvider:@escaping @MainActor(BrowserStore)->Bool,
          source:@escaping @MainActor(BrowserStore,NSView)->BrowserNativeExtensionSource?,
          popupSource:@escaping @MainActor(AnyObject,@MainActor(BrowserStore)->NSView?)->BrowserNativeExtensionSource?,
-         manage:(@MainActor(NSWindow,BrowserStore)->Void)?=nil,
+         managerSource:(@MainActor(BrowserStore,NSView)->BrowserNativeExtensionManagerAction?)?=nil,
          schedule:@escaping @MainActor(@escaping @MainActor()->Void)->Void,
          startTimeout:@escaping @MainActor(ContinuousClock.Instant,@escaping @MainActor()->Void)->BrowserNativeExtensionAuthority.Cancel,
          now:@escaping @MainActor()->ContinuousClock.Instant={.now},
          isForeground:@escaping @MainActor(NSWindow)->Bool={NSApp.isActive && $0.isKeyWindow},
          present:@escaping @MainActor(NSMenu,NSView)->Void={menu,anchor in menu.popUp(positioning:nil,at:NSPoint(x:anchor.bounds.minX,y:anchor.bounds.maxY),in:anchor)}) {
         self.isReady=isReady;self.isDelivering=isDelivering;self.isProvider=isProvider;self.source=source;self.popupSource=popupSource
-        self.manage=manage;self.schedule=schedule;self.startTimeout=startTimeout;self.now=now;self.isForeground=isForeground;self.presentMenu=present
+        self.managerSource=managerSource;self.schedule=schedule;self.startTimeout=startTimeout;self.now=now;self.isForeground=isForeground;self.presentMenu=present
     }
     func register(anchor:NSView,store:BrowserStore){register(anchor:anchor,store:store,windowAnchor:false)}
     func registerShortcut(anchor:NSView,store:BrowserStore){register(anchor:anchor,store:store,windowAnchor:true)}
@@ -131,8 +132,9 @@ import BrowserCore
         if let old=entries[ObjectIdentifier(window)],old.source.anchor === anchor,old.loading != nil{
             invalidate(old);return
         }
+        let manager=managerSource?(store,anchor)
         let captured=source(store,anchor) ?? BrowserNativeExtensionSource(window:window,anchor:anchor,store:store,locate:{nil},cacheCurrent:{true})
-        enqueue(source:captured,request:.menu)
+        enqueue(source:captured,request:.menu,manager:manager)
     }
     func receivePopup(_ payload:[String:Any],page:AnyObject)->Bool {
         // The engine supersedes its single pending promise before delivering
@@ -141,10 +143,10 @@ import BrowserCore
         guard let (id,source)=captureCallback(payload,page:page,requiresWindowAnchor:false) else{return false}
         return enqueue(source:source,request:.popup(id,now()))
     }
-    @discardableResult private func enqueue(source:BrowserNativeExtensionSource,request:Request)->Bool {
+    @discardableResult private func enqueue(source:BrowserNativeExtensionSource,request:Request,manager:BrowserNativeExtensionManagerAction?=nil)->Bool {
         guard !stopped,queued.count<64,source.cacheCurrent(),!stopped,queued.count<64 else{return false}
         if let old=entries[source.windowID]{invalidate(old)}
-        let entry=Entry(source:source,request:request),token=UUID()
+        let entry=Entry(source:source,request:request,manager:manager),token=UUID()
         entries[source.windowID]=entry;queued.insert(token)
         watchShortcutDeparture(entry)
         if case .popup=entry.request{pendingPopup=entry}
@@ -157,7 +159,7 @@ import BrowserCore
         schedule{[weak self,weak entry] in
             guard let self else{return};defer{self.queued.remove(token)}
             guard let entry else{return}
-            guard self.cached(entry) else{self.invalidate(entry);return};self.begin(entry)
+            guard self.cached(entry) else{self.unavailable(entry);return};self.begin(entry)
         }
         return true
     }
@@ -200,6 +202,19 @@ import BrowserCore
         guard !foreground || isForeground(window) else{return false}
         return cached(entry) && (entry.target?.cacheCurrent() ?? true) && (entry.deadline?.allows(at:now()) ?? true)
     }
+    private func managerCurrent(_ entry:Entry,foreground:Bool=false)->Bool {
+        guard !isDelivering(),!stopped,entry.valid,entries[entry.source.windowID] === entry,isReady(),
+              let manager=entry.manager,!manager.consumed,let store=entry.source.store,let anchor=entry.source.anchor,let window=entry.source.window,
+              !store.isPrivate,store.acceptsNewRuntimeWork,isProvider(store),registered(anchor,store:store),manager.isCurrent,
+              anchor.window === window,window.isVisible,!window.isMiniaturized,window.attachedSheet==nil,!anchor.isHiddenOrHasHiddenAncestor,
+              !anchor.visibleRect.intersection(anchor.bounds).isEmpty else{return false}
+        guard !foreground || isForeground(window) else{return false}
+        return !stopped && entry.valid && entries[entry.source.windowID] === entry && !manager.consumed && isProvider(store) && registered(anchor,store:store)
+    }
+    private func managerAction(_ entry:Entry)->(@MainActor()->Void)? {
+        guard entry.manager != nil else{return nil}
+        return{[weak self,weak entry] in guard let self,let entry,self.managerCurrent(entry,foreground:true) else{return};entry.manager?.invoke()}
+    }
     private func current(_ entry:Entry,foreground:Bool=false)->Bool {
         guard !isDelivering(),cached(entry),entry.deadline?.allows(at:now()) ?? true,
               let target=entry.target,target.isCurrent() else{return false}
@@ -210,8 +225,11 @@ import BrowserCore
     }
     private func unavailable(_ entry:Entry){
         Self.finishLoading(entry)
-        guard case .menu=entry.request,buttonCurrent(entry,foreground:true),let anchor=entry.source.anchor else{invalidate(entry);return}
-        let menu=BrowserNativeExtensionMenu.unavailable();entry.menu=menu;presentMenu(menu,anchor);entry.menu=nil
+        guard case .menu=entry.request,let anchor=entry.source.anchor else{invalidate(entry);return}
+        let managerAllowed=managerCurrent(entry,foreground:true)
+        guard managerAllowed || buttonCurrent(entry,foreground:true) else{invalidate(entry);return}
+        let menu=BrowserNativeExtensionMenu.unavailable(isCurrent:{[weak self,weak entry] in guard let self,let entry else{return false};return self.managerCurrent(entry)},manage:managerAllowed ? managerAction(entry):nil)
+        entry.menu=menu;presentMenu(menu,anchor);entry.menu=nil
     }
     private func begin(_ entry:Entry){
         guard cached(entry),entry.deadline?.allows(at:now()) ?? true,!isDelivering(),
@@ -237,11 +255,11 @@ import BrowserCore
             guard let self,let entry else{return false};return self.current(entry)
         }){[weak self,weak entry] result in
             guard let self,let entry else{return}
-            guard self.current(entry) else{self.invalidate(entry);return}
+            guard self.current(entry) else{self.unavailable(entry);return}
             Self.finishLoading(entry);entry.cancel=nil
             switch result {
             case .failure:
-                if case .menu=entry.request{self.present(BrowserNativeExtensionMenu.unavailable(),entry:entry)}else{self.invalidate(entry)}
+                if case .menu=entry.request{self.unavailable(entry)}else{self.invalidate(entry)}
             case .success(let catalog):self.loaded(catalog,entry:entry)
             }
         }
@@ -258,14 +276,10 @@ import BrowserCore
         let enabled=catalog.entries.filter{$0.enabled && !$0.blockedByPolicy}.map{$0.id}
         switch entry.request {
         case .menu:
-            guard let states=states(enabled,entry:entry) else{if current(entry){present(BrowserNativeExtensionMenu.unavailable(),entry:entry)};return}
-            let openManager:(@MainActor()->Void)?=manage.map{manage in {[weak self,weak entry] in
-                guard let self,let entry,self.foreground(entry),let window=entry.source.window,let store=entry.source.store else{return}
-                manage(window,store)
-            }}
+            guard let states=states(enabled,entry:entry) else{unavailable(entry);return}
             let menu=BrowserNativeExtensionMenu.make(catalog:catalog,states:states,isCurrent:{[weak self,weak entry] in
                 guard let self,let entry else{return false};return self.current(entry)
-            },perform:{[weak self,weak entry] id in guard let self,let entry else{return};self.perform(id,entry:entry)},manage:openManager)
+            },perform:{[weak self,weak entry] id in guard let self,let entry else{return};self.perform(id,entry:entry)},manage:managerAction(entry),managerIsCurrent:{[weak self,weak entry] in guard let self,let entry else{return false};return self.managerCurrent(entry)})
             present(menu,entry:entry)
         case .shortcut(let id,_):
             guard enabled.contains(id) else{invalidate(entry);return}

@@ -38,6 +38,10 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     func canModify(_ entry:EngineExtensionCatalogEntry)->Bool {
         !isClosed && !busy && entry.mayModify && !entry.blockedByPolicy && catalog?.entries.contains(entry)==true
     }
+    func canPin(_ entry:EngineExtensionCatalogEntry)->Bool {
+        !isClosed && !busy && !entry.blockedByPolicy && catalog?.entries.contains(entry)==true
+    }
+    @discardableResult func cancelRemoval()->Bool{guard confirmation != nil else{return false};clearConfirmation();return true}
     func refresh(){session?.refresh()}
     func perform(_ command:EngineExtensionManagementCommand){
         // Removal has exactly one UI entry point: the named confirmation below.
@@ -79,12 +83,19 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     private let closed:@MainActor()->Void
     private var sourceObservation:(any NSObjectProtocol)?
     private var didClose=false
+    private weak var closingSheet:NSWindow?
+    private final class Weak {weak var value:BrowserNativeExtensionManagerWindow?;init(_ value:BrowserNativeExtensionManagerWindow){self.value=value}}
+    private static var registry:[ObjectIdentifier:Weak]=[:]
+    static var active:BrowserNativeExtensionManagerWindow? {
+        guard let key=NSApp.keyWindow,let value=registry[ObjectIdentifier(key.sheetParent ?? key)]?.value,!value.didClose else{return nil}
+        return value
+    }
     init(model:BrowserNativeExtensionManagerModel,sourceWindow:NSWindow,closed:@escaping @MainActor()->Void){
         self.model=model;self.closed=closed
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:700,height:560),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         super.init(window:window)
         window.title="Extensions · "+model.profileName+" · Alcove";window.minSize=NSSize(width:560,height:400);window.isReleasedWhenClosed=false
-        window.delegate=self
+        window.delegate=self;Self.registry[ObjectIdentifier(window)]=Weak(self)
         window.contentView=NSHostingView(rootView:NativeExtensionManagerView(model:model,remove:{[weak self] id in self?.remove(id)}))
         sourceObservation=NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:sourceWindow,queue:.main){[weak self] _ in
             MainActor.assumeIsolated{self?.close()}
@@ -97,8 +108,18 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     func windowWillClose(_ notification:Notification){
         guard !didClose else{return};didClose=true
         if let sourceObservation{NotificationCenter.default.removeObserver(sourceObservation)};sourceObservation=nil
+        if let window{Self.registry.removeValue(forKey:ObjectIdentifier(window))}
         model.close();closed()
     }
+    func closeFrontmost(){
+        guard let window else{return}
+        if let sheet=window.attachedSheet {
+            guard closingSheet !== sheet else{return};closingSheet=sheet
+            if !model.cancelRemoval(){window.endSheet(sheet,returnCode:.abort)}
+        }else{close()}
+    }
+    func escape(){closeFrontmost()}
+    func windowDidEndSheet(_ notification:Notification){closingSheet=nil}
     private func remove(_ id:String){
         guard let window else{return}
         model.requestRemoval(id){[weak window,profileName=model.profileName] entry,answer in
@@ -140,7 +161,7 @@ private struct NativeExtensionManagerView:View {
                                 Toggle("Enabled",isOn:Binding(get:{entry.enabled},set:{model.perform(.setEnabled(entry.id,$0))})).toggleStyle(.switch).disabled(!model.canModify(entry))
                             }
                             HStack{
-                                Toggle("Pinned",isOn:Binding(get:{entry.pinned},set:{model.perform(.setPinned(entry.id,$0))})).toggleStyle(.checkbox).disabled(!model.canModify(entry))
+                                Toggle("Pinned",isOn:Binding(get:{entry.pinned},set:{model.perform(.setPinned(entry.id,$0))})).toggleStyle(.checkbox).disabled(!model.canPin(entry))
                                 Spacer()
                                 Button("Reload"){model.perform(.reload(entry.id))}.disabled(!model.canModify(entry))
                                 Button("Remove…",role:.destructive){remove(entry.id)}.disabled(!model.canModify(entry))

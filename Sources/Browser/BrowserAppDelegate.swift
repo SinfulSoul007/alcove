@@ -204,6 +204,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @discardableResult func handleEscape(in window: NSWindow?) -> Bool {
         guard let window, !hasMarkedText(in: window) else { return false }
         if let target = fullscreenTarget(in: window) { target.presentation.exit { _ in }; return true }
+        if let manager=BrowserNativeExtensionManagerWindow.active {manager.escape();return true}
         if let manager=ExtensionManagerWindowController.active {manager.escape();return true}
         if SidebarResizeHandle.cancelActiveResize(in: window) { return true }
         if let pickerStore = browserStore(in: window), pickerStore.boostPicker?.source.window === window { pickerStore.cancelBoostPicker(); return true }
@@ -717,7 +718,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if pageEngine == .chromium, menuItem.action == #selector(newQuick) { return false }
-        if ExtensionManagerWindowController.active != nil {
+        if ExtensionManagerWindowController.active != nil || BrowserNativeExtensionManagerWindow.active != nil {
             return [#selector(closeTab),#selector(quit),#selector(about),#selector(manageExtensions)].contains(menuItem.action)
         }
         if menuItem.action == #selector(manageExtensions) {return activeStore != nil}
@@ -825,7 +826,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         catch { openPrimary(owner); owner.store.message = error.localizedDescription }
     }
     @objc func newTab() {
-        guard ExtensionManagerWindowController.active == nil else {return}
+        guard ExtensionManagerWindowController.active == nil, BrowserNativeExtensionManagerWindow.active == nil else {return}
         if deferFullscreenCommand(perform: { [weak self] in self?.newTab() }) { return }
         if let quick = activeQuick { quick.newQuick(); return }
         if activeStore == nil { openMain() }
@@ -843,7 +844,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func stepTab(_ delta: Int) {
         guard activeQuick == nil, NSApp.keyWindow?.sheetParent == nil,
-              ExtensionManagerWindowController.active == nil else { return }
+              ExtensionManagerWindowController.active == nil, BrowserNativeExtensionManagerWindow.active == nil else { return }
         if deferFullscreenCommand(perform: { [weak self] in self?.stepTab(delta) }) { return }
         guard let store = activeStore, store.advanceRecentTab(delta) else { return }
         store.chooseRecentTab()
@@ -866,7 +867,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         store.duplicateSidebarTab(id)
     }
     @objc func location() {
-        guard ExtensionManagerWindowController.active == nil else {return}
+        guard ExtensionManagerWindowController.active == nil, BrowserNativeExtensionManagerWindow.active == nil else {return}
         if deferFullscreenCommand(perform: { [weak self] in self?.location() }) { return }
         if let quick = activeQuick { quick.requestLocation(); return }
         if activeStore == nil { openMain() }
@@ -874,6 +875,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         store.presentedPanel = nil; if store.onboardingVisible { store.finishOnboarding() }; store.showCommand()
     }
     @objc func closeTab() {
+        if let manager=BrowserNativeExtensionManagerWindow.active {manager.closeFrontmost();return}
         if let manager=ExtensionManagerWindowController.active {manager.closeFrontmost();return}
         if deferFullscreenCommand(perform: { [weak self] in self?.closeTab() }) { return }
         if let quick = activeQuick { quick.window?.performClose(nil); return }
@@ -989,6 +991,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         do { try store.requestBoostEditor(for: web) } catch { store.message = error.localizedDescription }
     }
     @objc func manageExtensions() {
+        if let manager=BrowserNativeExtensionManagerWindow.active {manager.surface();return}
         if let manager=ExtensionManagerWindowController.active {manager.surface();return}
         guard let store=activeStore,let window=activeBrowserWindow else {return}
         store.requestExtensionManager(from:window,profileID:activeQuick.flatMap{store.quickProfileID($0.pageID)})
