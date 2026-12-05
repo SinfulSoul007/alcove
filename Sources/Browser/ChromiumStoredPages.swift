@@ -99,6 +99,11 @@ struct ChromiumPermissionPageTicket {
               pendingMoves[record.binding.tabID] == nil, retirements[record.binding.tabID] == nil else { return nil }
         return ChromiumPermissionPageTicket(binding:record.binding,recordID:ObjectIdentifier(record),documentEpoch:record.documentEpoch)
     }
+    /// Cache-only identity capture for native toolbar/programmatic actions.
+    func cachedExtensionPage(tabID:UUID,ownerID:UUID)->ArdiaCoreTab? {
+        guard let page=records[tabID]?.page,permissionTicket(for:page,ownerID:ownerID) != nil else{return nil}
+        return page
+    }
     /// Final cache fence: never query engine getters after this identity check.
     func permissionTicketIsCurrent(_ ticket:ChromiumPermissionPageTicket,page:ArdiaCoreTab) -> Bool {
         guard !invalidated, application?.engineIsReady == true,

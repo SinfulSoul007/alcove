@@ -62,3 +62,15 @@ public struct EngineExtensionPopupSize: Equatable, Sendable {
         height=dimension(preferredHeight,availableHeight,420,600)
     }
 }
+
+/// The engine's programmatic popup waits10s. Stop queued host work earlier;
+/// after presentation succeeds, the popup has its own source-bound lifetime.
+public struct EngineExtensionPopupDeadline: Sendable {
+    public let expiresAt:ContinuousClock.Instant
+    private var presented=false
+    public init(startedAt:ContinuousClock.Instant=ContinuousClock.now){expiresAt=startedAt.advanced(by:.seconds(8))}
+    public func allows(at now:ContinuousClock.Instant=ContinuousClock.now)->Bool{presented || now < expiresAt}
+    @discardableResult public mutating func markPresented(at now:ContinuousClock.Instant=ContinuousClock.now)->Bool {
+        guard !presented,allows(at:now) else{return false};presented=true;return true
+    }
+}

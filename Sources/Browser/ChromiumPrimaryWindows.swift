@@ -24,6 +24,7 @@ import BrowserCore
     private lazy var extensionCatalog=ChromiumExtensionCatalog(runtime:runtime,locate:{[weak self] page in
         self?.extensionCatalogLocator(for:page)
     })
+    private lazy var extensionControls=ChromiumExtensionControls(runtime:runtime,windows:self)
     init(runtime: ChromiumApplicationRuntime) {
         self.runtime = runtime
         profiles = BrowserProfileBindings(runtime: ChromiumProfileBindingsRuntime(runtime: runtime))
@@ -61,6 +62,47 @@ import BrowserCore
     }
     @discardableResult func loadExtensionCatalog(for page:ArdiaCoreTab,complete:@escaping ChromiumExtensionCatalog.Requests.Completion) -> ChromiumExtensionCatalog.Cancel {
         extensionCatalog.load(for:page,complete:complete)
+    }
+    func receiveExtensionPopup(_ payload:[String:Any],page:ArdiaCoreTab)->Bool {
+        guard !stopped else{return false};return extensionControls.receivePopup(payload,page:page)
+    }
+    func extensionControlSource(store:BrowserStore,anchor:NSView)->ChromiumExtensionControlSource? {
+        guard !EngineNativeEvents.isDelivering,let window=anchor.window,let entry=entries[window],entry.store === store,
+              let tabID=store.focusedID,let source=store.pageSource as? ChromiumStoredPages,
+              let page=source.cachedExtensionPage(tabID:tabID,ownerID:entry.runtime.session.pageBackendOwnerID) else{return nil}
+        return controlSource(window:window,entry:entry,page:page,anchor:anchor)
+    }
+    /// This path is safe on the native callback stack: only registered model
+    /// identities and Swift-owned window references are read, never SDK getters.
+    func extensionPopupSource(page:ArdiaCoreTab,anchorForStore:@MainActor(BrowserStore)->NSView?)->ChromiumExtensionControlSource? {
+        guard !stopped,runtime.application.engineIsReady else{return nil}
+        for(window,entry) in entries {
+            guard let tabID=entry.store.focusedID,let source=entry.store.pageSource as? ChromiumStoredPages,
+                  source.cachedExtensionPage(tabID:tabID,ownerID:entry.runtime.session.pageBackendOwnerID) === page,
+                  let anchor=anchorForStore(entry.store) else{continue}
+            return controlSource(window:window,entry:entry,page:page,anchor:anchor)
+        }
+        return nil
+    }
+    private func controlSource(window:NSWindow,entry:Entry,page:ArdiaCoreTab,anchor:NSView)->ChromiumExtensionControlSource? {
+        let store=entry.store
+        guard !stopped,runtime.application.engineIsReady,!store.isPrivate,!entry.confirmedClosed,
+              entry.runtime.session.phase == .open,let source=store.pageSource as? ChromiumStoredPages,
+              let attachment=store.pageSourceAttachmentID,let tabID=store.focusedID,
+              let ticket=source.permissionTicket(for:page,ownerID:entry.runtime.session.pageBackendOwnerID),ticket.binding.tabID==tabID,
+              let locate=extensionCatalogLocator(for:page) else{return nil}
+        let current:@MainActor()->Bool = {[weak self,weak entry,weak source,weak store,weak page,weak window,weak anchor] in
+            guard let self,let entry,let source,let store,let page,let window,anchor != nil,
+                  !self.stopped,self.runtime.application.engineIsReady,self.entries[window] === entry,!entry.confirmedClosed,
+                  entry.runtime.session.phase == .open,entry.store === store,!store.isPrivate,store.acceptsNewRuntimeWork,
+                  store.focusedID==tabID,store.pageSource === source,store.pageSourceAttachmentID==attachment,
+                  source.permissionTicketIsCurrent(ticket,page:page) else{return false}
+            return !self.stopped && self.runtime.application.engineIsReady && self.entries[window] === entry &&
+                !entry.confirmedClosed && store.focusedID==tabID && store.pageSource === source && store.pageSourceAttachmentID==attachment
+        }
+        guard current() else{return nil}
+        return ChromiumExtensionControlSource(window:window,anchor:anchor,page:page,nativeWindow:entry.runtime.session.surface.owner,
+                                             store:store,locate:locate,cacheCurrent:current)
     }
     private func pageConsentLocator(for page:ArdiaCoreTab,normalProfile:ArdiaCoreProfile?) -> ChromiumPermissionRequests.Locator? {
         guard !stopped, runtime.application.engineIsReady else { return nil }
@@ -143,6 +185,7 @@ import BrowserCore
             contentRect: NSRect(x: 0, y: 0, width: compact ? 760 : 1260, height: compact ? 600 : 820))
         let window = native.window, entry = Entry(runtime: native, store: store, callbacks: callbacks)
         entries[window] = entry
+        store.nativeExtensionControls=extensionControls
         native.session.surface.shouldClose = { [weak self, weak entry] window in
             guard let self, let entry, self.entries[window] === entry, !entry.confirmedClosed else { return false }
             return entry.callbacks.shouldClose(window)
@@ -184,6 +227,8 @@ import BrowserCore
     func hasConfirmedClose(_ window: NSWindow) -> Bool { entries[window]?.confirmedClosed == true }
     func retireWindow(_ window: NSWindow) {
         guard let entry = entries.removeValue(forKey: window) else { return }
+        if entry.store.nativeExtensionControls === extensionControls{entry.store.nativeExtensionControls=nil}
+        extensionControls.retire(window:window)
         profiles.retire(store: entry.store, ownerID: entry.runtime.session.pageBackendOwnerID)
         entry.observations.forEach(NotificationCenter.default.removeObserver); entry.observations.removeAll()
         entry.runtime.session.surface.shouldClose = nil
@@ -191,6 +236,7 @@ import BrowserCore
     }
     func shutdown() {
         guard !stopped else { return }; stopped = true
+        extensionControls.stop()
         extensionCatalog.stop()
         profiles.stop()
         for window in Array(entries.keys) { retireWindow(window) }

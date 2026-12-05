@@ -57,7 +57,8 @@ import BrowserCore
         services.engine(engine, extensionSidePanel: panel, tab: tab)
     }
     func engine(_ engine: ArdiaCoreEngine, extensionActionPopup popup: [String:Any], tab: ArdiaCoreTab) -> Bool {
-        services.engine(engine, extensionActionPopup: popup, tab: tab)
+        if (ui.host?.primaryWindows as? ChromiumPrimaryWindows)?.receiveExtensionPopup(popup,page:tab)==true{return true}
+        return services.engine(engine, extensionActionPopup: popup, tab: tab)
     }
     func engine(_ engine: ArdiaCoreEngine, extensionActionShortcut shortcut: [String:Any], tab: ArdiaCoreTab) -> Bool {
         services.engine(engine, extensionActionShortcut: shortcut, tab: tab)

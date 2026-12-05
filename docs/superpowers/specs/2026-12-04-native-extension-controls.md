@@ -24,3 +24,9 @@ Foundation first observe missing API RED for action-state grammar/URL/size and r
 AppKit presenter checks run only VM/CI with actual NSWindow/NSView/NSPopover: content ownership, anchor/window lifetime, initial and changed size, dismissal callback once, content removal, replacement and hidden window. Fixture presentation is not native engine proof. Native composition probe must fail before missing APIs exist and then compile/link all consumers against the actual SDK with frozen inputs.
 
 One fresh whole-component review after all tasks, one material RED-to-GREEN pass, minor deferrals explicit. Hosted selected macOS15/26 regressions and exact original artifact/input authentication; restore normal CI, prove final product equality, commit/push/clean VM sync and archive only this plan scratch. Do not activate public main or publish a native DMG until genuine runtime and release requirements pass.
+
+## Native menu and accepted-request deadline amendment
+
+The menu is an actual AppKit NSMenu, with one-shot item targets retaining the original source capability. It orders real pinned indexes then regular native order, preserves disabled action state, distinguishes an empty registry from no actions on the current page, and never executes policy-blocked/disabled/stale items. Menu ordering/dispatch is independently executable without initializing the vendor engine.
+
+Accepted programmatic popup work has a fixed monotonic8s deadline captured before deferral, shorter than the native10s pending timer. Both the validity gate and scheduled timeout use that same absolute expiry, including queue delay. Presentation may acquire an independent source-bound lifetime only before expiry; metadata/native creation cannot run after expiry. The Foundation deadline checks run in engine-extension-action-test; native-extension-menu-test covers actual NSMenu behavior. The persistent popup CI group includes the new menu test.

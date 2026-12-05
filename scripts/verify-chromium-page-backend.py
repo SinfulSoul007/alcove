@@ -93,6 +93,9 @@ def main():
     assert all(name in consumer_symbols for name in ['ChromiumPermissionRequests', 'checkChromiumPermissionComposition', 'permissionLocator', 'checkChromiumPermissionCacheFence', 'permissionTicketIsCurrent']), 'Complete consumer lost actual permission composition'
     assert all(name in consumer_symbols for name in ['ChromiumExtensionConsent', 'checkChromiumExtensionConsentComposition', 'extensionConsentLocator', 'EngineExtensionConsentProfileScope']), 'Complete consumer lost actual extension consent composition'
     assert all(name in consumer_symbols for name in ['ChromiumExtensionCatalog', 'EngineServiceReplyTokens', 'checkChromiumExtensionCatalogComposition', 'extensionCatalogLocator', 'loadExtensionCatalog']), 'Complete consumer lost actual native catalog composition'
+    assert all(name in consumer_symbols for name in ['ChromiumExtensionControls', 'ChromiumExtensionControlSource', 'BrowserNativeExtensionControlling', 'checkChromiumExtensionControlsComposition', 'cachedExtensionPage', 'receiveExtensionPopup', 'extensionControlSource']), 'Complete consumer lost native extension controls composition'
+    assert all(name in consumer_symbols for name in ['ChromiumExtensionPopup', 'BrowserExtensionPopup', 'BrowserNativeExtensionMenu', 'EngineExtensionPopupDeadline']), 'Complete consumer lost real popup ownership and menu/deadline composition'
+    assert all(selector in (out/'AlcoveCompileOnly').read_bytes() for selector in [b'actionStatesForExtensions:', b'executeExtensionAction:', b'openExtensionView:profile:kind:', b'preferredSize', b'closeNow']), 'Actual SDK action and hosted-popup selectors were not linked'
     assert b'ac_extensions_list\0' in (out/'AlcoveCompileOnly').read_bytes(), 'Complete consumer lost fixed service export'
     undefined = set(subprocess.check_output(['nm', '-uj', str(out/'AlcoveCompileOnly')], text=True).splitlines())
     assert '_ac_engine_call' not in undefined, 'Consumer references the absent generic dispatcher'
@@ -102,7 +105,7 @@ def main():
     assert compiler_inputs_unchanged(inputs)
     assert sha(include/'ArdiaCore.h') == HEADER_SHA256
     receipt = dict(engineSource=ENGINE_SOURCE, headerSHA256=HEADER_SHA256,
-        frameworkSHA256=FRAMEWORK_SHA256, serviceHeaderSHA256=SERVICE_HEADER_SHA256, nativeCatalogExportPresent=True, genericServiceDispatcherExported=dispatcher_exported, nativeCatalogCompositionPresent=True, commands=commands, compilerExits=[0, 0, 0], inputsSHA256=inputs,
+        frameworkSHA256=FRAMEWORK_SHA256, serviceHeaderSHA256=SERVICE_HEADER_SHA256, nativeCatalogExportPresent=True, genericServiceDispatcherExported=dispatcher_exported, nativeCatalogCompositionPresent=True, nativeExtensionControlsSymbolsPresent=True, actualExtensionActionSelectorsPresent=True, nativeExtensionPopupSymbolsPresent=True, commands=commands, compilerExits=[0, 0, 0], inputsSHA256=inputs,
         inputsUnchanged=True, generatedIncludesSHA256={name: inputs[str((include/name).absolute())] for name in ['ArdiaCore.h', 'module.modulemap']}, importedHeaderMatchesPin=True, adapterSymbolPresent=True, profileProviderSymbolPresent=True, windowRuntimeSymbolPresent=True,
         windowSurfaceSymbolPresent=True, startupRuntimeSymbolPresent=True, nativeWindowRequestSymbolPresent=True, storedPagesSymbolPresent=True, presentationSymbolPresent=True, actualFrameworkLinked=True,
         librarySHA256=sha(library), dependencies=dependencies, completeConsumerCompiledAndLinked=True,

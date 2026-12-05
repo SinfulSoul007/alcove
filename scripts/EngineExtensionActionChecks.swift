@@ -103,8 +103,19 @@ import BrowserCore
         do {let f=Fixture();f.session.start();weak var weakSession=f.session;f.session=nil;await Task.yield();f.flush();check(weakSession==nil && f.created.isEmpty,"Queued create does not retain a deinitialized owner");weakSession=nil}
         do {let f=Fixture();f.session.start();f.flush();let r=f.created[0];weak var weakSession=f.session;f.session=nil;for _ in 0..<5 {await Task.yield()};f.flush();check(weakSession==nil && r.retired==1 && r.dismissed==1 && f.cancellations==1,"Deinit cleanup independently retires the owned resource");weakSession=nil}
     }
+    @MainActor static func deadlineChecks(){
+        let start=ContinuousClock.now
+        var deadline=EngineExtensionPopupDeadline(startedAt:start)
+        check(deadline.allows(at:start.advanced(by:.seconds(7))),"Queued popup remains eligible before its host deadline")
+        check(!deadline.allows(at:start.advanced(by:.seconds(8))),"Host popup expires before the native10s pending timer")
+        check(!deadline.markPresented(at:start.advanced(by:.seconds(8))),"An expired popup cannot acquire presentation lifetime")
+        var shown=EngineExtensionPopupDeadline(startedAt:start)
+        check(shown.markPresented(at:start.advanced(by:.seconds(1))) && shown.allows(at:start.advanced(by:.seconds(60))),"Shown popup lifetime is independent of its initial request timer")
+        check(!deadline.markPresented(at:start.advanced(by:.seconds(9))),"Late repeated presentation stays refused")
+    }
     @MainActor static func main() async {
         do{try metadata()}catch{check(false,"Unexpected metadata error: \(error)")}
+        deadlineChecks()
         await lifecycle()
         print("Extension actions: \(count) checks, \(failures) failures")
         if failures>0{exit(1)}
