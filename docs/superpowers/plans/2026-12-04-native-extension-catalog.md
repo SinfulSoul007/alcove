@@ -1,6 +1,6 @@
 # Native Extension Catalog Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans inline. Steps use checkbox (`- [ ]`) syntax.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans inline. Steps use checkbox (`- [x]`) syntax.
 
 **Goal:** Query the actual native installed-extension catalog through a verified C service export and exact normal-profile authority.
 
@@ -34,12 +34,12 @@
 - EngineExtensionCatalogFailure: Error, Equatable, Sendable: cancelled, unavailable, invalidReply, tooLarge, busy, timedOut, engine(String).
 - EngineExtensionCatalogReply: Equatable, Sendable: data(Data), failure(EngineExtensionCatalogFailure).
 - EngineExtensionCatalog(data:Data) throws; entries:[EngineExtensionCatalogEntry]. Entry fields exactly mirror the spec, id/name/version/description/state/location:String, booleans as named, pinnedIndex:Int?, permissions/sites/errors:[String], siteAccess/optionsURL/homepageURL/path:String?.
-- EngineExtensionCatalogScope<Profile:AnyObject>: failable init(profile:Profile,directory:String), immutable profile/directory.
+- EngineExtensionCatalogScope<Profile:AnyObject>: failable init(profile:Profile,directory:String,isCurrent:@escaping @MainActor()->Bool), immutable profile/directory and an isCurrent closure. The per-query capability also checks its original host callback identity/stop/readiness after all source validators.
 - EngineExtensionCatalogRequests<Profile:AnyObject>: Target=EnginePermissionTarget<EngineExtensionCatalogScope<Profile>>, Cancel=@MainActor()->Void. Init isReady, schedule, startTimeout(@escaping @MainActor()->Void)->Cancel, invoke(Scope,@escaping @MainActor(EngineExtensionCatalogReply)->Void)->Cancel?. load(locate:@escaping @MainActor()->Target?,complete:@escaping @MainActor(Result<EngineExtensionCatalog,EngineExtensionCatalogFailure>)->Void)->Cancel; stop/reconcile/pendingCount.
 - EngineServiceReplyTokens.shared: register(@Sendable(Result<Data,EngineExtensionCatalogFailure>)->Void)->UInt?, take(UInt)->Handler?, cancel(UInt), receive(UInt,bytes:UnsafePointer<CChar>?), pendingCount. Handler is the same Sendable result closure. Shared global table max64; take atomically consumes; receive consumes before bounded copy; no pointer dereference of the token.
 
-- [ ] Write parser/coordinator/token tests first. Run bash scripts/build.sh extension-catalog-test. Expected missing new APIs compile RED.
-- [ ] Implement actual metadata grammar, shared broker adapter and raw token table. Tests assert exact fields/order, nullable values, all bounds, unknown fields/state, malformed scalar/array/bool/index/duplicates/UTF8, full failure instead of partial registry, valid opaque scope paths, private/no target refusal, deferred invoke/result, exact once, scope changes during cleanup/final validation, budgets, timeout and stop/deinit cleanup. Token tests race take/cancel off-thread, test synchronous reentrant registration, nil/empty/oversize/exact-limit C strings and late/duplicate cancellation with no payload read. Expected0 failures.
+- [x] Write parser/coordinator/token tests first. Run bash scripts/build.sh extension-catalog-test. Expected missing new APIs compile RED.
+- [x] Implement actual metadata grammar, shared broker adapter and raw token table. Tests assert exact fields/order, nullable values, all bounds, unknown fields/state, malformed scalar/array/bool/index/duplicates/UTF8, full failure instead of partial registry, valid opaque scope paths, private/no target refusal, deferred invoke/result, exact once, scope changes during cleanup/final validation, budgets, timeout and stop/deinit cleanup. Token tests race take/cancel off-thread, test synchronous reentrant registration, nil/empty/oversize/exact-limit C strings and late/duplicate cancellation with no payload read. Expected0 failures.
 - [ ] Run extension-catalog-test, permission-test and extension-consent-test. Expected all0 failures and original84/94 assertion sources unchanged. Commit; task-done uses these same commands.
 
 ### Task 2: Actual C ABI transport and native scope composition

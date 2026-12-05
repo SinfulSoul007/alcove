@@ -5,6 +5,20 @@ public enum EngineExtensionConsentKind: String, CaseIterable, Sendable {
 }
 public enum EngineExtensionConsentChoice: Sendable { case install, cancel }
 
+func engineExtensionNameIsValid(_ name:String) -> Bool {
+    guard name.utf8.count <= 1024,!name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+          !name.unicodeScalars.contains(where:{[.control,.lineSeparator,.paragraphSeparator].contains($0.properties.generalCategory)}) else {return false}
+    return name.unicodeScalars.contains { scalar in
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter,.lowercaseLetter,.titlecaseLetter,.modifierLetter,.otherLetter,
+             .decimalNumber,.letterNumber,.otherNumber,.connectorPunctuation,.dashPunctuation,
+             .openPunctuation,.closePunctuation,.initialPunctuation,.finalPunctuation,.otherPunctuation,
+             .mathSymbol,.currencySymbol,.modifierSymbol,.otherSymbol: return true
+        default:return false
+        }
+    }
+}
+
 /// Exact metadata from the pinned native install prompt. Permission strings are
 /// Chrome's localized warnings; neither an icon nor package code is evaluated.
 public struct EngineExtensionConsentRequest: Equatable, Sendable {
@@ -14,25 +28,10 @@ public struct EngineExtensionConsentRequest: Equatable, Sendable {
     public static func requestID(in dictionary:[String:Any]) -> String? {
         engineConsentRequestIdentity(dictionary["requestId"])
     }
-    private static func hasVisibleNameContent(_ name:String) -> Bool {
-        name.unicodeScalars.contains { scalar in
-            switch scalar.properties.generalCategory {
-            case .uppercaseLetter,.lowercaseLetter,.titlecaseLetter,.modifierLetter,.otherLetter,
-                 .decimalNumber,.letterNumber,.otherNumber,.connectorPunctuation,.dashPunctuation,
-                 .openPunctuation,.closePunctuation,.initialPunctuation,.finalPunctuation,.otherPunctuation,
-                 .mathSymbol,.currencySymbol,.modifierSymbol,.otherSymbol: return true
-            default: return false
-            }
-        }
-    }
     public init?(dictionary:[String:Any]) {
         guard let requestID = Self.requestID(in:dictionary), let id = dictionary["id"] as? String,
               id.utf8.count == 32, id.utf8.allSatisfy({ (97...112).contains($0) }),
-              let name = dictionary["name"] as? String, name.utf8.count <= 1024,
-              !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
-              !name.unicodeScalars.contains(where:{
-                  $0.properties.generalCategory == .control || $0.properties.generalCategory == .lineSeparator || $0.properties.generalCategory == .paragraphSeparator
-              }), Self.hasVisibleNameContent(name),
+              let name = dictionary["name"] as? String, engineExtensionNameIsValid(name),
               let version = dictionary["version"] as? String, ExtensionManifest.compareVersions(version,version) != nil,
               let rawKind = dictionary["type"] as? String, let kind = EngineExtensionConsentKind(rawValue:rawKind),
               let warnings = dictionary["permissions"] as? [String], warnings.count <= 128 else { return nil }
