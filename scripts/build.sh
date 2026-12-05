@@ -164,6 +164,11 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+if [[ "${1:-}" == "local-title-tidy-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/LocalTitleTidyChecks.swift -o "$MANUAL/local-title-tidy-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/local-title-tidy-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "native-extension-manager-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestFixtures.swift scripts/NativeExtensionManagerChecks.swift -o "$MANUAL/native-extension-manager-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-manager-checks"; fi

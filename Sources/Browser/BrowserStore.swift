@@ -12,6 +12,8 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     let sidebarDragID = UUID()
     let pageBackendOwnerID = UUID()
     private var miniPlayerController: SidebarMiniPlayerController?
+    let localTitleGenerator: any LocalTitleGenerating
+    let localTitleScheduler: LocalTitleTidyScheduler
     var sidebarMiniPlayer: SidebarMiniPlayerController {
         if let miniPlayerController { return miniPlayerController }
         let controller = SidebarMiniPlayerController(store: self)
@@ -385,13 +387,16 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
 
     init(isPrivate: Bool = false, pageEngine: BrowserPageEngine? = nil, dataRoot: URL? = nil, keyProvider: ((Bool) throws -> SymmetricKey)? = nil,
          metadataKeyAccess: MetadataKeyAccess? = nil, windowGroup: BrowserWindowGroup? = nil,
-         websiteProtection:WebsiteProtectionService? = nil) {
+         websiteProtection:WebsiteProtectionService? = nil, localTitleGenerator: (any LocalTitleGenerating)? = nil,
+         localTitleScheduler: LocalTitleTidyScheduler? = nil) {
         self.isPrivate = isPrivate
         let inheritedEngine = windowGroup?.root?.pageEngine
         precondition(inheritedEngine == nil || pageEngine == nil || inheritedEngine == pageEngine,"A window group cannot mix browser engines")
         self.pageEngine = inheritedEngine ?? pageEngine ?? .webKit
         self.windowGroup = windowGroup
         self.websiteProtection = websiteProtection ?? windowGroup?.root?.websiteProtection ?? .shared
+        self.localTitleGenerator = localTitleGenerator ?? windowGroup?.root?.localTitleGenerator ?? UnavailableLocalTitleGenerator()
+        self.localTitleScheduler = localTitleScheduler ?? windowGroup?.root?.localTitleScheduler ?? .shared
         self.metadataKeyAccess = metadataKeyAccess ?? .shared
         privateDataStore = isPrivate && self.pageEngine == .webKit ? .nonPersistent() : nil
         privateUserContentController = isPrivate && self.pageEngine == .webKit ? WKUserContentController() : nil
