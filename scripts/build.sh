@@ -20,6 +20,11 @@ ARCH="${BROWSER_ARCH:-$(uname -m)}"
 OUT="${BROWSER_OUTPUT:-build/Alcove.app}"
 MANUAL="$PWD/.build/manual/$ARCH"
 FLAGS=(-sdk "$SDK" -module-cache-path "$PWD/.build/cache" -target "$ARCH-apple-macosx14.0")
+# Native fixtures include the full browser. Share parsing across those source
+# files while keeping their existing unoptimized code and separate processes.
+if [[ "${1:-}" == "test" || "${1:-}" == *-test ]]; then
+    FLAGS+=(-whole-module-optimization -Onone)
+fi
 mkdir -p "$MANUAL" "$OUT/Contents/MacOS"
 python3 scripts/refresh-website-protection.py --verify Resources/WebsiteProtection
 mkdir -p "$MANUAL/ReaderAssets"
@@ -34,6 +39,11 @@ run_connection_information_core_checks() {
     "$MANUAL/connection-information-core-checks"
 }
 if [[ "${1:-}" == "connection-information-core-test" ]]; then run_connection_information_core_checks; exit; fi
+run_chromium_extension_installation_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/ChromiumExtensionInstallationChecks.swift -o "$MANUAL/chromium-extension-installation-checks"
+    "$MANUAL/chromium-extension-installation-checks"
+}
+if [[ "${1:-}" == "chromium-extension-installation-core-test" ]]; then run_chromium_extension_installation_core_checks; exit; fi
 if [[ "${1:-}" == "extension-management-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineExtensionManagementChecks.swift -o "$MANUAL/extension-management-checks"
     "$MANUAL/extension-management-checks"
@@ -169,6 +179,16 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+if [[ "${1:-}" == "native-url-navigation-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeURLNavigationChecks.swift -o "$MANUAL/browser-native-url-navigation-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-url-navigation-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-extension-installation-ui-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionInstallationActionsChecks.swift -o "$MANUAL/native-extension-installation-actions-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-installation-actions-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "local-title-tidy-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/LocalTitleTidyChecks.swift -o "$MANUAL/local-title-tidy-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/local-title-tidy-checks"; fi
@@ -933,6 +953,7 @@ if [[ "${1:-}" == "profile-store-test" ]]; then
 fi
 if [[ "${1:-}" == "test" ]]; then
     run_connection_information_core_checks
+    run_chromium_extension_installation_core_checks
     run_page_retirement_checks
     run_presentation_checks
     run_stored_page_checks

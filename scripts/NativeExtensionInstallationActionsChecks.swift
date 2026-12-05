@@ -1,0 +1,47 @@
+import AppKit
+import BrowserCore
+
+@main struct Checks {
+    @MainActor static var count=0,failures=0
+    @MainActor static func check(_ value:Bool,_ name:String){count+=1;if !value{failures+=1};print("\(value ? "PASS":"FAIL"): \(name)")}
+    static let id="cjpalhdlnbpafiamejdnhcphjbkeiagm"
+    @MainActor final class Profile{}
+    @MainActor final class Fixture {
+        let profile=Profile(),profileID=UUID()
+        var valid=true,enabled=true,browseResult=true,synchronous=false,reenterOnCancel=false
+        var loads=0,cancels=0,windows:[ObjectIdentifier]=[],destinations:[EngineExtensionInstallationDestination]=[]
+        var queue:[@MainActor()->Void]=[],answers:[BrowserNativeExtensionInstallationActions.Completion]=[]
+        lazy var scope=EngineExtensionCatalogScope(profile:profile,directory:"/original/profile",isCurrent:{[weak self] in self?.valid==true})!
+        lazy var actions=BrowserNativeExtensionInstallationActions(isCurrent:{[weak self] in self?.valid==true},browse:{[weak self] destination in guard let self else{return false};self.destinations.append(destination);return self.browseResult},loadUnpacked:{[weak self] window,answer in
+            guard let self else{return {}};self.windows.append(ObjectIdentifier(window));self.answers.append(answer)
+            if self.synchronous{answer(.success(Checks.id))}
+            return{[weak self] in guard let self else{return};self.cancels+=1;if self.reenterOnCancel{answer(.success(Checks.id))}}
+        })
+        lazy var model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:"Original Profile",installationActions:enabled ? actions:nil,makeSession:{[unowned self] changed in
+            EngineExtensionManagementSession(scope:scope,isReady:{true},schedule:{[weak self] in self?.queue.append($0)},startTimeout:{_ in {}},load:{[weak self] _,gate,answer in
+                guard let self,gate() else{return {}};self.loads+=1;answer(.success(try! EngineExtensionCatalog(data:Data("{\"extensions\":[]}".utf8))));return {}
+            },mutate:{_,_,_,answer in answer(.failure(.unavailable));return {}},changed:changed)
+        })
+        func flush(){var budget=0;while !queue.isEmpty{queue.removeFirst()();budget+=1;precondition(budget<100)}}
+        func start(){model.refresh();flush()}
+    }
+    @MainActor static func main(){
+        guard CaptureRuntime.qualified() else{print("Requires qualified disposable macOS 26 / Xcode 26.5 CI.");exit(78)}
+        _ = NSApplication.shared
+        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:600,height:450),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+        window.isReleasedWhenClosed=false;defer{window.close()}
+        do{let f=Fixture();f.enabled=false;f.start();f.model.browse(.webStore);f.model.loadUnpacked(from:window);check(!f.model.hasInstallationActions && f.destinations.isEmpty && f.windows.isEmpty,"Existing callers without installer retain their manager-only behavior")}
+        do{let f=Fixture();f.start();f.model.browse(.webStore);f.model.browse(.originalUBlockReleases);check(f.model.hasInstallationActions && f.destinations.map{$0.url.absoluteString}==["https://chromewebstore.google.com/","https://github.com/gorhill/uBlock/releases"],"Manager sends the two real destinations through its original native browse capability")}
+        do{let f=Fixture();f.start();f.browseResult=false;f.model.browse(.webStore);check(f.model.installationError == .unavailable && f.model.errorMessage != nil,"Failed native browse is visibly unavailable")}
+        do{let f=Fixture();f.start();f.valid=false;f.model.browse(.webStore);f.model.loadUnpacked(from:window);check(f.destinations.isEmpty && f.windows.isEmpty && f.model.installationError == .unavailable,"Revoked original profile refuses both browse and local loading")}
+        do{let f=Fixture();f.start();let original=f.model.catalog;f.model.loadUnpacked(from:window);f.model.loadUnpacked(from:window);f.model.browse(.webStore);check(f.model.busy && f.windows==[ObjectIdentifier(window)] && f.destinations.isEmpty,"One manager chooser uses its exact window and suppresses repeated actions");f.model.refresh();f.flush();check(f.loads==1 && f.model.catalog==original,"Pending installation cannot refresh or optimistically change the registry");f.answers[0](.success(id));f.answers[0](.success(id));f.flush();check(f.loads==2 && !f.model.busy && f.model.installationError==nil && f.cancels==1,"One validated success refreshes the actual catalog once and retires the chooser handle")}
+        do{let f=Fixture();f.start();f.model.loadUnpacked(from:window);f.answers[0](.failure(.engine("Policy refused")));f.flush();check(f.loads==1 && !f.model.busy && f.model.errorMessage=="Policy refused","Native installation failure stays visible and does not fabricate a registry change")}
+        do{let f=Fixture();f.start();f.model.loadUnpacked(from:window);f.answers[0](.success("../invalid"));f.flush();check(f.loads==1 && f.model.installationError == .invalidReply,"Invalid installed ID cannot trigger a successful catalog refresh")}
+        do{let f=Fixture();f.start();f.model.loadUnpacked(from:window);check(f.model.cancelInstallation(),"Close command can cancel the manager's pending chooser");f.answers[0](.success(id));f.flush();check(!f.model.busy && f.cancels==1 && f.loads==1,"Canceled chooser ignores a late install result")}
+        do{let f=Fixture();f.start();f.model.loadUnpacked(from:window);f.valid=false;f.answers[0](.success(id));f.flush();check(f.loads==1 && f.model.installationError == .cancelled,"Lost original profile fences an otherwise valid completion")}
+        do{let f=Fixture();f.start();f.model.loadUnpacked(from:window);f.model.close();f.answers[0](.success(id));f.flush();check(f.model.isClosed && f.cancels==1 && f.loads==1,"Manager teardown cancels chooser and fences late success")}
+        do{let f=Fixture();f.synchronous=true;f.reenterOnCancel=true;f.start();f.model.loadUnpacked(from:window);f.flush();check(f.loads==2 && f.cancels==1 && !f.model.busy,"Synchronous install and cancellation reentry preserve one refresh")}
+        do{let f=Fixture();f.start();let source=NSWindow(contentRect:.zero,styleMask:[.titled,.closable],backing:.buffered,defer:false);source.isReleasedWhenClosed=false;let controller=BrowserNativeExtensionManagerWindow(model:f.model,sourceWindow:source,closed:{});f.model.loadUnpacked(from:controller.window!);source.close();f.answers[0](.success(id));f.flush();check(f.model.isClosed && f.cancels==1 && f.loads==1,"Original source-window teardown retires manager installation");controller.close()}
+        print("Native extension installation actions: \(count) checks, \(failures) failures");exit(failures==0 ? 0:1)
+    }
+}

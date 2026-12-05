@@ -1,0 +1,55 @@
+import Foundation
+import BrowserCore
+
+@main struct Checks {
+    @MainActor static var count=0,failures=0
+    @MainActor static func check(_ value:Bool,_ name:String){count+=1;if !value{failures+=1};print("\(value ? "PASS":"FAIL"): \(name)")}
+    static let id="cjpalhdlnbpafiamejdnhcphjbkeiagm"
+    @MainActor final class Profile{}
+    @MainActor final class Fixture {
+        let profile=Profile()
+        var valid=true,ready=true,queue:[@MainActor()->Void]=[],deadlines:[@MainActor()->Void]=[]
+        var invoked:[EngineExtensionInstallationCommand]=[],cancelled=0,replies:[Result<String,EngineExtensionCatalogFailure>]=[]
+        var answer:EngineExtensionInstallationSession<Profile>.Completion?,gate:(@MainActor()->Bool)?
+        var synchronous=false,reenterOnCancel=false,onScope:(@MainActor()->Void)?
+        lazy var scope=EngineExtensionCatalogScope(profile:profile,directory:"/original/profile",isCurrent:{[weak self] in self?.onScope?();return self?.valid==true})!
+        lazy var session=EngineExtensionInstallationSession(scope:scope,isReady:{[weak self] in self?.ready==true},schedule:{[weak self] in self?.queue.append($0)},startTimeout:{[weak self] expired in self?.deadlines.append(expired);return {}},invoke:{[weak self] scope,command,gate,answer in
+            guard let self else{return {}}
+            precondition(scope.profile === self.profile && scope.directory=="/original/profile")
+            self.invoked.append(command);self.answer=answer;self.gate=gate
+            if self.synchronous{answer(.success(Checks.id))}
+            return{[weak self] in guard let self else{return};self.cancelled+=1;if self.reenterOnCancel{answer(.success(Checks.id))}}
+        })
+        func install(_ command:EngineExtensionInstallationCommand)->Bool{session.install(command){[weak self] in self?.replies.append($0)}}
+        func flush(){var budget=0;while !queue.isEmpty{queue.removeFirst()();budget+=1;precondition(budget<100)}}
+    }
+    @MainActor static func main()throws {
+        check(EngineExtensionInstallationDestination.webStore.url.absoluteString=="https://chromewebstore.google.com/","Store action opens the real Chromium store")
+        check(EngineExtensionInstallationDestination.originalUBlockReleases.url.absoluteString=="https://github.com/gorhill/uBlock/releases","Original uBlock uses its upstream releases, separately from store")
+        guard let unpacked=EngineExtensionInstallationCommand(kind:.unpacked,url:URL(fileURLWithPath:"/tmp/Original uBlock \"sample\"",isDirectory:true)),let crx=EngineExtensionInstallationCommand(kind:.crx,url:URL(fileURLWithPath:"/tmp/extension.crx")) else {
+            check(false,"Native chooser selections become installation commands");print("Installation: \(count) checks, \(failures) failures");exit(1)
+        }
+        let args=(try JSONSerialization.jsonObject(with:Data(unpacked.argumentsJSON.utf8))) as? [String:String]
+        check(args==["path":"/tmp/Original uBlock \"sample\""],"Unpacked service receives the exact selected path with JSON escaping")
+        check(crx.kind == .crx && crx.path=="/tmp/extension.crx","CRX choice retains its separate ordinary installer")
+        for url in [URL(string:"https://example.com/extension.crx")!,URL(string:"file://remote/tmp/extension.crx")!,URL(fileURLWithPath:"/"),URL(fileURLWithPath:"/tmp/invalid\0path")] {
+            check(EngineExtensionInstallationCommand(kind:.unpacked,url:url)==nil,"Invalid remote or root package location is refused")
+        }
+        check(EngineExtensionInstallationCommand(kind:.crx,url:URL(fileURLWithPath:"/tmp/extension.zip"))==nil,"ZIP is not silently sent to CRX installer")
+        check(try EngineExtensionInstallationCommand.installedID(from:Data("{\"id\":\"cjpalhdlnbpafiamejdnhcphjbkeiagm\"}".utf8))==id,"Actual native installed-ID reply succeeds")
+        for raw in ["{}","{\"ok\":true}","{\"id\":\"../bad\"}","{\"id\":\"qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\"}","[]"] {
+            check((try? EngineExtensionInstallationCommand.installedID(from:Data(raw.utf8)))==nil,"Malformed install result cannot claim installation")
+        }
+        do{_ = try EngineExtensionInstallationCommand.installedID(from:Data("{\"error\":\"Policy refused\"}".utf8));check(false,"Native install error is surfaced")}catch{check(error as? EngineExtensionCatalogFailure == .engine("Policy refused"),"Native install error is surfaced")}
+        do{let f=Fixture();check(f.install(unpacked) && f.session.busy && f.invoked.isEmpty,"Explicit install defers native side effect");check(!f.install(crx),"Concurrent selection cannot replace pending install");f.flush();check(f.invoked==[unpacked] && f.gate?()==true,"Dispatch carries only original scope and selected package");f.answer?(.success(id));f.answer?(.success(id));check(f.replies.count==1 && (try? f.replies.first?.get())==id && !f.session.busy,"Installed result is consumed once");check(f.cancelled==1,"Completed transaction releases native reply token")}
+        do{let f=Fixture();_ = f.install(unpacked);f.valid=false;f.flush();check(f.invoked.isEmpty && f.replies==[.failure(.cancelled)],"Revoked profile never receives a queued install")}
+        do{let f=Fixture();_ = f.install(unpacked);f.flush();let late=f.answer;f.session.cancel();late?(.success(id));check(f.replies==[.failure(.cancelled)] && f.gate?()==false,"Cancellation fences a late native install reply")}
+        do{let f=Fixture();_ = f.install(unpacked);f.flush();f.valid=false;f.answer?(.success(id));check(f.replies==[.failure(.cancelled)],"Success for a lost scope is not published")}
+        do{let f=Fixture();_ = f.install(unpacked);f.flush();f.onScope={[weak f] in f?.ready=false};f.answer?(.success(id));check(f.replies==[.failure(.cancelled)],"Engine shutdown during final native scope check cannot publish success")}
+        do{let f=Fixture();_ = f.install(unpacked);f.flush();let late=f.answer;f.deadlines.last?();late?(.success(id));check(f.replies==[.failure(.timedOut)] && f.invoked.count==1 && !f.session.busy,"Timeout reports uncertainty without replaying side effect")}
+        do{let f=Fixture();f.ready=false;_ = f.install(crx);f.flush();check(f.invoked.isEmpty && f.replies==[.failure(.cancelled)],"Stopped engine cannot receive an install")}
+        do{let f=Fixture();f.synchronous=true;f.reenterOnCancel=true;_ = f.install(unpacked);f.flush();check(f.replies==[.success(id)] && f.cancelled==1 && !f.session.busy,"Synchronous reply and cancellation reentry remain one-shot")}
+        do{let f=Fixture();f.reenterOnCancel=true;_ = f.install(unpacked);f.flush();f.session.cancel();_ = f.install(crx);f.flush();check(f.replies==[.failure(.cancelled)] && f.invoked==[unpacked,crx] && f.session.busy,"Old cancellation callback cannot consume a subsequent install");f.answer?(.success(id));check(f.replies==[.failure(.cancelled),.success(id)],"Subsequent transaction retains its own completion")}
+        print("Installation: \(count) checks, \(failures) failures");exit(failures==0 ? 0:1)
+    }
+}

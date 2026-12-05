@@ -13,6 +13,14 @@ import BrowserCore
 }
 extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
 
+@MainActor struct BrowserNativeExtensionInstallationActions {
+    typealias Cancel=@MainActor()->Void
+    typealias Completion=@MainActor(Result<String,EngineExtensionCatalogFailure>)->Void
+    let isCurrent:@MainActor()->Bool
+    let browse:@MainActor(EngineExtensionInstallationDestination)->Bool
+    let loadUnpacked:@MainActor(NSWindow,@escaping Completion)->Cancel
+}
+
 @MainActor final class BrowserNativeExtensionManagerModel:ObservableObject {
     typealias Cancel=@MainActor()->Void
     typealias Confirm=@MainActor(EngineExtensionCatalogEntry,@escaping @MainActor(Bool)->Void)->Cancel
@@ -23,13 +31,22 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     @Published private(set) var busy=false
     @Published private(set) var error:EngineExtensionCatalogFailure?
     @Published private(set) var isClosed=false
+    @Published private(set) var installationError:EngineExtensionCatalogFailure?
     private var session:(any BrowserNativeExtensionManaging)?
     private var confirmation:Confirmation?
-    init(profileID:UUID,profileName:String,makeSession:(@escaping @MainActor()->Void)->any BrowserNativeExtensionManaging){
+    private let installationActions:BrowserNativeExtensionInstallationActions?
+    init(profileID:UUID,profileName:String,installationActions:BrowserNativeExtensionInstallationActions?=nil,makeSession:(@escaping @MainActor()->Void)->any BrowserNativeExtensionManaging){
         self.profileID=profileID;self.profileName=profileName
+        self.installationActions=installationActions
         session=makeSession{[weak self] in self?.synchronize()}
         synchronize()
     }
+    var hasInstallationActions:Bool{false}
+    func browse(_ destination:EngineExtensionInstallationDestination){}
+    func loadUnpacked(from window:NSWindow){
+        _ = installationActions?.loadUnpacked(window){_ in}
+    }
+    @discardableResult func cancelInstallation()->Bool{false}
     var filteredEntries:[EngineExtensionCatalogEntry] {
         let term=query.trimmingCharacters(in:.whitespacesAndNewlines)
         return (catalog?.entries ?? []).filter{term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) || $0.description.localizedCaseInsensitiveContains(term) || $0.id.localizedCaseInsensitiveContains(term)}
