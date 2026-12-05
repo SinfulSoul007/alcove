@@ -8,18 +8,24 @@ import BrowserCore
     @MainActor static func finish(_ f:RequestFixture,_ index:Int=0,enabled:Bool=true,blocked:Bool=false,include:Bool=true){
         f.flush();if f.waits.indices.contains(index){f.reply(index,enabled:enabled,blocked:blocked,include:include)};f.flush()
     }
+    private enum WindowDepartureSetupError:Error {case initialFocus,otherFocus,returnedFocus}
     @MainActor static func realWindowDeparture() async throws {
         let f=RequestFixture(),a=f.addWindow(),b=f.addWindow();defer{f.cleanup()}
-        NSApp.activate();f.windows[a].makeKeyAndOrderFront(nil)
-        for _ in 0..<5{try await Task.sleep(for:.milliseconds(20))}
+        func wait(_ condition:()->Bool) async throws->Bool {
+            let deadline=ContinuousClock.now.advanced(by:.seconds(3))
+            while !condition(),ContinuousClock.now<deadline{try await Task.sleep(for:.milliseconds(20))}
+            return condition()
+        }
+        f.windows[a].makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+        guard try await wait({NSApp.keyWindow === f.windows[a]}) else{throw WindowDepartureSetupError.initialFocus}
         let accepted=f.shortcut(a);f.flush()
         var departures=0
         let token=NotificationCenter.default.addObserver(forName:NSWindow.didResignKeyNotification,object:f.windows[a],queue:.main){_ in MainActor.assumeIsolated{departures+=1}}
         defer{NotificationCenter.default.removeObserver(token)}
         f.windows[b].makeKeyAndOrderFront(nil)
-        for _ in 0..<5{try await Task.sleep(for:.milliseconds(20))}
+        guard try await wait({NSApp.keyWindow === f.windows[b] && departures>0}) else{throw WindowDepartureSetupError.otherFocus}
         f.windows[a].makeKeyAndOrderFront(nil)
-        for _ in 0..<5{try await Task.sleep(for:.milliseconds(20))}
+        guard try await wait({NSApp.keyWindow === f.windows[a]}) else{throw WindowDepartureSetupError.returnedFocus}
         if !f.waits.isEmpty{f.reply()};f.flush()
         print("Window departure probe: resign notifications=\(departures), actions=\(f.executes)")
         check(accepted && departures>0 && f.executes==0 && f.creates==0,"Real window departure and return cannot revive a waiting keyboard action")
