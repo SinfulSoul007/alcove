@@ -130,7 +130,8 @@ import ScreenCaptureKit
     }
     private func installRevocation() {
         monitor = addInputMonitor([.leftMouseDown, .rightMouseDown, .otherMouseDown,
-            .keyDown, .scrollWheel, .magnify, .rotate, .swipe]) { [weak self] event in self?.handle(event) ?? event }
+            .leftMouseUp, .rightMouseUp, .otherMouseUp, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .keyDown, .keyUp, .flagsChanged, .scrollWheel, .magnify, .rotate, .swipe]) { [weak self] event in self?.handle(event) ?? event }
         if let window = root.window {
             for name in [NSWindow.didResignKeyNotification, NSWindow.didResizeNotification, NSWindow.didMoveNotification,
                          NSWindow.didChangeBackingPropertiesNotification, NSWindow.willMiniaturizeNotification,
