@@ -204,6 +204,7 @@ struct PeekPanel: View {
                 Spacer()
                 Text(store.primaryPeekView?.url?.host ?? "Loading…").font(.system(size: 12, weight: .medium)).lineLimit(1)
                 Spacer()
+                ConnectionInformationControl(store: store, web: store.primaryPeekView)
                 ReaderControl(store: store, web: store.primaryPeekView)
                 Button(store.peekOpenTitle(in: .primary)) { store.expandPeek(in: .primary) }
             }.buttonStyle(.plain).padding(14).background(.regularMaterial)

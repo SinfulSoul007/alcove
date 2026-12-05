@@ -284,6 +284,7 @@ struct QuickBrowseUI: View {
 
     private var addressField: some View {
         HStack(spacing: 7) {
+            if !state.isEditingAddress { ConnectionInformationControl(store: store, web: foregroundWeb) }
             if state.isEditingAddress, let site = state.siteSearch {
                 SiteSearchPill(site: site, maximumWidth: 92, scale: appearance.textScale, fill: theme.selected) { state.leaveSiteSearch(restoreKeyword: false) }
                     .layoutPriority(2)

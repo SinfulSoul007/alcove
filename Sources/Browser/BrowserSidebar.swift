@@ -92,14 +92,15 @@ struct BrowserSidebar: View {
                 .frame(maxWidth: .infinity, alignment: .leading).frame(height: chrome.height)
                 .background(NativeChromeReader(chrome: chrome))
             HStack(spacing: 8) {
-                Button { store.showCommand() } label: {
+                HStack(spacing: 0) {
+                    ConnectionInformationControl(store: store, web: store.currentView).padding(.leading, 6)
+                    Button { store.showCommand() } label: {
                     HStack {
-                        if store.currentView?.url?.scheme == "https" && store.currentView?.hasOnlySecureContent == true { Image(systemName: "lock.fill").font(.system(size: 9)).opacity(0.5) }
                         Text(EaselRoute.isNative(store.sidebarAddressURL?.absoluteString ?? "") ? "Easel" : (store.sidebarAddressURL?.host ?? "Search or enter URL")).font(.system(size: 12, weight: .medium)).lineLimit(1)
                         Spacer(minLength: 0)
-                    }.padding(.horizontal, 12).frame(height: 36)
-                        .background(theme.tile, in: RoundedRectangle(cornerRadius: 10))
-                }.buttonStyle(.plain)
+                    }.padding(.horizontal, 8).frame(height: 36)
+                    }.buttonStyle(.plain)
+                }.background(theme.tile, in: RoundedRectangle(cornerRadius: 10))
                 ReaderControl(store: store, web: store.primaryPeekView ?? store.currentView)
                 if !extensionsInTitlebar { extensions }
             }.padding(.horizontal, 8).padding(.bottom, 8)
