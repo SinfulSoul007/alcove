@@ -17,7 +17,7 @@ import BrowserCore
     var instant=ContinuousClock.now
     var onPrepareExecute:(@MainActor()->Void)?,onExecute:(@MainActor()->Void)?
     var createdURLs:[String]=[],lifetimes:[BrowserNativeExtensionAuthority.Current]=[]
-    lazy var requests=BrowserNativeExtensionRequests(isReady:{true},isDelivering:{[weak self] in self?.delivering==true},isProvider:{[weak self] store in store.nativeExtensionControls === self?.requests},
+    lazy var requests:BrowserNativeExtensionRequests=BrowserNativeExtensionRequests(isReady:{true},isDelivering:{[weak self] in self?.delivering==true},isProvider:{[weak self] store in store.nativeExtensionControls === self?.requests},
         source:{[weak self] store,_ in guard let self,self.sourceAvailable else{return nil};return self.sources[ObjectIdentifier(store)]},
         popupSource:{[weak self] page,anchorForStore in
             guard let self,self.sourceAvailable,let index=self.pages.firstIndex(where:{$0 === page}),let anchor=anchorForStore(self.stores[index]) else{return nil}
