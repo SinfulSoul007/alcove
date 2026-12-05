@@ -32,6 +32,7 @@ import BrowserCore
     }
     @MainActor static func run() async throws {
         try await runNativeExtensionWindowAnchorChecks(check:check)
+        try runNativeExtensionMountReceiptChecks(check:check)
         run{f in let a=f.addWindow();f.delivering=true;let accepted=f.shortcut(a)
             check(accepted && f.nativeChecks==0 && f.waits.isEmpty && f.executes==0,"Shortcut receipt captures cached source without native work on callback stack")
             f.delivering=false;finish(f);check(f.executes==1 && f.shows==1 && f.menus.isEmpty,"Accepted action shortcut executes once and opens its owned popup directly")}

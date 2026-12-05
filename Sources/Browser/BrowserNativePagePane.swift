@@ -24,6 +24,11 @@ import SwiftUI
         let isCurrent:@MainActor()->Bool
         init(isCurrent:@escaping @MainActor()->Bool){self.isCurrent=isCurrent}
     }
+    // API baseline: the original callback path has no receipt-time mount epoch.
+    // Replace this baseline only after the real remount regressions run RED.
+    static func cachedPermissionLease(identity:BrowserPagePresentationIdentity,window:NSWindow)->PermissionLease? {
+        PermissionLease(isCurrent:{true})
+    }
     static func permissionLease(_ view:NSView,identity:BrowserPagePresentationIdentity,window:NSWindow)->PermissionLease? {
         guard isPresentedForPermission(view,identity:identity,window:window) else{return nil}
         guard let host=mounts[ObjectIdentifier(view)]?.host else{return nil}
