@@ -16,6 +16,19 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def freeze_compiler_inputs(paths, include):
+    imported_header = include/'ArdiaCore.h'
+    imported_module = include/'module.modulemap'
+    # Keep logical compiler paths so an alias-target change is detected too.
+    inputs = {str(path.absolute()): sha(path) for path in [*paths, imported_header, imported_module]}
+    assert inputs[str(imported_header.absolute())] == HEADER_SHA256, 'Imported header differs from authenticated source copy'
+    return inputs
+
+
+def compiler_inputs_unchanged(inputs):
+    return all(Path(path).is_file() and sha(Path(path)) == digest for path, digest in inputs.items())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--header', type=Path, required=True)
@@ -44,7 +57,10 @@ def main():
     adapter = [root/'Sources/Browser'/name for name in ['BrowserPageBackend.swift', 'ChromiumPageBackend.swift', 'ChromiumProfiles.swift', 'ChromiumWindows.swift', 'ChromiumApplicationRuntime.swift', 'ChromiumStoredPages.swift']]
     consumer = sorted((root/'Sources/Browser').glob('*.swift'))
     profile_binding_probe = root/'scripts/ChromiumProfileBindingCompileChecks.swift'
-    inputs = {str(p): sha(p) for p in [header, image, *service_inputs, *core, *consumer, profile_binding_probe, Path(__file__).resolve()]}
+    inputs = freeze_compiler_inputs([header, image, *service_inputs, *core, *consumer, profile_binding_probe, Path(__file__).resolve()], include)
+    assert inputs[str(header.absolute())] == HEADER_SHA256
+    assert inputs[str(image.absolute())] == FRAMEWORK_SHA256
+    assert inputs[str(service_inputs[0].absolute())] == SERVICE_HEADER_SHA256
     flags = ['-sdk', args.sdk, '-module-cache-path', str(cache), '-target', 'arm64-apple-macosx14.0', '-I', str(service_include)]
     commands = [
         ['xcrun', 'swiftc', *flags, '-emit-module', '-emit-library', '-module-name', 'BrowserCore',
@@ -83,10 +99,11 @@ def main():
     assert b'resolveExtensionInstallPrompt:accepted:' in (out/'AlcoveCompileOnly').read_bytes(), 'Actual SDK extension consent resolver was not linked'
     assert b'resolvePermission:result:remember:' in (out/'AlcoveCompileOnly').read_bytes(), 'Actual SDK permission resolver was not linked'
     assert all(selector in library.read_bytes() for selector in [b'canAdoptTab:', b'adoptTab:']), 'Actual SDK adoption selectors were not linked'
-    assert all(sha(Path(path)) == digest for path, digest in inputs.items())
+    assert compiler_inputs_unchanged(inputs)
+    assert sha(include/'ArdiaCore.h') == HEADER_SHA256
     receipt = dict(engineSource=ENGINE_SOURCE, headerSHA256=HEADER_SHA256,
         frameworkSHA256=FRAMEWORK_SHA256, serviceHeaderSHA256=SERVICE_HEADER_SHA256, nativeCatalogExportPresent=True, genericServiceDispatcherExported=dispatcher_exported, nativeCatalogCompositionPresent=True, commands=commands, compilerExits=[0, 0, 0], inputsSHA256=inputs,
-        inputsUnchanged=True, adapterSymbolPresent=True, profileProviderSymbolPresent=True, windowRuntimeSymbolPresent=True,
+        inputsUnchanged=True, generatedIncludesSHA256={name: inputs[str((include/name).absolute())] for name in ['ArdiaCore.h', 'module.modulemap']}, importedHeaderMatchesPin=True, adapterSymbolPresent=True, profileProviderSymbolPresent=True, windowRuntimeSymbolPresent=True,
         windowSurfaceSymbolPresent=True, startupRuntimeSymbolPresent=True, nativeWindowRequestSymbolPresent=True, storedPagesSymbolPresent=True, presentationSymbolPresent=True, actualFrameworkLinked=True,
         librarySHA256=sha(library), dependencies=dependencies, completeConsumerCompiledAndLinked=True,
         consumerSourcesCount=len(consumer), consumerSHA256=sha(out/'AlcoveCompileOnly'), applicationUISymbolsPresent=True, profileBindingSymbolsPresent=True, tabAdoptionSymbolsPresent=True, actualAdoptionSelectorsPresent=True, permissionCompositionSymbolsPresent=True, actualPermissionSelectorPresent=True, extensionConsentSymbolsPresent=True, actualExtensionConsentSelectorPresent=True,

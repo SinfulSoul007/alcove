@@ -12,6 +12,7 @@ public enum EngineExtensionCatalogReply: Equatable, Sendable {
 
 /// Metadata from the native registry, independent of WK extension records.
 /// Response URLs/paths are opaque data here, never navigation or file authority.
+/// Version is display text (possibly version_name), never numeric update authority.
 public struct EngineExtensionCatalogEntry: Equatable, Sendable {
     public let id:String, name:String, version:String, description:String, state:String, location:String
     public let enabled:Bool, incognito:Bool, fileAccess:Bool, userScriptsAvailable:Bool, userScripts:Bool
@@ -26,8 +27,8 @@ public struct EngineExtensionCatalogEntry: Equatable, Sendable {
         guard id.utf8.count == 32,id.utf8.allSatisfy({(97...112).contains($0)}) else {throw EngineExtensionCatalogFailure.invalidReply}
         name=try fields.text("name",limit:1024,empty:false,lines:false)
         guard engineExtensionNameIsValid(name) else {throw EngineExtensionCatalogFailure.invalidReply}
-        version=try fields.text("version",limit:128,empty:false,lines:false)
-        guard ExtensionManifest.compareVersions(version,version) != nil else {throw EngineExtensionCatalogFailure.invalidReply}
+        version=try fields.text("version",limit:1024,empty:false,lines:false)
+        guard engineExtensionNameIsValid(version) else {throw EngineExtensionCatalogFailure.invalidReply}
         description=try fields.text("description",limit:65536)
         state=try fields.text("state",limit:128,empty:false,lines:false)
         location=try fields.text("location",limit:128,empty:false,lines:false)
@@ -37,8 +38,9 @@ public struct EngineExtensionCatalogEntry: Equatable, Sendable {
         mayModify=try fields.flag("mayModify");blockedByPolicy=try fields.flag("blockedByPolicy")
         if pinned {
             guard let number=row["pinnedIndex"] as? NSNumber,CFGetTypeID(number) != CFBooleanGetTypeID() else {throw EngineExtensionCatalogFailure.invalidReply}
-            let value=number.doubleValue
-            guard value.isFinite,value.rounded(.towardZero) == value,value >= 0,value < 4096 else {throw EngineExtensionCatalogFailure.invalidReply}
+            guard ["c","C","s","S","i","I","l","L","q","Q"].contains(String(cString:number.objCType)) else {throw EngineExtensionCatalogFailure.invalidReply}
+            let value=number.int64Value
+            guard value >= 0,value < 4096 else {throw EngineExtensionCatalogFailure.invalidReply}
             pinnedIndex=Int(value)
         } else {
             guard row["pinnedIndex"] == nil else {throw EngineExtensionCatalogFailure.invalidReply}

@@ -67,6 +67,8 @@ jobs:
       - name: Authenticate original engine inputs and compile without execution
         run: |
           python3 scripts/prepare-chromium-page-inputs.py
+          python3 scripts/EngineCatalogCompileInputChecks.py | tee .build/application-ui-evidence/compiler-include-inputs.log
+          printf '%s\n' 0 > .build/application-ui-evidence/compiler-include-inputs.exit
           sdk="$(xcrun --show-sdk-path)"
           python3 scripts/verify-chromium-page-backend.py --sdk "$sdk" --header .build/chromium-page-inputs/ArdiaCore.h --framework-parent .build/chromium-page-inputs/framework
       - name: Verify compiler source unchanged

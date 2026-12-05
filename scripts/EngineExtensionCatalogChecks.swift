@@ -30,6 +30,14 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
     DispatchQueue.global().async {"{\"extensions\":[]}".withCString{tokens.receive(token,bytes:$0)};group.leave()}
     group.wait()
 }
+@MainActor private func decodeCatalogNow(_ data:Data,_ reply:@escaping @MainActor(Result<EngineExtensionCatalog,EngineExtensionCatalogFailure>)->Void) -> @MainActor()->Void {
+    do{reply(.success(try EngineExtensionCatalog(data:data)))}catch{reply(.failure(error as? EngineExtensionCatalogFailure ?? .invalidReply))}
+    return {}
+}
+@MainActor private func catalogEventually(_ predicate:()->Bool) async -> Bool {
+    for _ in 0..<1000 {if predicate(){return true};try? await Task.sleep(for:.milliseconds(5))}
+    return predicate()
+}
 @MainActor private final class CatalogProfile {}
 @MainActor private final class CatalogFixture {
     var ready=true,valid=true,scopeValid=true,canPresent=true,isPrivate=false,transportMissing=false,lookups=0,cleanups=0,deadlinesCancelled=0
@@ -37,14 +45,19 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
     var observers:[UUID:@MainActor()->Void]=[:]
     var calls:[(EngineExtensionCatalogScope<CatalogProfile>,@MainActor(EngineExtensionCatalogReply)->Void)]=[]
     var outputs:[Result<EngineExtensionCatalog,EngineExtensionCatalogFailure>]=[]
-    var onInvoke:(@MainActor()->Void)?,onCleanup:(@MainActor()->Void)?,onValidate:(@MainActor()->Void)?
+    var pauseDecode=false,decodeCancels=0
+    var decoding:[@MainActor(Result<EngineExtensionCatalog,EngineExtensionCatalogFailure>)->Void]=[]
+    var onInvoke:(@MainActor()->Void)?,onCleanup:(@MainActor()->Void)?,onValidate:(@MainActor()->Void)?,onReady:(@MainActor()->Void)?
     let profile=CatalogProfile()
     lazy var scope=EngineExtensionCatalogScope(profile:profile,directory:"/profiles/exact",isCurrent:{[weak self] in self?.scopeValid == true})!
-    lazy var requests=EngineExtensionCatalogRequests<CatalogProfile>(isReady:{self.ready},schedule:{self.actions.append($0)},startTimeout:{callback in
+    lazy var requests=EngineExtensionCatalogRequests<CatalogProfile>(isReady:{self.onReady?();return self.ready},schedule:{self.actions.append($0)},startTimeout:{callback in
         self.deadlines.append(callback);return{self.deadlinesCancelled += 1}
     },invoke:{scope,reply in
         if self.transportMissing{return nil}
         self.calls.append((scope,reply));self.onInvoke?();return{self.cleanups += 1;self.onCleanup?()}
+    },decode:{data,reply in
+        if self.pauseDecode{self.decoding.append(reply)}else{_ = decodeCatalogNow(data,reply)}
+        return{self.decodeCancels += 1}
     })
     func target() -> EngineExtensionCatalogRequests<CatalogProfile>.Target {
         EnginePermissionTarget(surface:scope,isPrivate:isPrivate,isCurrent:{self.onValidate?();return self.valid},canPresent:{self.canPresent},observe:{callback in
@@ -75,7 +88,7 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
             var broken=row;broken.removeValue(forKey:key)
             check(invalid(catalogData([broken])),"Missing field \(key) cannot produce a partial installed registry")
         }
-        for (key,value) in [("id",String(repeating:"q",count:32)),("name","Name\u{2028}forged row"),("name","\u{2066}\u{2069}"),("version","01.2"),("name",String(repeating:"n",count:1025)),("description",String(repeating:"d",count:65537)),("state",String(repeating:"s",count:129)),("optionsUrl",String(repeating:"u",count:8193)),("path",String(repeating:"p",count:32769))] {
+        for (key,value) in [("id",String(repeating:"q",count:32)),("name","Name\u{2028}forged row"),("name","\u{2066}\u{2069}"),("version","1.0\nForged identity row"),("name",String(repeating:"n",count:1025)),("description",String(repeating:"d",count:65537)),("state",String(repeating:"s",count:129)),("optionsUrl",String(repeating:"u",count:8193)),("path",String(repeating:"p",count:32769))] {
             var broken=row;broken[key]=value;check(invalid(catalogData([broken])),"Unsafe or excessive \(key) rejects the complete catalog")
         }
         for key in ["enabled","incognito","fileAccess","userScriptsAvailable","userScripts","pinned","mayModify","blockedByPolicy"] {
@@ -160,7 +173,7 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
         do {
             var queue:[@MainActor()->Void]=[],calls:[@MainActor(EngineExtensionCatalogReply)->Void]=[],cleaned=0,results:[Result<EngineExtensionCatalog,EngineExtensionCatalogFailure>]=[]
             let scope=EngineExtensionCatalogScope(profile:CatalogProfile(),directory:"/exact",isCurrent:{true})!
-            var client:EngineExtensionCatalogRequests<CatalogProfile>?=EngineExtensionCatalogRequests(isReady:{true},schedule:{queue.append($0)},startTimeout:{_ in {}},invoke:{_,answer in calls.append(answer);return{cleaned += 1}})
+            var client:EngineExtensionCatalogRequests<CatalogProfile>?=EngineExtensionCatalogRequests(isReady:{true},schedule:{queue.append($0)},startTimeout:{_ in {}},invoke:{_,answer in calls.append(answer);return{cleaned += 1}},decode:decodeCatalogNow)
             weak var observed=client
             client?.load(locate:{EnginePermissionTarget(surface:scope,isPrivate:false,isCurrent:{true},observe:{_ in {}})},complete:{results.append($0)})
             while !queue.isEmpty{queue.removeFirst()()};client=nil
@@ -219,6 +232,101 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
             let f=CatalogFixture();f.load();f.drain();f.calls[0].1(.data(Data("{\"error\":\"profile not loaded\"}".utf8)));f.drain()
             check(f.outputs == [.failure(.engine("profile not loaded"))],"A scoped native registry error reaches its own UI request without becoming an empty success")
             f.requests.stop();f.drain()
+        }
+        do {
+            var display=catalogEntry(2);display["version"]="1.0 beta";display["pinnedIndex"]=1
+            check((try? EngineExtensionCatalog(data:catalogData([row,display])))?.entries.map(\.version) == ["1.2.3","1.0 beta"],"One valid manifest version_name cannot hide a profile's entire catalog")
+        }
+        for rawNumber in ["1.00000000000000001","1e-999"] {
+            let normal=String(data:catalogData([row]),encoding:.utf8)!
+            precondition(normal.contains("\"pinnedIndex\":0"))
+            let wire=normal.replacingOccurrences(of:"\"pinnedIndex\":0",with:"\"pinnedIndex\":"+rawNumber)
+            check(invalid(Data(wire.utf8)),"A raw fractional/exponent pin number cannot round into a native integer index")
+        }
+        do {
+            var actions:[@MainActor()->Void]=[],answer:(@MainActor(EngineExtensionCatalogReply)->Void)?,results:[Result<EngineExtensionCatalog,EngineExtensionCatalogFailure>]=[]
+            let scope=EngineExtensionCatalogScope(profile:CatalogProfile(),directory:"/exact",isCurrent:{true})!
+            var owner:EngineExtensionCatalogRequests<CatalogProfile>?=EngineExtensionCatalogRequests(isReady:{true},schedule:{actions.append($0)},startTimeout:{_ in {}},invoke:{_,reply in answer=reply;return {}},decode:decodeCatalogNow)
+            weak var observed=owner
+            owner?.load(locate:{EnginePermissionTarget(surface:scope,isPrivate:false,isCurrent:{true},observe:{_ in {}})},complete:{results.append($0)})
+            while !actions.isEmpty{actions.removeFirst()()}
+            answer?(.data(data));owner=nil
+            check(observed == nil,"The queued-result regression actually releases its last client reference");observed=nil
+            while !actions.isEmpty{actions.removeFirst()()}
+            check(results == [.failure(.cancelled)],"A result queued before client deinit cannot publish success after its owner is gone")
+        }
+        do {
+            let f=CatalogFixture();f.load();f.drain();var finalReads=0
+            f.onCleanup={f.onReady={finalReads += 1;if finalReads == 4{f.requests.stop()}}}
+            f.calls[0].1(.data(data));f.drain()
+            check(f.outputs == [.failure(.cancelled)],"Stop reentering the last readiness read revokes the catalog handoff")
+        }
+        do {
+            var actions:[@MainActor()->Void]=[],answer:(@MainActor(Bool)->Void)?,results:[Bool]=[],retired=false,readyReads=0
+            var broker:EngineConsentRequests<Bool,NSObject>!
+            broker=EngineConsentRequests(cancellation:false,isReady:{if retired{readyReads += 1;if readyReads == 2{broker.stop()}};return true},isAlive:{true},schedule:{actions.append($0)},resolve:{_,choice,_ in results.append(choice)})
+            let surface=NSObject()
+            broker.receive(id:"late-stop",presentation:{_,reply in answer=reply;return{retired=true}},locate:{EnginePermissionTarget(surface:surface,isPrivate:false,isCurrent:{true},observe:{_ in {}})})
+            while !actions.isEmpty{actions.removeFirst()()};answer?(true)
+            while !actions.isEmpty{actions.removeFirst()()}
+            check(results == [false],"Shared consent cannot accept when its final ready query synchronously stops the broker")
+            broker.stop();broker=nil
+        }
+        do {
+            let f=CatalogFixture();f.pauseDecode=true;let cancel=f.load();f.drain();f.calls[0].1(.data(data));f.drain()
+            check(f.outputs.isEmpty && f.observers.count == 1 && f.cleanups == 0 && f.deadlinesCancelled == 0,"A decoding query retains source observation, native cleanup and its deadline until terminal delivery")
+            cancel();f.drain();f.decoding[0](.success(try! EngineExtensionCatalog(data:data)));f.drain()
+            check(f.outputs == [.failure(.cancelled)] && f.decodeCancels == 1 && f.cleanups == 1 && f.observers.isEmpty,"Cancellation during background decoding retires the original query before a late parsed result")
+            f.requests.stop();f.drain()
+        }
+        do {
+            let f=CatalogFixture();f.pauseDecode=true;f.load();f.drain();f.calls[0].1(.data(data));f.drain()
+            f.valid=false;f.changed();f.drain();f.decoding[0](.success(try! EngineExtensionCatalog(data:data)));f.drain()
+            check(f.outputs == [.failure(.cancelled)] && f.decodeCancels == 1,"Page/profile replacement during decoding cannot publish to the old browser target")
+            f.requests.stop();f.drain()
+        }
+        do {
+            let f=CatalogFixture();f.pauseDecode=true;f.load();f.drain();f.calls[0].1(.data(data));f.drain();f.deadlines[0]();f.drain()
+            f.decoding[0](.success(try! EngineExtensionCatalog(data:data)));f.drain()
+            check(f.outputs == [.failure(.timedOut)] && f.decodeCancels == 1,"The native query deadline remains effective throughout decoding")
+            f.requests.stop();f.drain()
+        }
+        do {
+            let f=CatalogFixture();f.pauseDecode=true;f.load();f.drain();f.calls[0].1(.data(data));f.drain();f.decoding[0](.success(try! EngineExtensionCatalog(data:data)));f.valid=false;f.drain()
+            check(f.outputs == [.failure(.cancelled)],"Scope is rechecked after parsing and before queued UI publication")
+            f.requests.stop();f.drain()
+        }
+        do {
+            let gate=DispatchSemaphore(value:0),started=CatalogCounter(),finished=CatalogCounter()
+            let decoder=EngineExtensionCatalogDecoder(maximumPending:2,workers:1,parse:{input in
+                started.append(.success(Data([Thread.isMainThread ? 1:0])));gate.wait()
+                defer{finished.append(.success(Data()))}
+                return try EngineExtensionCatalog(data:input)
+            })
+            var results:[Result<EngineExtensionCatalog,EngineExtensionCatalogFailure>]=[]
+            let first=decoder.decode(data:data){results.append($0)}
+            let didStart=await catalogEventually{started.results.count == 1}
+            let second=decoder.decode(data:data){results.append($0)}
+            _ = decoder.decode(data:data){results.append($0)}
+            check(didStart && started.results == [.success(Data([0]))],"Actual decoding work starts off MainActor while the browser actor remains responsive")
+            check(decoder.pendingCount == 2 && results == [.failure(.busy)],"The background decoder bounds queued/running/completed work instead of spawning unbounded tasks")
+            first();second();gate.signal()
+            let didFinish=await catalogEventually{finished.results.count == 1}
+            check(didFinish && decoder.pendingCount == 0 && results == [.failure(.busy)],"Cancelling queued/running decode work releases callback state and suppresses stale publication")
+            var success:Result<EngineExtensionCatalog,EngineExtensionCatalogFailure>?,onMain=false
+            _ = decoder.decode(data:data){success=$0;onMain=Thread.isMainThread};gate.signal()
+            let delivered=await catalogEventually{success != nil}
+            check(delivered && onMain && (try? success?.get())?.entries.count == 1 && decoder.pendingCount == 0,"The real decoder returns typed metadata on MainActor after background parsing")
+        }
+        do {
+            var actions:[@MainActor()->Void]=[],answer:(@MainActor(Bool)->Void)?,results:[Bool]=[],retired=false,reads=0
+            var broker:EngineConsentRequests<Bool,NSObject>!
+            broker=EngineConsentRequests(cancellation:false,isReady:{true},isAlive:{if retired{reads += 1;if reads == 2{broker.stop()}};return true},schedule:{actions.append($0)},resolve:{_,choice,_ in results.append(choice)})
+            let surface=NSObject()
+            broker.receive(id:"last-alive",presentation:{_,reply in answer=reply;return{retired=true}},locate:{EnginePermissionTarget(surface:surface,isPrivate:false,isCurrent:{true},observe:{_ in {}})})
+            while !actions.isEmpty{actions.removeFirst()()};answer?(true);while !actions.isEmpty{actions.removeFirst()()}
+            check(results == [false],"Shared consent cannot accept when the resolver's final alive query synchronously stops the broker")
+            broker.stop();broker=nil
         }
         let tokens=EngineServiceReplyTokens.shared,counter=CatalogCounter()
         check(tokens.pendingCount == 0,"Native callback token table starts without retained work")

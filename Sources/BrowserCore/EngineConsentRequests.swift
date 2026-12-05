@@ -134,7 +134,7 @@ func engineConsentRequestIdentity(_ value:Any?) -> String? {
         var result = choice
         if result != cancellation {
             guard isAlive() else { replies.removeValue(forKey:item.id); reconcile(); return }
-            if stopped || !isReady() || target?.isCurrent() != true || stopped || !isReady() { result = cancellation }
+            if stopped || !isReady() || target?.isCurrent() != true || stopped || !isReady() || stopped { result = cancellation }
         }
         deliver(reply,result,isPrivate:target?.isPrivate == true)
         reconcile()
@@ -148,6 +148,6 @@ func engineConsentRequestIdentity(_ value:Any?) -> String? {
         // Keep the token through sheet teardown and the final authority/native
         // queries. Engine dismissal can revoke it until this exact handoff.
         replies.removeValue(forKey:reply.id)
-        if alive, !reply.revoked { resolve(reply.id,choice,isPrivate) }
+        if alive, !reply.revoked { resolve(reply.id,stopped ? cancellation : choice,isPrivate) }
     }
 }
