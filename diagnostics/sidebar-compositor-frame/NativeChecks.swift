@@ -102,6 +102,18 @@ import WebKit
         check(next.hasOverlay && nextRoot.convert(nextWeb.bounds,from:nextWeb) == alternate,
               "An older publication cannot cancel a successor requested reentrantly by native layout")
         next.invalidate();nextWeb.stopLoading()
+        let lastRoot=NSView(frame:nextRoot.frame);window.contentView=lastRoot
+        let lastWeb=ReentrantWebView(frame:.zero,configuration:config)
+        var unexpectedCaptures=0
+        let last=FrameCompositor(root:lastRoot,web:lastWeb,initial:old,context:{
+            FrameScope(sourceID:source,documentID:document,profileID:profile,mountID:mount,
+                windowID:window.windowNumber,windowFrame:window.frame,scale:Double(window.backingScaleFactor),isPrivate:true)
+        },capture:{_,_,_,_ in unexpectedCaptures += 1;return false},now:{time})
+        lastWeb.whenResized={ [weak lastWeb,weak last] in lastWeb?.whenResized=nil;last?.request(to:alternate,reducedMotion:true) }
+        last.request(to:target,reducedMotion:true)
+        check(lastRoot.convert(lastWeb.bounds,from:lastWeb) == alternate && last.viewportRect == alternate && unexpectedCaptures == 0,
+              "A reduced-motion layout cannot overwrite a successor's origin after reentrant native resizing")
+        last.invalidate();lastWeb.stopLoading()
         web.stopLoading();window.contentView=nil;window.close()
         print("\(checks) native compositor checks, \(failures) failures");exit(failures == 0 ? 0:1)
     }

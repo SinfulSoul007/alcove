@@ -17,9 +17,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Record immutable inputs and enable normal motion only in disposable CI
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
+          mkdir -p .build/compositor-evidence
+          git rev-parse HEAD > .build/compositor-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/compositor-evidence/source-before.sha256
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          defaults read com.apple.universalaccess reduceMotion | tee .build/compositor-evidence/motion-environment.log
       - run: bash diagnostics/sidebar-compositor-frame/check-state.sh
       - run: python3 -m unittest discover -s diagnostics/sidebar-compositor-frame -p test_contract.py -v
       - run: python3 diagnostics/sidebar-compositor-frame/run.py --driver compositor-frame --pattern flat --native-checks --output .build/sidebar-compositor-native
+      - name: Verify tracked inputs stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/compositor-evidence/source-before.sha256 > .build/compositor-evidence/source-after.log
+          git diff --exit-code
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -27,6 +43,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           path: |
+            .build/compositor-evidence/*
             .build/sidebar-compositor-native/receipt.json
             .build/sidebar-compositor-native/*.log
             .build/sidebar-compositor-native/Sidebar Frame QA.app/Contents/Info.plist
@@ -47,7 +64,23 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Record immutable inputs and enable normal motion only in disposable CI
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
+          mkdir -p .build/compositor-evidence
+          git rev-parse HEAD > .build/compositor-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/compositor-evidence/source-before.sha256
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          defaults read com.apple.universalaccess reduceMotion | tee .build/compositor-evidence/motion-environment.log
       - run: python3 diagnostics/sidebar-compositor-frame/run.py --driver '${{ matrix.driver }}' --pattern '${{ matrix.pattern }}' --output .build/sidebar-compositor-pixels
+      - name: Verify tracked inputs stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/compositor-evidence/source-before.sha256 > .build/compositor-evidence/source-after.log
+          git diff --exit-code
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -55,6 +88,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           path: |
+            .build/compositor-evidence/*
             .build/sidebar-compositor-pixels/receipt.json
             .build/sidebar-compositor-pixels/*.log
             .build/sidebar-compositor-pixels/Sidebar Frame QA.app/Contents/Info.plist
