@@ -47,6 +47,7 @@ jobs:
             .build/wk-frame-pixels/receipt.json
             .build/wk-frame-pixels/*.log
             .build/wk-frame-pixels/GeneratedChecks.swift
+            .build/wk-frame-pixels/GeneratedCompositor.swift
             .build/wk-frame-pixels/capture/*
             .build/wk-frame-pixels/WK Frame Research QA.app/Contents/Info.plist
             .build/wk-frame-pixels/WK Frame Research QA.app/Contents/MacOS/ClockMotion
