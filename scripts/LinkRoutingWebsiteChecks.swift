@@ -259,6 +259,51 @@ enum LinkRoutingWebsiteError: Error { case missingFixture, timedOut, invalidPage
         check(try await count() == beforeAliases, "Host alias comparisons use local URL parsing without navigation")
         return failures
     }
+    // Reduced reproduction of the transition immediately before the full-suite host checks.
+    @MainActor static func exercisePrivatePinHostAliases(_ origin: String, root: URL) async throws -> Int {
+        var failures = 0
+        func check(_ value: Bool, _ name: String) { print("\(value ? "PASS" : "FAIL"): \(name)"); if !value { failures += 1 } }
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil; config.urlCredentialStorage = nil; config.urlCache = nil
+        let requests = URLSession(configuration: config)
+        defer { requests.invalidateAndCancel() }
+        func count(_ path: String? = nil) async throws -> Int {
+            var url = URLComponents(string: origin + "__count")!
+            if let path { url.queryItems = [URLQueryItem(name: "path", value: path)] }
+            let (data, _) = try await requests.data(from: url.url!)
+            guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Int], let count = result["count"] else { throw LinkRoutingWebsiteError.invalidPage }
+            return count
+        }
+        let key = SymmetricKey(size: .bits256)
+        let store = BrowserStore(isPrivate: true, dataRoot: root, keyProvider: { _ in key })
+        store.onboardingVisible = false
+        defer { store.shutdown() }
+        let id = store.selectedID!, home = origin + "alias-private-home", drift = origin + "alias-private-drift"
+        store.update(id) { $0.url = home }
+        let web = store.view(for: id); web.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        try await ready(web, home)
+        store.togglePin(id)
+        web.load(URLRequest(url: URL(string: drift)!)); try await ready(web, drift)
+        let homeRequestsBeforeReturn = try await count("/alias-private-home")
+        guard let kept = try store.returnToPinnedAddress(id, keepingCurrentPage: true), let returned = store.views[id] else { throw LinkRoutingWebsiteError.failed }
+        check(store.views[kept] === web && returned !== web, "Private return keeps the old page and creates its home page")
+        let completeAtBoundary = !returned.isLoading && returned.url?.absoluteString == home
+        print("TRACE alias boundary: homeURL=\(returned.url?.absoluteString ?? "nil") isLoading=\(returned.isLoading) ready=\(completeAtBoundary)")
+        check(completeAtBoundary, "Private home navigation is complete before the host alias request baseline")
+        let beforeAliases = try await count(), homeBeforeAliases = try await count("/alias-private-home")
+        let aliases: [(String, String?)] = [("127.1", "127.0.0.1"), ("0x7f.1", "127.0.0.1"), ("0177.0.0.1", "127.0.0.1"), ("2130706433", "127.0.0.1"), ("bücher.example", "xn--bcher-kva.example"), ("[0:0:0:0:0:0:0:1]", "[::1]"), ("[::ffff:127.0.0.1]", "[::ffff:7f00:1]"), ("[:::]", nil), ("09", nil)]
+        for (input, expected) in aliases {
+            let literal = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
+            let actual = try await web.evaluateJavaScript("try { new URL('http://' + \(literal) + '/').hostname } catch (_) { null }") as? String
+            check(actual == expected && RoutingHost.normalized(input) == expected, "Host identity agrees with actual WebKit for \(input)")
+        }
+        let afterAliases = try await count(), homeAfterAliases = try await count("/alias-private-home")
+        print("TRACE alias requests: total \(beforeAliases)->\(afterAliases); home \(homeBeforeAliases)->\(homeAfterAliases); home before return=\(homeRequestsBeforeReturn)")
+        check(afterAliases == beforeAliases, "Host alias comparisons use local URL parsing without navigation")
+        try await ready(returned, home)
+        check(try await count("/alias-private-home") == homeRequestsBeforeReturn + 1, "The preceding private reset sends exactly its required home request")
+        return failures
+    }
     @MainActor static func main() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited); setbuf(stdout,nil)
         let owned = try OwnedWebsiteStores()
@@ -268,7 +313,10 @@ enum LinkRoutingWebsiteError: Error { case missingFixture, timedOut, invalidPage
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.LinkRoutingWebsite.\(UUID())")
         defer { try? FileManager.default.removeItem(at:root) }
         var failures = 0, caught: Error?
-        do { failures = try await exercise(origin,root:root,owned:owned) } catch { caught = error }
+        do {
+            if CommandLine.arguments.contains("--private-pin-host-aliases") || ProcessInfo.processInfo.environment["ALCOVE_LINK_ROUTING_PRIVATE_PIN_HOST_ALIASES"] == "1" { failures = try await exercisePrivatePinHostAliases(origin, root: root) }
+            else { failures = try await exercise(origin,root:root,owned:owned) }
+        } catch { caught = error }
         guard await owned.cleanup() else { exit(1) }
         if let caught { throw caught }; if failures > 0 { throw LinkRoutingWebsiteError.failed }
     }
