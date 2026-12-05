@@ -37,6 +37,7 @@ import BrowserCore
     }
     private func pageConsentLocator(for page:ArdiaCoreTab,normalProfile:ArdiaCoreProfile?) -> ChromiumPermissionRequests.Locator? {
         guard !stopped, runtime.application.engineIsReady else { return nil }
+        let profileScope = normalProfile.map { EngineExtensionConsentProfileScope(expected:$0) }
         for (window,entry) in entries {
             guard normalProfile == nil || !entry.store.isPrivate,
                   !entry.confirmedClosed, let source = entry.store.pageSource as? ChromiumStoredPages,
@@ -47,8 +48,13 @@ import BrowserCore
                 guard let self,let entry,let source,let page,let window,
                       !EngineNativeEvents.isDelivering, self.entries[window] === entry,
                       source.permissionPage(ticket) === page, let profile = page.profile, !profile.destroyed,
-                      normalProfile.map({ $0 === profile && !profile.offTheRecord && !entry.store.isPrivate }) ?? true else { return nil }
+                      profileScope.map({ $0.matches(page:profile,storeIsPrivate:entry.store.isPrivate,pageIsPrivate:profile.offTheRecord,destroyed:profile.destroyed) }) ?? true else { return nil }
                 let document = page.committedDocumentCount, store = entry.store
+                let profileName:String?
+                if profileScope != nil {
+                    guard let metadata=store.metadataWriter.profiles.first(where:{$0.id == ticket.binding.context.profileID}) else { return nil }
+                    profileName=metadata.name
+                } else { profileName=nil }
                 let current: @MainActor () -> Bool = { [weak self,weak entry,weak source,weak page,weak profile,weak window,weak store] in
                     guard let self,let entry,let source,let page,let profile,let window,let store,
                           !EngineNativeEvents.isDelivering, !self.stopped, self.runtime.application.engineIsReady,
@@ -56,7 +62,8 @@ import BrowserCore
                           ObjectIdentifier(store.metadataWriter) == writerID,
                           store.authorizesNativePermission(source:source,attachmentID:attachment,binding:ticket.binding),
                           source.permissionPage(ticket) === page, page.profile === profile, !profile.destroyed,
-                          normalProfile.map({ $0 === profile && !profile.offTheRecord && !store.isPrivate }) ?? true,
+                          profileScope.map({ $0.matches(page:profile,storeIsPrivate:store.isPrivate,pageIsPrivate:profile.offTheRecord,destroyed:profile.destroyed) }) ?? true,
+                          profileScope == nil || store.metadataWriter.profiles.first(where:{$0.id == ticket.binding.context.profileID})?.name == profileName,
                           page.committedDocumentCount == document, window.isVisible, !window.isMiniaturized,
                           source.permissionPage(ticket) === page, page.committedDocumentCount == document,
                           self.entries[window] === entry, !entry.confirmedClosed, entry.runtime.session.phase == .open else { return false }
@@ -64,12 +71,13 @@ import BrowserCore
                     // All potentially reentrant engine/view queries are above.
                     // End on the original cached document/model/owner identity.
                     return authorized && ObjectIdentifier(store.metadataWriter) == writerID &&
-                        source.permissionTicketIsCurrent(ticket,page:page) && !self.stopped &&
+                        source.permissionTicketIsCurrent(ticket,page:page) &&
+                        (profileScope == nil || store.metadataWriter.profiles.first(where:{$0.id == ticket.binding.context.profileID})?.name == profileName) && !self.stopped &&
                         self.runtime.application.engineIsReady && self.entries[window] === entry &&
                         !entry.confirmedClosed && entry.runtime.session.phase == .open
                 }
                 guard current() else { return nil }
-                return EnginePermissionTarget(surface:window,isPrivate:store.isPrivate,isCurrent:current,
+                return EnginePermissionTarget(surface:window,isPrivate:store.isPrivate,profileName:profileName,isCurrent:current,
                     canPresent:{ [weak window] in window?.attachedSheet == nil },observe:{ [weak self,weak source,weak store,weak window] callback in
                         guard let self,let source,let store,let window else { callback(); return {} }
                         let sourceToken = source.observe { _,_ in callback() }

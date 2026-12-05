@@ -4,7 +4,7 @@ import BrowserCore
 @MainActor struct BrowserExtensionConsentPrompt {
     typealias Target = EnginePermissionTarget<NSWindow>
     var present:(EngineExtensionConsentRequest,Target,@escaping @MainActor (EngineExtensionConsentChoice) -> Void) -> (@MainActor () -> Void)?
-    static func makeAlert(_ request:EngineExtensionConsentRequest) -> NSAlert {
+    static func makeAlert(_ request:EngineExtensionConsentRequest,profileName:String) -> NSAlert {
         let alert=NSAlert()
         let action:String
         switch request.kind {
@@ -34,16 +34,18 @@ import BrowserCore
         // Isolate the untrusted name from fixed identity labels. Warning text
         // remains exact, including localized formatting, line breaks and repeats.
         let warnings=request.warnings.isEmpty ? "No permission warnings for this request." : request.warnings.map{"• "+$0}.joined(separator:"\n\n")
-        text.string="Name: \u{2068}"+request.name+"\u{2069}\nVersion: "+request.version+"\nExtension ID: "+request.extensionID+"\n\nPermission warnings\n\n"+warnings
+        text.string="Profile: \u{2068}"+profileName+"\u{2069}\n\nName: \u{2068}"+request.name+"\u{2069}\nVersion: "+request.version+"\nExtension ID: "+request.extensionID+"\n\nPermission warnings\n\n"+warnings
         text.setAccessibilityLabel("Extension identity and permission warnings")
         scroll.documentView=text;alert.accessoryView=scroll
         return alert
     }
     static var live:Self {
         Self(present:{request,target,answer in
-            guard !EngineNativeEvents.isDelivering,!target.isPrivate,target.isCurrent(),target.surface.isVisible,
+            guard !EngineNativeEvents.isDelivering,!target.isPrivate,
+                  let profileName=target.profileName,!profileName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                  target.isCurrent(),target.surface.isVisible,
                   !target.surface.isMiniaturized,target.surface.attachedSheet == nil else{return nil}
-            let alert=makeAlert(request),window=target.surface
+            let alert=makeAlert(request,profileName:profileName),window=target.surface
             guard target.isCurrent(),window.isVisible,!window.isMiniaturized,window.attachedSheet == nil else{return nil}
             alert.beginSheetModal(for:window){result in answer(result == .alertSecondButtonReturn ? .install:.cancel)}
             return { [weak window] in

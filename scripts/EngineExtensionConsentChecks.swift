@@ -1,6 +1,8 @@
 import Foundation
 import BrowserCore
 
+@MainActor private final class ConsentProfile: NSObject {}
+
 @MainActor private final class ConsentSurface {
     var valid=true, available=true, isPrivate=false
     var onValidate: (@MainActor () -> Void)?
@@ -63,12 +65,16 @@ import BrowserCore
         }
         var candidate=base;candidate["version"]="65535.0.1.4"
         check(EngineExtensionConsentRequest(dictionary:candidate)?.version == "65535.0.1.4","Support the native numeric version boundary")
-        for name in ["","   ","Name\nForged header",String(repeating:"n",count:1025)] {
+        for name in ["","   ","Name\nForged header","Name\u{2028}Extension ID: forged","Name\u{2029}Version: forged","\u{2066}\u{2067}\u{2068}\u{2069}","\u{200B}",String(repeating:"n",count:1025)] {
             candidate=base;candidate["name"]=name
             check(EngineExtensionConsentRequest(dictionary:candidate) == nil,"Reject empty/unsafe/oversized extension names")
         }
         candidate=base;candidate["name"]=String(repeating:"😀",count:256)
         check(EngineExtensionConsentRequest(dictionary:candidate) != nil,"Name limit counts UTF8 bytes and accepts its exact boundary")
+        for name in ["حاجب الإعلانات","拡張機能","🧩 Extension"] {
+            candidate=base;candidate["name"]=name
+            check(EngineExtensionConsentRequest(dictionary:candidate)?.name == name,"Ordinary localized names remain exact and installable")
+        }
         let warnings=["Read data on these sites:\nexample.test\tand another.test","تغيير بيانات الموقع","Duplicate","Duplicate"]
         check(EngineExtensionConsentRequest(dictionary:f.payload("warnings",warnings:warnings))?.warnings == warnings,"Localized multiline warnings and duplicate entries are never dropped or reordered")
         check(EngineExtensionConsentRequest(dictionary:f.payload("none",warnings:[]))?.warnings.isEmpty == true,"Warning-free requests retain their absence without inventing a permission claim")
@@ -158,6 +164,30 @@ import BrowserCore
             while !actions.isEmpty{actions.removeFirst()()};broker?.dismiss("retired");broker?.stop();broker=nil
             actions.removeLast()();while !actions.isEmpty{actions.removeFirst()()}
             check(!visible && !observing,"The shared broker independently retires a sheet after terminal drain releases its owner")
+        }
+        do {
+            let expected=ConsentProfile(),other=ConsentProfile(),otr=ConsentProfile()
+            let scope=EngineExtensionConsentProfileScope(expected:expected)
+            check(scope.matches(page:expected,storeIsPrivate:false,pageIsPrivate:false,destroyed:false),"The exact callback normal profile authorizes the current normal presentation anchor")
+            check(!scope.matches(page:other,storeIsPrivate:false,pageIsPrivate:false,destroyed:false),"A different valid normal profile cannot authorize the callback profile's install")
+            check(!scope.matches(page:otr,storeIsPrivate:false,pageIsPrivate:true,destroyed:false),"An OTR page paired with its original callback profile is refused")
+            check(!scope.matches(page:expected,storeIsPrivate:true,pageIsPrivate:false,destroyed:false),"A private store cannot authorize even an exact normal callback profile")
+            check(!scope.matches(page:expected,storeIsPrivate:false,pageIsPrivate:true,destroyed:false),"A normal-looking original wrapper cannot hide private page status")
+            check(!scope.matches(page:expected,storeIsPrivate:false,pageIsPrivate:false,destroyed:true) && !scope.matches(page:nil,storeIsPrivate:false,pageIsPrivate:false,destroyed:false),"Destroyed and absent page profiles are refused")
+            let f=ConsentFixture(),surface=ConsentSurface()
+            var page:ConsentProfile?=other
+            f.requests.receive(f.payload("wrong-lookup")) {
+                guard scope.matches(page:page,storeIsPrivate:false,pageIsPrivate:false,destroyed:false) else{return nil}
+                return f.target(surface)
+            }
+            f.drain();check(f.shown.isEmpty && f.replies.last?.1 == false,"Production profile scope rejects a different normal profile before lookup publishes UI")
+            page=expected
+            surface.onValidate={surface.valid=scope.matches(page:page,storeIsPrivate:false,pageIsPrivate:false,destroyed:false)}
+            f.receive("late-profile",surface:surface);f.drain();page=other;f.shown[0].1(.install);f.drain()
+            check(f.replies.last?.0 == "late-profile" && f.replies.last?.1 == false,"Production profile scope rejects a normal-profile swap during final install validation")
+            // The SDK may choose another visible tab of this same profile for a
+            // profile-wide manager action; window identity is separately fenced.
+            check(scope.matches(page:expected,storeIsPrivate:false,pageIsPrivate:false,destroyed:false),"A same-profile manager presentation anchor does not invent an initiating-document requirement")
         }
         print("Extension consent: \(checks) checks, \(failures) failures");if failures>0{exit(1)}
     }

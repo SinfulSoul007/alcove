@@ -68,7 +68,7 @@ def main():
     assert all(name in consumer_symbols for name in ['ChromiumProfileBindingsRuntime', 'BrowserProfileBindings', 'checkChromiumProfileBindingComposition']), 'Complete consumer lost actual profile binding composition'
     assert all(name in consumer_symbols for name in ['checkChromiumTabAdoptionComposition', 'transferPage', 'recoverMove']), 'Complete consumer lost actual tab adoption composition'
     assert all(name in consumer_symbols for name in ['ChromiumPermissionRequests', 'checkChromiumPermissionComposition', 'permissionLocator', 'checkChromiumPermissionCacheFence', 'permissionTicketIsCurrent']), 'Complete consumer lost actual permission composition'
-    assert all(name in consumer_symbols for name in ['ChromiumExtensionConsent', 'checkChromiumExtensionConsentComposition', 'extensionConsentLocator']), 'Complete consumer lost actual extension consent composition'
+    assert all(name in consumer_symbols for name in ['ChromiumExtensionConsent', 'checkChromiumExtensionConsentComposition', 'extensionConsentLocator', 'EngineExtensionConsentProfileScope']), 'Complete consumer lost actual extension consent composition'
     assert b'resolveExtensionInstallPrompt:accepted:' in (out/'AlcoveCompileOnly').read_bytes(), 'Actual SDK extension consent resolver was not linked'
     assert b'resolvePermission:result:remember:' in (out/'AlcoveCompileOnly').read_bytes(), 'Actual SDK permission resolver was not linked'
     assert all(selector in library.read_bytes() for selector in [b'canAdoptTab:', b'adoptTab:']), 'Actual SDK adoption selectors were not linked'

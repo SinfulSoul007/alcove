@@ -42,13 +42,14 @@ public enum EnginePermissionChoice: String, Sendable { case allow, block, dismis
 
 @MainActor public final class EnginePermissionTarget<Surface: AnyObject> {
     public let surface: Surface, isPrivate: Bool
+    public let profileName: String?
     public let isCurrent: @MainActor () -> Bool
     public let canPresent: @MainActor () -> Bool
     public let observe: @MainActor (@escaping @MainActor () -> Void) -> (@MainActor () -> Void)
-    public init(surface:Surface,isPrivate:Bool,isCurrent:@escaping @MainActor () -> Bool,
+    public init(surface:Surface,isPrivate:Bool,profileName:String? = nil,isCurrent:@escaping @MainActor () -> Bool,
                 canPresent:@escaping @MainActor () -> Bool = { true },
                 observe:@escaping @MainActor (@escaping @MainActor () -> Void) -> (@MainActor () -> Void)) {
-        self.surface = surface; self.isPrivate = isPrivate; self.isCurrent = isCurrent
+        self.surface = surface; self.isPrivate = isPrivate; self.profileName = profileName; self.isCurrent = isCurrent
         self.canPresent = canPresent; self.observe = observe
     }
 }

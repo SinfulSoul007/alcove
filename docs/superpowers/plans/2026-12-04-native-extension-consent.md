@@ -16,7 +16,7 @@
 - Actual Ardia pin4a1798f6c0b6fed46834c88ca51e9c8c278074c2, actual resolveExtensionInstallPrompt:accepted:; no invented APIs or install bypass.
 -64 pending/4096 terminal IDs; exact normal profile/page/document/attachment/writer/held lease/window/visible mount; leave native callbacks for native queries/UI/replies.
 - Preserve original84 permission tests and remember semantics; all warning fields retained or cancel, parser bounds copied exactly from spec.
-- Missing/private/unbound target cancels; no focused/default fallback. Public main WebKit, no security/signing/Keychain/policy changes or new DMG.
+- The callback tab is a current presentation anchor for profile-wide approval, not request-creation document provenance. A same-profile manager anchor is permitted; missing/private/unbound target cancels; no focused/default fallback. Public main WebKit, no security/signing/Keychain/policy changes or new DMG.
 
 ## Review Focus
 
@@ -46,7 +46,7 @@
 **Files:** Create BrowserExtensionConsentPrompt.swift, ChromiumExtensionConsent.swift and scripts/BrowserExtensionConsentChecks.swift. Modify ChromiumPrimaryWindows.swift, ChromiumApplicationUIEvents.swift, source runner/build, actual SDK probe/verifier and verification doc.
 
 **Interfaces:**
-- Native prompt `makeAlert(request)` is normal-only through valid targets, showing extension name/id/version and complete localized warnings. Cancel/Escape safe default; action labels match kind, no publisher/store verification claim or icon decoding.
+- Native prompt `makeAlert(request,profileName:)` is normal-only through valid targets, showing the exact bound profile name, extension name/id/version and complete localized warnings. Cancel/Escape safe default; action labels match kind, no publisher/store verification claim or icon decoding.
 - `ChromiumPrimaryWindows.extensionConsentLocator(for tab:ArdiaCoreTab?,profile:ArdiaCoreProfile) -> ChromiumPermissionRequests.Locator?`. Share existing page-consent target implementation and add exact required normal profile, with final cache-only fences preserved. Existing permissionLocator API remains unchanged.
 - `ChromiumExtensionConsent` consumes actual callback and calls real resolveExtensionInstallPrompt(id,accepted:), outside delivery. Application events own/stop service, consume install prompt once; retain install-failure forwarding to existing services.
 
