@@ -8,8 +8,9 @@ import BrowserCore
     @MainActor static func finish(_ f:RequestFixture,_ index:Int=0,enabled:Bool=true,blocked:Bool=false,include:Bool=true){
         f.flush();if f.waits.indices.contains(index){f.reply(index,enabled:enabled,blocked:blocked,include:include)};f.flush()
     }
-    @MainActor static func main(){
+    @MainActor static func main() async throws {
         _=NSApplication.shared;NSApp.setActivationPolicy(.regular)
+        try await runNativeExtensionWindowAnchorChecks(check:check)
         run{f in let a=f.addWindow();f.delivering=true;let accepted=f.shortcut(a)
             check(accepted && f.nativeChecks==0 && f.waits.isEmpty && f.executes==0,"Shortcut receipt captures cached source without native work on callback stack")
             f.delivering=false;finish(f);check(f.executes==1 && f.shows==1 && f.menus.isEmpty,"Accepted action shortcut executes once and opens its owned popup directly")}

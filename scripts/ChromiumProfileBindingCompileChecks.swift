@@ -57,6 +57,9 @@ import ArdiaEngineServices
     if let source=store.pageSource as? ChromiumStoredPages,let tabID=store.focusedID,let ownerID=store.pageSourceOwnerID {
         _ = source.cachedExtensionPage(tabID:tabID,ownerID:ownerID)
     }
+    service.registerShortcut(anchor:anchor,store:store)
+    _ = service.receiveShortcut(["extensionId":String(repeating:"a",count:32)],page:page)
+    _ = windows.receiveExtensionShortcut(["extensionId":String(repeating:"a",count:32)],page:page)
     service.stop()
 }
 #endif

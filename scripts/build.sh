@@ -165,7 +165,7 @@ run_browser_stored_page_checks() {
 }
 if [[ "${1:-}" == "stored-page-source-test" ]]; then run_browser_stored_page_checks "$@"; exit; fi
 if [[ "${1:-}" == "native-extension-shortcut-test" ]]; then
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestFixtures.swift scripts/NativeExtensionShortcutChecks.swift -o "$MANUAL/native-extension-shortcut-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestFixtures.swift scripts/NativeExtensionWindowAnchorChecks.swift scripts/NativeExtensionShortcutChecks.swift -o "$MANUAL/native-extension-shortcut-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-shortcut-checks"; fi
     exit
 fi

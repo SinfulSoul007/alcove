@@ -14,6 +14,8 @@ import Combine
     private weak var window: NSWindow?
     private weak var container: NSView?
     private var mountingView: NativeRootMountView?
+    // API baseline: intentionally unattached until the window producer tests reproduce the missing behavior.
+    private(set) var extensionShortcutAnchor:NSView?=NSView(frame:.zero)
     private(set) var hostingView: NSHostingView<AnyView>?
     private var closeObservation: (any NSObjectProtocol)?
     private var subscription: AnyCancellable?
