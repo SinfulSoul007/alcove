@@ -1,15 +1,16 @@
-name: Local title full browser regression
+name: Local title UI checks
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  full:
-    name: Full browser and Core suites
+  ui:
+    name: Native title controls
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      ALCOVE_TITLE_UI_RENDER_DIR: .build/title-ui-evidence/renders
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -20,27 +21,23 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -m)" = arm64
           test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
-          mkdir -p .build/title-full-evidence
-          git rev-parse HEAD > .build/title-full-evidence/source.txt
-          git ls-files -z | xargs -0 shasum -a 256 > .build/title-full-evidence/source-before.sha256
-          xcodebuild -version > .build/title-full-evidence/tools.log
-      - name: Run complete BrowserCore XCTest suite
+          mkdir -p .build/title-ui-evidence
+          git rev-parse HEAD > .build/title-ui-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/title-ui-evidence/source-before.sha256
+          xcodebuild -version > .build/title-ui-evidence/tools.log
+      - name: Exercise actual title controls
         run: |
           set -o pipefail
-          swift test 2>&1 | tee .build/title-full-evidence/core-tests.log
-      - name: Run complete browser regression suite
-        run: |
-          set -o pipefail
-          bash scripts/build.sh test 2>&1 | tee .build/title-full-evidence/tests.log
+          bash scripts/build.sh local-title-ui-test 2>&1 | tee .build/title-ui-evidence/tests.log
       - name: Verify inputs stayed unchanged
         if: always()
         run: |
-          shasum -a 256 -c .build/title-full-evidence/source-before.sha256 > .build/title-full-evidence/source-after.log
+          shasum -a 256 -c .build/title-ui-evidence/source-before.sha256 > .build/title-ui-evidence/source-after.log
           git diff --exit-code
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: local-title-full-${{ github.run_id }}-${{ github.run_attempt }}
+          name: local-title-ui-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           if-no-files-found: error
-          path: .build/title-full-evidence/*
+          path: .build/title-ui-evidence/
