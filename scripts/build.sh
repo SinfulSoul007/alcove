@@ -34,11 +34,6 @@ if [[ "${1:-}" == "extension-management-test" ]]; then
     "$MANUAL/extension-management-checks"
     exit
 fi
-if [[ "${1:-}" == "native-extension-manager-test" ]]; then
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionMenu.swift Sources/Browser/BrowserNativeExtensionManager.swift scripts/NativeExtensionManagerChecks.swift -o "$MANUAL/native-extension-manager-checks"
-    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-manager-checks"; fi
-    exit
-fi
 if [[ "${1:-}" == "native-extension-menu-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionMenu.swift scripts/NativeExtensionMenuChecks.swift -o "$MANUAL/native-extension-menu-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-menu-checks"; fi
@@ -169,6 +164,11 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+if [[ "${1:-}" == "native-extension-manager-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestFixtures.swift scripts/NativeExtensionManagerChecks.swift -o "$MANUAL/native-extension-manager-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-manager-checks"; fi
+    exit
+fi
 run_browser_stored_page_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserStoredPageChecks.swift scripts/NativePageHostChecks.swift scripts/BrowserNativeRootChecks.swift scripts/NativeWindowRootReviewChecks.swift scripts/BrowserNativeTabChecks.swift scripts/BrowserNativePrimaryWindowChecks.swift scripts/BrowserApplicationUIChecks.swift scripts/BrowserApplicationUIReviewChecks.swift scripts/BrowserProfileShutdownChecks.swift scripts/BrowserProfileStateChecks.swift scripts/BrowserProfileBindingChecks.swift scripts/BrowserTabAdoptionChecks.swift scripts/BrowserPermissionChecks.swift scripts/BrowserExtensionConsentChecks.swift scripts/EngineWindowFixtures.swift scripts/PageOutputFixtures.swift -o "$MANUAL/browser-stored-page-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-stored-page-checks"; fi

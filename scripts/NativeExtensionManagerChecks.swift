@@ -5,8 +5,8 @@ import BrowserCore
     @MainActor static var count=0,failures=0
     @MainActor static func check(_ value:Bool,_ name:String){count+=1;if !value{failures+=1};print("\(value ? "PASS":"FAIL"): \(name)")}
     static let id=String(repeating:"a",count:32)
-    static func catalog(empty:Bool=false) throws -> EngineExtensionCatalog {
-        let row:[String:Any]=["id":id,"name":"uBlock sample","version":"1.0","description":"Sample blocker","state":"enabled","location":"internal","enabled":true,"incognito":false,"fileAccess":false,"userScriptsAvailable":false,"userScripts":false,"pinned":false,"mayModify":true,"blockedByPolicy":false,"permissions":["tabs"],"sites":["https://example.com/*"],"errors":["Sample issue"],"siteAccess":NSNull(),"optionsUrl":NSNull(),"homepageUrl":NSNull(),"path":NSNull()]
+    static func catalog(empty:Bool=false,modifiable:Bool=true) throws -> EngineExtensionCatalog {
+        let row:[String:Any]=["id":id,"name":"uBlock sample","version":"1.0","description":"Sample blocker","state":"enabled","location":"internal","enabled":true,"incognito":false,"fileAccess":false,"userScriptsAvailable":false,"userScripts":false,"pinned":false,"mayModify":modifiable,"blockedByPolicy":false,"permissions":["tabs"],"sites":["https://example.com/*"],"errors":["Sample issue"],"siteAccess":NSNull(),"optionsUrl":NSNull(),"homepageUrl":NSNull(),"path":NSNull()]
         return try EngineExtensionCatalog(data:JSONSerialization.data(withJSONObject:["extensions":empty ? []:[row]]))
     }
     @MainActor final class Profile {}
@@ -27,8 +27,12 @@ import BrowserCore
         func flush(){var n=0;while !queue.isEmpty{queue.removeFirst()();n+=1;precondition(n<100)}}
         func start(){model.refresh();flush()}
     }
-    @MainActor static func main() throws {
-        _ = NSApplication.shared;NSApp.setActivationPolicy(.accessory)
+    @MainActor static func main() {
+        setbuf(stdout,nil);NSApplication.shared.setActivationPolicy(.regular)
+        Task{@MainActor in do{try await run()}catch{print("FAIL: \(error)");exit(1)}}
+        NSApp.run()
+    }
+    @MainActor static func run() async throws {
         var current=true,managed=0
         let menu=BrowserNativeExtensionMenu.make(catalog:try catalog(empty:true),states:[:],isCurrent:{current},perform:{_ in},manage:{managed+=1})
         check(menu.items.count==3 && menu.items.last?.title=="Manage Extensions…" && menu.items.last?.isEnabled==true,"Empty native registry still offers the actual manager")
@@ -58,16 +62,56 @@ import BrowserCore
         check(controller.window?.title.contains("Personal")==true,"Window title keeps the named original profile")
         controller.surface();source.performClose(nil)
         check(windowFixture.model.isClosed && closed==1,"Original source-window close tears down its manager")
+        for failure in [0,1,2] {
+            let route=RequestFixture();let index=route.addWindow();defer{route.cleanup()}
+            check(route.stores[index].focusedID != nil,"Toolbar fixture has a selected tab identity even without a native page")
+            if failure==0{route.sourceAvailable=false}
+            if failure==2{route.statesAvailable=false}
+            route.open(index);route.flush()
+            if failure==1{route.waits.last?.1(.failure(.engine("Controlled catalog failure")))}
+            if failure==2,!route.waits.isEmpty{route.reply()}
+            route.flush()
+            let menu=route.menus.last,managerIndex=menu?.items.firstIndex(where:{$0.title=="Manage Extensions…"})
+            check(managerIndex != nil,"Actual toolbar keeps Manage for absent page, catalog error and action-state error")
+            if let managerIndex{menu?.performActionForItem(at:managerIndex);menu?.performActionForItem(at:managerIndex)}
+            check(route.managerOpens==1 && route.managerProfiles==[route.stores[index].activeProfileID],"Toolbar fallback consumes one original-profile manager action")
+        }
+        let policy=Fixture(try catalog(modifiable:false));policy.start();policy.model.perform(.setPinned(id,true));policy.flush()
+        check(policy.mutations==[.setPinned(id,true)] && !policy.model.canModify(policy.catalog.entries[0]),"Policy-installed extension pinning stays separate from modify controls")
+        try await applicationCommands()
         print("Native extension manager: \(count) checks, \(failures) failures")
         if failures==0,CommandLine.arguments.contains("--showcase") {
             let visual=Fixture(try catalog());visual.interactive=true;visual.model.refresh()
             let visualSource=NSWindow(contentRect:NSRect(x:0,y:0,width:600,height:450),styleMask:[.titled,.closable],backing:.buffered,defer:false)
             visualSource.isReleasedWhenClosed=false
-            let visualWindow=BrowserNativeExtensionManagerWindow(model:visual.model,sourceWindow:visualSource,closed:{NSApp.stop(nil)})
+            let visualWindow=BrowserNativeExtensionManagerWindow(model:visual.model,sourceWindow:visualSource,closed:{})
+            defer{withExtendedLifetime(visualWindow){}}
             visualWindow.surface();NSApp.activate(ignoringOtherApps:true)
-            withExtendedLifetime((visual,visualSource,visualWindow)){NSApp.run()}
+            while !visual.model.isClosed{try await Task.sleep(for:.milliseconds(50))}
             visualSource.close()
         }
         exit(failures==0 ? 0:1)
     }
+    @MainActor static func applicationCommands() async throws {
+        func wait(_ condition:()->Bool) async throws->Bool {let end=ContinuousClock.now.advanced(by:.seconds(3));while !condition(),ContinuousClock.now<end{try await Task.sleep(for:.milliseconds(20))};return condition()}
+        let f=Fixture(try catalog());f.start()
+        let source=NSWindow(contentRect:NSRect(x:0,y:0,width:600,height:450),styleMask:[.titled,.closable],backing:.buffered,defer:false);source.isReleasedWhenClosed=false
+        let controller=BrowserNativeExtensionManagerWindow(model:f.model,sourceWindow:source,closed:{})
+        defer{controller.close();source.close()}
+        let app=AppDelegate();controller.surface();NSApp.activate(ignoringOtherApps:true)
+        guard try await wait({NSApp.keyWindow === controller.window}) else{check(false,"Manager must actually receive key focus for command checks");return}
+        let close=NSMenuItem(title:"Close",action:#selector(AppDelegate.closeTab),keyEquivalent:"w"),extensions=NSMenuItem(title:"Extensions",action:#selector(AppDelegate.manageExtensions),keyEquivalent:"")
+        check(app.validateMenuItem(close) && app.validateMenuItem(extensions),"Actual AppDelegate enables Close and Extensions for the frontmost native manager")
+        let original=controller.window;app.manageExtensions();check(controller.window === original && NSApp.keyWindow === original,"Extensions command resurfaces the same named manager")
+        let alert=NSAlert();alert.messageText="Controlled removal confirmation";alert.addButton(withTitle:"Remove");alert.addButton(withTitle:"Cancel")
+        f.model.requestRemoval(id,confirm:{_,answer in alert.beginSheetModal(for:original!){answer($0 == .alertFirstButtonReturn)};return{if alert.window.sheetParent === original{original?.endSheet(alert.window,returnCode:.abort)}}})
+        _ = try await wait({NSApp.keyWindow === alert.window})
+        check(app.validateMenuItem(close),"Close remains available while the removal sheet owns key focus")
+        app.closeTab();let cancelled=try await wait({original?.attachedSheet==nil})
+        check(cancelled && !f.model.isClosed && f.mutations.isEmpty,"Command-W cancels a removal sheet without uninstalling or closing its manager")
+        if let sheet=original?.attachedSheet{original?.endSheet(sheet,returnCode:.abort)}
+        _ = try await wait({NSApp.keyWindow === original})
+        app.closeTab();check(f.model.isClosed,"Command-W closes the native manager after its confirmation is dismissed")
+    }
+
 }

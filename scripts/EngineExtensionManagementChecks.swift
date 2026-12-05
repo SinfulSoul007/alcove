@@ -17,8 +17,9 @@ import BrowserCore
         var loadReply:EngineExtensionManagementSession<Profile>.CatalogCompletion?
         var mutationReply:EngineExtensionManagementSession<Profile>.MutationCompletion?
         var loadGate:(@MainActor()->Bool)?,mutationGate:(@MainActor()->Bool)?
-        var onChange:(@MainActor()->Void)?,syncLoad:EngineExtensionCatalog?,syncMutation=false
-        lazy var scope=EngineExtensionCatalogScope(profile:profile,directory:"/original/profile",isCurrent:{[weak self] in self?.valid==true})!
+        var managementLifetime:EngineExtensionManagementLifetime?
+        var onChange:(@MainActor()->Void)?,syncLoad:EngineExtensionCatalog?,syncMutation=false,reenterOnCancel=false
+        lazy var scope=EngineExtensionCatalogScope(profile:profile,directory:"/original/profile",isCurrent:{[weak self] in guard let self else{return false};return self.managementLifetime?.isCurrent({self.valid}) ?? self.valid})!
         lazy var session=EngineExtensionManagementSession(scope:scope,isReady:{[weak self] in self?.ready==true},schedule:{[weak self] in self?.queue.append($0)},startTimeout:{[weak self] expiry in self?.deadlines.append(expiry);return {}},load:{[weak self] scope,gate,answer in
             guard let self else{return {}};precondition(scope.profile === self.profile && scope.directory=="/original/profile")
             self.loads+=1;self.loadReply=answer;self.loadGate=gate
@@ -28,7 +29,7 @@ import BrowserCore
             guard let self else{return {}};precondition(scope.profile === self.profile)
             self.mutations.append(command);self.mutationReply=answer;self.mutationGate=gate
             if self.syncMutation{answer(.success(()))}
-            return{[weak self] in self?.cancels+=1}
+            return{[weak self] in guard let self else{return};self.cancels+=1;if self.reenterOnCancel{answer(.success(()))}}
         },changed:{[weak self] in guard let self else{return};self.changes+=1;self.onChange?()})
         func flush(){var budget=0;while !queue.isEmpty{queue.removeFirst()();budget+=1;precondition(budget<100)}}
         func load(_ value:EngineExtensionCatalog){session.refresh();flush();loadReply?(.success(value))}
@@ -60,6 +61,11 @@ import BrowserCore
         do {let f=Fixture();f.onChange={[weak f] in if f?.session.busy==true{f?.session.close()}};f.session.refresh();f.flush();check(f.loads==0 && f.session.isClosed,"Reentrant close from the loading notification prevents dispatch")}
         do {let f=Fixture();f.session.refresh();f.flush();let late=f.loadReply!;f.deadlines.last?();f.session.refresh();f.flush();late(.success(value));check(f.session.catalog==nil && f.session.busy,"Stale previous-load reply cannot complete the next request");f.loadReply?(.success(value));check(f.session.catalog==value && !f.session.busy,"Current load still completes after an old duplicate")}
         do {let f=Fixture();f.ready=false;f.session.refresh();f.flush();check(f.loads==0 && f.session.isClosed,"Unavailable engine refuses all management work")}
+        do {let f=Fixture();f.load(try catalog(modifiable:false));f.session.perform(.setPinned(id,true));f.flush();check(f.mutations==[.setPinned(id,true)],"An enabled policy-installed extension can reach native pin configuration");f.mutationReply?(.success(()));f.flush();f.session.perform(.setEnabled(id,false));f.flush();check(f.mutations==[.setPinned(id,true)],"Pin eligibility never grants enable or disable authority")}
+        do {let f=Fixture();f.load(value);f.reenterOnCancel=true;f.session.perform(.reload(id));f.flush();f.mutationReply?(.success(()));f.flush();check(f.loads==2 && f.mutations==[.reload(id)] && f.session.busy,"Old mutation reply from its cancellation handle cannot consume the new refresh");f.loadReply?(.success(value));check(!f.session.busy && f.session.catalog==value,"New refresh completes after synchronous cancellation reentry")}
+        do {let f=Fixture();let lifetime=EngineExtensionManagementLifetime(cachedCurrent:{[weak f] in f?.valid==true});f.managementLifetime=lifetime;f.load(value);f.session.perform(.uninstall(id));f.valid=false;lifetime.authorityChanged();f.valid=true;f.flush();check(f.mutations.isEmpty && f.session.isClosed,"Suspend and restore before queue drain cannot revive the pending original-profile mutation")}
+        do {var available=true,nativeChecks=0;let lifetime=EngineExtensionManagementLifetime(cachedCurrent:{available});available=false;lifetime.authorityChanged();available=true;check(!lifetime.isCurrent({nativeChecks+=1;return true}) && nativeChecks==0,"Callback-safe revocation is permanent and refuses deferred native validation")}
+        do {let lifetime=EngineExtensionManagementLifetime(cachedCurrent:{true});lifetime.authorityChanged();check(lifetime.isCurrent({true}),"An unrelated authority notification keeps an available original profile usable")}
         try await profileScopes()
         print("Extension management: \(count) checks, \(failures) failures")
         exit(failures==0 ? 0:1)
