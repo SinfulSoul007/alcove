@@ -1,6 +1,7 @@
 import AppKit
 import BrowserCore
 import CryptoKit
+import Combine
 
 /// The real store controls routing and saved data. Only the external engine
 /// boundary is controlled, including synchronous engine callbacks.
@@ -130,8 +131,18 @@ import CryptoKit
                       store.commandVisible && store.commandError != nil && unchanged == oldBytes,
                       "A failed normal metadata write preserves the prior target, selection and encrypted data without loading")
             }
-            if ProcessInfo.processInfo.environment["ALCOVE_NATIVE_URL_PERSISTENCE_ONLY"] == "1" {
-                print("\(checks) checks; \(failures) failures"); exit(failures == 0 ? 0 : 1)
+            do {
+                let (store,source,id) = try setup("normal-new-tab-failed-write",isPrivate:false); defer { store.shutdown() }
+                store.update(id) { $0.url = "https://prior.example/" }; store.flush()
+                let oldBytes = try Data(contentsOf:store.sessionURL),oldIDs = store.space.tabs.map(\.id)
+                let blocked = root.appendingPathComponent("normal-new-tab-write-destination",isDirectory:true)
+                try files.createDirectory(at:blocked,withIntermediateDirectories:true)
+                store.vault = MetadataStore(url:blocked,key:key)
+                store.showCommand(new:true); store.navigate("https://must-not-open.example/")
+                let unchanged = try Data(contentsOf:store.sessionURL)
+                check(source.loads.isEmpty && source.preparedIDs.isEmpty && store.space.tabs.map(\.id) == oldIDs && store.selectedID == id &&
+                      store.tab(id)?.url == "https://prior.example/" && store.commandVisible && store.commandError != nil && unchanged == oldBytes,
+                      "A failed new-tab URL transaction preserves selection and the original tabs without allocating a native page")
             }
         }
         do {
@@ -148,6 +159,56 @@ import CryptoKit
         }
         if ProcessInfo.processInfo.environment["ALCOVE_NATIVE_URL_RESTORE_ONLY"] == "1" {
             print("\(checks) checks; \(failures) failures"); exit(failures == 0 ? 0 : 1)
+        }
+        for isPrivate in [true,false] {
+            let (store,source,id) = try setup("binding-pause-"+String(isPrivate),isPrivate:isPrivate); defer { store.shutdown() }
+            let target = "https://first-url.example/"
+            var pause = true
+            let subscription = store.$session.sink { session in
+                if pause,session.spaces.flatMap(\.tabs).contains(where: { $0.id == id && $0.url == target }) {
+                    pause = false; store.nativeProfileBindingReady = false
+                }
+            }
+            defer { subscription.cancel() }
+            store.showCommand(); store.navigate(target)
+            check(store.tab(id)?.url == target && !store.commandVisible && source.loads.isEmpty && source.preparedIDs.isEmpty,
+                  "The first \(isPrivate ? "private" : "normal") URL accepts its model transaction while lazy profile binding pauses native preparation")
+            store.nativeProfileBindingReady = true; store.scheduleNativePages(); await settle()
+            check(source.loads.count == 1 && source.loads.first?.url == target && source.loads.first?.userInitiated == true &&
+                  source.loads.first?.onlyIfInitial == false && source.loads.first?.binding.tabID == id,
+                  "Resuming the exact \(isPrivate ? "private" : "normal") profile delivers the pending explicit URL once with its user intent")
+            store.scheduleNativePages(); await settle()
+            check(source.loads.count == 1,"A completed deferred explicit request cannot replay on subsequent preparation")
+        }
+        do {
+            let (store,source,id) = try setup("pending-attachment-aba"); defer { store.shutdown() }
+            var pause = true
+            let subscription = store.$session.sink { session in
+                if pause,session.spaces.flatMap(\.tabs).contains(where: { $0.id == id && !$0.url.isEmpty }) {
+                    pause = false; store.nativeProfileBindingReady = false
+                }
+            }
+            defer { subscription.cancel() }
+            store.showCommand(); store.navigate("https://pending.example/")
+            store.detachPageSource(); try store.attachPageSource(source,ownerID:source.ownerID)
+            store.nativeProfileBindingReady = true; store.scheduleNativePages(); await settle()
+            check(source.loads.count == 1 && source.loads.first?.userInitiated == false && source.loads.first?.onlyIfInitial == true,
+                  "Reattaching the same source revokes the old explicit intent and only restores the saved target")
+        }
+        do {
+            let (store,source,id) = try setup("pending-selection-aba"); defer { store.shutdown() }
+            var pause = true
+            let subscription = store.$session.sink { session in
+                if pause,session.spaces.flatMap(\.tabs).contains(where: { $0.id == id && !$0.url.isEmpty }) {
+                    pause = false; store.nativeProfileBindingReady = false
+                }
+            }
+            defer { subscription.cancel() }
+            store.showCommand(); store.navigate("https://pending.example/")
+            let other = store.newTab(); store.select(id)
+            store.nativeProfileBindingReady = true; store.scheduleNativePages(); await settle()
+            check(other != id && source.loads.count == 1 && source.loads.first?.userInitiated == false,
+                  "Selecting away and back cannot restore an earlier explicit request's user intent")
         }
         do {
             let (store,source,id) = try setup("entry"); defer { store.shutdown() }
