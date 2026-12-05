@@ -170,7 +170,7 @@ if [[ "${1:-}" == "local-title-tidy-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "local-title-ui-test" ]]; then
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/LocalTitleUIChecks.swift -o "$MANUAL/local-title-ui-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/LocalTitleUIChecks.swift -o "$MANUAL/local-title-ui-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/local-title-ui-checks"; fi
     exit
 fi
