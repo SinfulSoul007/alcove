@@ -1,4 +1,5 @@
 #if canImport(ArdiaCore)
+import AppKit
 import BrowserCore
 import ArdiaCore
 import ArdiaEngineServices
@@ -41,5 +42,21 @@ import ArdiaEngineServices
     let service=ChromiumExtensionCatalog(runtime:runtime,locate:windows.extensionCatalogLocator)
     let cancel=service.load(for:page){_ in};cancel();service.stop()
     let owned=windows.loadExtensionCatalog(for:page){_ in};owned()
+}
+/// Actual action selectors and native toolbar/window ownership; compile only.
+@MainActor func checkChromiumExtensionControlsComposition(runtime:ChromiumApplicationRuntime,windows:ChromiumPrimaryWindows,
+                                                         store:BrowserStore,page:ArdiaCoreTab,anchor:NSView) {
+    let service=ChromiumExtensionControls(runtime:runtime,windows:windows)
+    let provider:any BrowserNativeExtensionControlling=service
+    store.nativeExtensionControls=provider
+    provider.register(anchor:anchor,store:store)
+    provider.open(from:anchor,store:store);provider.cancel(from:anchor)
+    _ = service.receivePopup(["extensionId":String(repeating:"a",count:32)],page:page)
+    _ = windows.receiveExtensionPopup(["extensionId":String(repeating:"a",count:32)],page:page)
+    if let window=anchor.window {service.retire(window:window)}
+    if let source=store.pageSource as? ChromiumStoredPages,let tabID=store.focusedID,let ownerID=store.pageSourceOwnerID {
+        _ = source.cachedExtensionPage(tabID:tabID,ownerID:ownerID)
+    }
+    service.stop()
 }
 #endif

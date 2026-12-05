@@ -167,6 +167,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     private var ownedExtensionHosting: (any BrowserExtensionHosting)? {
         didSet { if oldValue !== ownedExtensionHosting { oldValue?.shutdown() } }
     }
+    weak var nativeExtensionControls:(any BrowserNativeExtensionControlling)?
     var extensionHosting: (any BrowserExtensionHosting)? {
         get {
             guard pageEngine == .webKit else { return nil }

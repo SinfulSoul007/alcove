@@ -3,6 +3,14 @@ import SwiftUI
 import WebKit
 import BrowserCore
 
+/// Distinct native registry/action route; a WK view or UUID record cannot
+/// stand in for Chromium's actual extension/profile identity.
+@MainActor protocol BrowserNativeExtensionControlling:AnyObject {
+    func register(anchor:NSView,store:BrowserStore)
+    func open(from anchor:NSView,store:BrowserStore)
+    func cancel(from anchor:NSView)
+}
+
 @MainActor private enum ExtensionNativeMenus {
     static func append(_ group:BrowserExtensionMenuGroup,to menu:NSMenu,label:String?=nil) {
         let title=label ?? group.label
@@ -62,12 +70,42 @@ struct ExtensionControls:NSViewRepresentable {
         return button
     }
     func updateNSView(_ button:NSButton,context:Context) {
-        context.coordinator.store=store;context.coordinator.web=web;context.coordinator.profileID=profileID
-        button.isEnabled = !store.isShuttingDown
+        context.coordinator.bind(store:store,web:web,profileID:profileID,button:button)
+        button.isEnabled = !store.isShuttingDown && (store.pageEngine == .webKit || (!store.isPrivate && store.nativeExtensionControls != nil))
+        button.toolTip = store.pageEngine == .chromium && store.isPrivate ? "Extensions unavailable in private windows" : "Extensions"
+    }
+    static func dismantleNSView(_ button:NSButton,coordinator:Coordinator) {
+        coordinator.unbindNativeControls(from:button)
     }
     @MainActor final class Coordinator:NSObject {
         weak var store:BrowserStore?,web:WKWebView?,button:NSButton?
         var profileID:UUID?
+        private weak var nativeProvider:(any BrowserNativeExtensionControlling)?,nativeAnchor:NSView?
+        private var bindingIntent=UUID()
+        func bind(store:BrowserStore,web:WKWebView?,profileID:UUID?,button:NSButton) {
+            let wanted=store.pageEngine == .chromium && !store.isPrivate && !store.isShuttingDown ? store.nativeExtensionControls : nil
+            let unchanged=self.store === store && self.button === button && nativeProvider === wanted && (wanted == nil || nativeAnchor === button)
+            self.store=store;self.web=web;self.profileID=profileID;self.button=button
+            guard !unchanged else{return}
+            let intent=UUID();bindingIntent=intent
+            let oldProvider=nativeProvider,oldAnchor=nativeAnchor
+            nativeProvider=nil;nativeAnchor=nil
+            if let oldProvider,let oldAnchor{oldProvider.cancel(from:oldAnchor)}
+            guard bindingIntent==intent,self.store === store,self.button === button,
+                  store.pageEngine == .chromium,!store.isPrivate,!store.isShuttingDown,
+                  let wanted,store.nativeExtensionControls === wanted else{return}
+            nativeProvider=wanted;nativeAnchor=button
+            // Publish before external registration: a reentrant unbind must
+            // revoke this exact source without being overwritten on return.
+            wanted.register(anchor:button,store:store)
+        }
+        func unbindNativeControls(from anchor:NSView) {
+            guard nativeAnchor === anchor else{return}
+            bindingIntent=UUID()
+            let provider=nativeProvider
+            nativeProvider=nil;nativeAnchor=nil
+            provider?.cancel(from:anchor)
+        }
         private var actions:[UUID:()->Void]=[:]
         private func item(_ title:String,enabled:Bool=true,action:@escaping()->Void) -> NSMenuItem {
             let id=UUID(),item=NSMenuItem(title:title,action:#selector(invoke(_:)),keyEquivalent:"")
@@ -76,6 +114,13 @@ struct ExtensionControls:NSViewRepresentable {
         @objc private func invoke(_ item:NSMenuItem) {if let id=item.representedObject as? UUID {actions[id]?()}}
         @objc func open(_ sender:NSButton) {
             guard let store,let source=sender.window,source.attachedSheet==nil else {return}
+            if store.pageEngine == .chromium {
+                guard !store.isShuttingDown,!store.isPrivate,source.isVisible,!source.isMiniaturized,
+                      nativeAnchor === sender,button === sender,let nativeProvider,
+                      store.nativeExtensionControls === nativeProvider else{return}
+                nativeProvider.open(from:sender,store:store)
+                return
+            }
             actions.removeAll()
             let menu=NSMenu(title:"Extensions");menu.autoenablesItems=false
             if let web,web.window === source,store.isVisibleWebsite(web) {

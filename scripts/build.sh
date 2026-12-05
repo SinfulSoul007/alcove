@@ -154,6 +154,12 @@ run_browser_stored_page_checks() {
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-stored-page-checks"; fi
 }
 if [[ "${1:-}" == "stored-page-source-test" ]]; then run_browser_stored_page_checks "$@"; exit; fi
+if [[ "${1:-}" == "native-extension-control-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionControlRoutingChecks.swift -o "$MANUAL/native-extension-control-routing-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-control-routing-checks"; fi
+    exit
+fi
+
 run_page_backend_native_checks() {
     local result=0
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/PageBackendNativeChecks.swift -o "$MANUAL/page-backend-native-checks"
