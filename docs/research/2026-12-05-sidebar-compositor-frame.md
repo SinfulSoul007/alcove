@@ -127,3 +127,19 @@ stable viewport/workload before choosing another provider. Existing differently
 shaped feasibility probes cannot rank them. A new provider or clipping design
 must independently pass the unchanged pixel/motion checks before BrowserUI work.
 The full browser goal continues.
+
+## Review closure
+
+One fresh whole-component review and one material fix pass are complete. Final
+[run47530929521](https://github.com/SinfulSoul007/alcove/actions/runs/47530929521)
+at928111942083a103c6415ff56dc486b17c3d0225 passes27/0 real native controller
+checks,46/0 state checks,8/0 contract tests and4/0 artifact regression tests.
+All5 final archives/772 worker files/402 stream PNGs and4 independently inspected
+stills are authenticated. The flat candidate captured within43.397/40.173ms but
+still failed painting and visible intermediate motion; the patterned candidate
+missed both preparation deadlines. Neither supports integration.
+
+The owner/lifecycle/input fixes are useful tested primitives, not a browser UI
+repair. [Verification and decisions](../verification/2026-12-05-sidebar-compositor-frame.md)
+records all rulings and two deferred minors. Next is a controlled same-page API
+comparison. No new DMG follows a rejected rendering experiment.

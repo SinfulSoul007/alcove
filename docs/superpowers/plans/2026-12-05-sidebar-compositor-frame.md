@@ -51,5 +51,5 @@
 
 ## Final whole-component review and finish
 
-- [ ] One fresh whole-component review after both evidence tasks, one material fix pass with meaningful RED→GREEN and full component checks; no re-review.
-- [ ] Restore production ci.yml from9d7c992, commit/push report, archive evidence and remove only this plan's completed SDDworkspace. The full browser goal remains active.
+- [x] One fresh whole-component review after both evidence tasks, one material fix pass with meaningful RED→GREEN and full component checks; no re-review.
+- [x] Restore production ci.yml from9d7c992, commit/push report, archive evidence and remove only this plan's completed SDDworkspace. The full browser goal remains active.
