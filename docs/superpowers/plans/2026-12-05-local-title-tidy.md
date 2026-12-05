@@ -35,11 +35,11 @@
 
 **Interfaces:** Produce `PinnedTitleTidy.request(tab:profileID:spaceID:epoch:) -> Request?`, `applying(_:to:profileID:spaceID:epoch:request:) -> Tab?`, `restoring(_:) -> Tab?`. Request exposes bounded `input.title/host` only to the model. Add optional `Tab.originalPinnedTitle` and `Preferences.localTitleTidyEnabled`.
 
-- [ ] Write tests for inert/limited model input, only-shorter labels, preserved tab fields, mismatched profile/Space/epoch/address, manual names, hostile Unicode/large responses, old JSON, undo and unpin.
-- [ ] Add only empty interface stubs if needed, then run `swift test --filter PinnedTitleTidyTests`; expected behavioral FAIL because eligible requests/results are absent.
-- [ ] Implement captured saved-label policy and optional metadata; clear undo in Session.placeTab's Today path.
-- [ ] Run `swift test`; expected all BrowserCore tests pass with no failures.
-- [ ] Commit the policy and tests, recording RED/GREEN logs.
+- [x] Write tests for inert/limited model input, only-shorter labels, preserved tab fields, mismatched profile/Space/epoch/address, manual names, hostile Unicode/large responses, old JSON, undo and unpin.
+- [x] Add only empty interface stubs if needed, then run `swift test --filter PinnedTitleTidyTests`; expected behavioral FAIL because eligible requests/results are absent.
+- [x] Implement captured saved-label policy and optional metadata; clear undo in Session.placeTab's Today path.
+- [x] Run `swift test`; expected all BrowserCore tests pass with no failures.
+- [x] Commit the policy and tests, recording RED/GREEN logs.
 
 ### Task 2: Async stored-tab controller
 
@@ -54,11 +54,11 @@
 
 ### Task 3: Real local model, Settings and undo UI
 
-**Files:** Create Sources/Browser/LocalTitleModel.swift; modify LibraryUI.swift, BrowserSidebar.swift and BrowserUI.swift; update acceptance ledger and feature documentation.
+**Files:** Create Sources/Browser/LocalTitleModel.swift; modify LibraryUI.swift, BrowserSidebar.swift, BrowserUI.swift and .github/workflows/ci.yml; update acceptance ledger and feature documentation.
 
 **Interfaces:** Implement Task2 provider using SystemLanguageModel.default availability and fresh tool-free LanguageModelSession with bounded output; expose Settings status/toggle and eligible restore actions.
 
 - [ ] Write native UI tests for the actual opt-in/undo controls and unavailable/error states with the controlled provider. Run RED, then wire the view/actions and real provider.
-- [ ] Compile/link both supported architectures; verify FoundationModels weak linkage for the macOS14 floor. Run full required CI and inspect actual new-control screenshots; separately record whether a real model was available and exercised.
+- [ ] Keep a permanent BrowserCore XCTest job in normal CI. Compile/link both supported architectures; verify FoundationModels weak linkage for the macOS14 floor. Run full required CI and inspect actual new-control screenshots; separately record whether a real model was available and exercised.
 - [ ] Dispatch ONE fresh whole-component review, fix material findings in ONE RED/GREEN pass, rerun affected/full required checks and retain evidence.
 - [ ] Commit/push the reviewed component. Keep full browser/rendering/engine/release gates open; no new DMG claim follows from component checks.
