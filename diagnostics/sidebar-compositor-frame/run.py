@@ -95,7 +95,7 @@ def main():
     executables_unchanged=sha(mac/'ClockMotion')==binary_before and sha(info)==info_before
     provenance=(committed and unchanged and executables_unchanged and images_valid and motion.get('mode')==args.axis and motion.get('driver')==args.driver and motion.get('pattern')==args.pattern and
                 motion.get('ownedProcessID')==child.pid and motion.get('contentScope')=='currentProcess')
-    classification=('native-checked' if committed and unchanged and executables_unchanged and not timed_out and code==0 and passes==18 and not failures else 'invalid') if args.native_checks else classify(code,timed_out,passes,failures,motion,provenance)
+    classification=('native-checked' if committed and unchanged and executables_unchanged and not timed_out and code==0 and passes==27 and not failures else 'invalid') if args.native_checks else classify(code,timed_out,passes,failures,motion,provenance)
     receipt.update(nativeExecuted=True,nativePID=child.pid,nativeExit=code,nativeReaped=True,timedOut=timed_out,
         inputsUnchanged=unchanged,executablesUnchanged=executables_unchanged,imagesAuthenticated=images_valid,checks=passes+len(failures),passes=passes,failures=failures,
         classification=classification,allPixelChecksPassed=classification=='aligned',productionQualified=False,

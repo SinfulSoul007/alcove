@@ -6,6 +6,45 @@ import WebKit
     override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); whenResized?() }
 }
 
+@MainActor private final class InputReceiver: NSView {
+    var receive: ((NSEvent) -> Void)?
+    override var acceptsFirstResponder: Bool { true }
+    override func mouseDown(with event: NSEvent) {}
+    override func mouseDragged(with event: NSEvent) { receive?(event) }
+    override func mouseUp(with event: NSEvent) { receive?(event) }
+    override func keyUp(with event: NSEvent) { receive?(event) }
+    override func flagsChanged(with event: NSEvent) { receive?(event) }
+}
+
+@MainActor private final class NativeFixture {
+    let window: NSWindow
+    let root: NSView
+    let view: NSView
+    let sourceID=UUID(),profileID=UUID(),mountID=UUID()
+    var documentID=UUID(),epoch=UUID()
+    var time=1_000_000.0
+    var captures:[CGRect]=[]
+    var replies:[@MainActor (CGImage?) -> Void]=[]
+    var scheduled:[@MainActor () -> Void]=[]
+    var controller: FrameCompositor!
+    init(window: NSWindow, initial: CGRect, view supplied: NSView? = nil) {
+        self.window=window;root=NSView(frame:window.contentView?.bounds ?? CGRect(x:0,y:0,width:1000,height:650))
+        view=supplied ?? NSView(frame:.zero);window.contentView=root
+        let revokedEpoch=UUID()
+        controller=FrameCompositor(root:root,web:view,initial:initial,context:{ [weak self] in
+            guard let self else { return nil }
+            return FrameScope(sourceID:self.sourceID,documentID:self.documentID,profileID:self.profileID,mountID:self.mountID,
+                windowID:window.windowNumber,windowFrame:window.frame,scale:Double(window.backingScaleFactor),isPrivate:true)
+        },ownerRevision:{ [weak self] in self?.epoch ?? revokedEpoch },capture:{ [weak self] _,_,rect,reply in
+            guard let self else { return false };self.captures.append(rect);self.replies.append(reply);return true
+        },now:{ [weak self] in self?.time ?? 0 },schedule:{ [weak self] _,work in self?.scheduled.append(work) })
+    }
+    @discardableResult func deliver(_ image:(CGRect)->CGImage) -> Bool {
+        guard let rect=captures.last,let reply=replies.last else { return false }
+        time += 0.01;reply(image(rect));return true
+    }
+}
+
 @main struct NativeChecks {
     @MainActor static func main() {
         guard CaptureRuntime.qualified() else { fputs("Refusing native execution outside the qualified disposable runner\n",stderr);exit(78) }
@@ -23,14 +62,14 @@ import WebKit
         let web=WKWebView(frame:.zero,configuration:config)
         window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
         let old=CGRect(x:268,y:8,width:724,height:610),target=CGRect(x:8,y:8,width:984,height:610)
-        var time=10.0,document=UUID()
+        var time=10.0,document=UUID(),ownerEpoch=UUID()
         let source=UUID(),profile=UUID(),mount=UUID()
         var callbacks:[(CGImage?)->Void]=[]
         var requestedRects:[CGRect]=[]
         let controller=FrameCompositor(root:root,web:web,initial:old,context:{
             FrameScope(sourceID:source,documentID:document,profileID:profile,mountID:mount,
                 windowID:window.windowNumber,windowFrame:window.frame,scale:Double(window.backingScaleFactor),isPrivate:true)
-        },capture:{ _,_,rect,completion in requestedRects.append(rect);callbacks.append(completion);return true },now:{time})
+        },ownerRevision:{ownerEpoch},capture:{ _,_,rect,completion in requestedRects.append(rect);callbacks.append(completion);return true },now:{time})
         func image(_ rect:CGRect)->CGImage {
             let scale=window.backingScaleFactor
             let context=CGContext(data:nil,width:Int(rect.width*scale),height:Int(rect.height*scale),bitsPerComponent:8,
@@ -77,7 +116,7 @@ import WebKit
         check(!controller.hasOverlay,"A duplicate old callback cannot attach an image to the current request")
         time=30.01;callbacks[2](image(target))
         check(controller.hasOverlay,"The newer callback remains usable after rejecting an old duplicate")
-        document=UUID();controller.tick(at:30.1)
+        ownerEpoch=UUID();document=UUID();controller.tick(at:30.1)
         check(!controller.hasOverlay,"A changed document identity cancels the actual native overlay")
         time=40;controller.request(to:target)
         let count=callbacks.count
@@ -93,7 +132,7 @@ import WebKit
         let next=FrameCompositor(root:nextRoot,web:nextWeb,initial:old,context:{
             FrameScope(sourceID:source,documentID:document,profileID:profile,mountID:mount,
                 windowID:window.windowNumber,windowFrame:window.frame,scale:Double(window.backingScaleFactor),isPrivate:true)
-        },capture:{_,_,rect,callback in reentrantCalls.append((rect,callback));return true},now:{time})
+        },ownerRevision:{ownerEpoch},capture:{_,_,rect,callback in reentrantCalls.append((rect,callback));return true},now:{time})
         let alternate=CGRect(x:100,y:8,width:892,height:610)
         nextWeb.whenResized={ [weak nextWeb,weak next] in nextWeb?.whenResized=nil;next?.request(to:alternate) }
         time=50;next.request(to:target);time=50.01;reentrantCalls[0].1(image(old))
@@ -108,12 +147,86 @@ import WebKit
         let last=FrameCompositor(root:lastRoot,web:lastWeb,initial:old,context:{
             FrameScope(sourceID:source,documentID:document,profileID:profile,mountID:mount,
                 windowID:window.windowNumber,windowFrame:window.frame,scale:Double(window.backingScaleFactor),isPrivate:true)
-        },capture:{_,_,_,_ in unexpectedCaptures += 1;return false},now:{time})
+        },ownerRevision:{ownerEpoch},capture:{_,_,_,_ in unexpectedCaptures += 1;return false},now:{time})
         lastWeb.whenResized={ [weak lastWeb,weak last] in lastWeb?.whenResized=nil;last?.request(to:alternate,reducedMotion:true) }
         last.request(to:target,reducedMotion:true)
         check(lastRoot.convert(lastWeb.bounds,from:lastWeb) == alternate && last.viewportRect == alternate && unexpectedCaptures == 0,
               "A reduced-motion layout cannot overwrite a successor's origin after reentrant native resizing")
         last.invalidate();lastWeb.stopLoading()
+        let reversal=NativeFixture(window:window,initial:old)
+        reversal.controller.request(to:target);reversal.deliver(image)
+        reversal.controller.request(to:old)
+        check(reversal.controller.viewportRect == old && reversal.root.convert(reversal.view.bounds,from:reversal.view) == old,
+              "Immediate reversal before the first display tick restores both clip and live viewport")
+        reversal.controller.invalidate()
+
+        let transferred=NativeFixture(window:window,initial:old)
+        transferred.controller.request(to:target);transferred.deliver(image)
+        let successor=NSView(frame:transferred.root.bounds);transferred.root.addSubview(successor);successor.addSubview(transferred.view)
+        let successorFrame=CGRect(x:24,y:30,width:320,height:180);transferred.view.frame=successorFrame
+        transferred.controller.tick(at:transferred.time+0.1)
+        check(!transferred.controller.hasOverlay && transferred.view.superview === successor && transferred.view.frame == successorFrame,
+              "Revoking a reparented mount releases its image without writing into the successor")
+        transferred.controller.invalidate()
+
+        let watchdog=NativeFixture(window:window,initial:old)
+        watchdog.controller.request(to:target);watchdog.deliver(image)
+        let delayedFinish=watchdog.scheduled.last
+        watchdog.epoch=UUID();watchdog.documentID=UUID();delayedFinish?()
+        check(!watchdog.controller.hasOverlay,"An offscreen watchdog releases the image when source context is lost")
+        watchdog.controller.invalidate()
+
+        let restored=NativeFixture(window:window,initial:old),originalDocument=UUID()
+        restored.documentID=originalDocument;restored.controller.request(to:target)
+        restored.epoch=UUID();restored.documentID=UUID()
+        restored.epoch=UUID();restored.documentID=originalDocument
+        restored.deliver(image)
+        check(!restored.controller.hasOverlay && restored.root.convert(restored.view.bounds,from:restored.view) == old,
+              "Source withdrawal and restoration before the first callback cannot revive the old image")
+        restored.controller.invalidate()
+
+        window.setContentSize(NSSize(width:4000,height:2400))
+        let oversized=NativeFixture(window:window,initial:old)
+        oversized.controller.request(to:target)
+        let actualPixels=window.frame.width*window.frame.height*window.backingScaleFactor*window.backingScaleFactor
+        check(actualPixels>8_000_000 && oversized.captures.isEmpty && oversized.controller.viewportRect == target &&
+              oversized.root.convert(oversized.view.bounds,from:oversized.view) == target,
+              "An actual window above the pixel budget still applies valid layout without capture")
+        oversized.controller.invalidate();window.setContentSize(NSSize(width:1000,height:650))
+
+        // These go through the installed local monitor and actual native event
+        // queue/receiver, with a future fixture clock to prevent display ticks
+        // from completing the image before the input event is observed.
+        let inputTypes:[(NSEvent.EventType,String)]=[(.leftMouseDragged,"mouse drag"),(.leftMouseUp,"mouse release"),(.keyUp,"key release"),(.flagsChanged,"modifier change")]
+        for (kind,label) in inputTypes {
+            let receiver=InputReceiver(frame:.zero),input=NativeFixture(window:window,initial:old,view:receiver)
+            window.makeFirstResponder(receiver)
+            if kind == .leftMouseDragged || kind == .leftMouseUp {
+                let down=NSEvent.mouseEvent(with:.leftMouseDown,location:NSPoint(x:300,y:100),modifierFlags:[],timestamp:0,
+                    windowNumber:window.windowNumber,context:nil,eventNumber:70,clickCount:1,pressure:1)!
+                NSApp.sendEvent(down)
+            }
+            input.controller.request(to:target);input.deliver(image)
+            let hadOverlay=input.controller.hasOverlay
+            var received=0,removedBeforeDispatch=false,forwardedOriginal=false
+            var queued:NSEvent?
+            receiver.receive={ event in received += 1;removedBeforeDispatch = !input.controller.hasOverlay;forwardedOriginal = event === queued }
+            let event:NSEvent
+            if kind == .keyUp || kind == .flagsChanged {
+                event=NSEvent.keyEvent(with:kind,location:NSPoint(x:300,y:100),modifierFlags:kind == .flagsChanged ? .shift : [],timestamp:0,
+                    windowNumber:window.windowNumber,context:nil,characters:kind == .flagsChanged ? "" : "x",charactersIgnoringModifiers:kind == .flagsChanged ? "" : "x",isARepeat:false,keyCode:kind == .flagsChanged ? 56 : 7)!
+            } else {
+                event=NSEvent.mouseEvent(with:kind,location:NSPoint(x:300,y:100),modifierFlags:[],timestamp:0,
+                    windowNumber:window.windowNumber,context:nil,eventNumber:71,clickCount:1,pressure:0)!
+            }
+            NSApp.postEvent(event,atStart:true)
+            queued=NSApp.nextEvent(matching:.any,until:Date(timeIntervalSinceNow:0.2),inMode:.default,dequeue:true)
+            if let queued { NSApp.sendEvent(queued) }
+            check(hadOverlay && received==1 && removedBeforeDispatch && forwardedOriginal,
+                  "Installed input monitor revokes and forwards original \(label) once")
+            print("INPUT_OBSERVATION",label,"overlayBefore",hadOverlay,"received",received,"removed",removedBeforeDispatch,"original",forwardedOriginal)
+            receiver.receive=nil;input.controller.invalidate()
+        }
         web.stopLoading();window.contentView=nil;window.close()
         print("\(checks) native compositor checks, \(failures) failures");exit(failures == 0 ? 0:1)
     }

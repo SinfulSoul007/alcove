@@ -72,12 +72,15 @@ import ScreenCaptureKit
 /// mounted only in init; all transition geometry thereafter changes its origin
 /// and changes its size once, before any animated clipping updates.
 @MainActor final class FrameCompositor: NSObject {
+    typealias Scheduler = @MainActor (Double, @escaping @MainActor () -> Void) -> Void
     typealias Capture = @MainActor (NSView, FrameScope, CGRect, @escaping @MainActor (CGImage?) -> Void) -> Bool
     private let root: NSView
     private let web: NSView
     private let clip = NSView()
     private let oldView = FrameImageView()
     private let context: @MainActor () -> FrameScope?
+    private let ownerRevision: @MainActor () -> UUID
+    private let schedule: Scheduler
     private let capture: Capture
     private let now: @MainActor () -> Double
     private let placement: @MainActor (CGRect) -> Void
@@ -106,10 +109,13 @@ import ScreenCaptureKit
     var overlayIgnoresInput: Bool { oldView.hitTest(.zero) == nil && !oldView.isAccessibilityElement() }
 
     init(root: NSView, web: NSView, initial: CGRect, context: @escaping @MainActor () -> FrameScope?,
+         ownerRevision: @escaping @MainActor () -> UUID,
          capture: @escaping Capture = OwnWindowFrameCapture.capture,
          now: @escaping @MainActor () -> Double = { CACurrentMediaTime() },
+         schedule: @escaping Scheduler = { delay, work in DispatchQueue.main.asyncAfter(deadline: .now() + delay) { work() } },
          placement: @escaping @MainActor (CGRect) -> Void = { _ in }) {
-        self.root = root; self.web = web; self.context = context; self.capture = capture; self.now = now; self.placement = placement
+        self.root = root; self.web = web; self.context = context; self.ownerRevision = ownerRevision
+        self.schedule = schedule; self.capture = capture; self.now = now; self.placement = placement
         super.init()
         clip.wantsLayer = true; clip.layer?.masksToBounds = true; clip.autoresizesSubviews = false
         clip.autoresizingMask = []; web.autoresizingMask = []; oldView.autoresizingMask = []
@@ -166,7 +172,7 @@ import ScreenCaptureKit
     }
     private func scheduleDeadline(_ ticket: FrameTicket) {
         let remaining = max(0.0001, 0.05 - (now() - requestedAt))
-        DispatchQueue.main.asyncAfter(deadline: .now() + remaining) { [weak self] in
+        schedule(remaining) { [weak self] in
             guard let self, self.current == ticket else { return }; self.checkDeadline()
         }
     }
@@ -205,7 +211,7 @@ import ScreenCaptureKit
             guard context() == scope else { cancel(); return }
             let display = root.displayLink(target: self, selector: #selector(displayTick(_:)))
             link = display; display.add(to: .main, forMode: .common)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.53) { [weak self] in self?.finish(ticket, at: self?.now() ?? 0, reason: "fallback") }
+            schedule(0.53) { [weak self] in self?.finish(ticket, at: self?.now() ?? 0, reason: "fallback") }
         }
     }
     @objc private func displayTick(_ display: CADisplayLink) {

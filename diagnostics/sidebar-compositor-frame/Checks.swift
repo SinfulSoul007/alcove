@@ -180,7 +180,7 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
         web.autoresizingMask = []; header.autoresizingMask = []
         root.addSubview(header)
         if driver == .compositorFrame {
-            let source = UUID(), document = UUID(), profile = UUID(), mount = UUID()
+            let source = UUID(), document = UUID(), profile = UUID(), mount = UUID(), ownerEpoch = UUID()
             let provider: () -> FrameScope? = { [weak root] in
                 guard let window = root?.window, window.isVisible, window.isKeyWindow, window.attachedSheet == nil else { return nil }
                 return FrameScope(sourceID: source, documentID: document, profileID: profile, mountID: mount,
@@ -188,7 +188,7 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
             }
             scopeProvider = provider
             compositor = FrameCompositor(root: root, web: web,
-                initial: CGRect(x:268,y:8,width:724,height:max(0,root.bounds.height-40)), context: provider,
+                initial: CGRect(x:268,y:8,width:724,height:max(0,root.bounds.height-40)), context: provider, ownerRevision: { ownerEpoch },
                 placement: { [weak root, weak header] rect in
                     guard let root else { return }
                     header?.frame = root.convert(CGRect(x:rect.minX,y:rect.maxY,width:rect.width,height:24),from:nil)
