@@ -70,6 +70,7 @@ import BrowserCore
     private let presentMenu:@MainActor(NSMenu,NSView)->Void
     private var registrations:[ObjectIdentifier:Registration]=[:],entries:[ObjectIdentifier:Entry]=[:]
     private weak var pendingPopup:Entry?
+    private var shortcutRegistrations:[ObjectIdentifier:Registration]=[:]
     private var queued:Set<UUID>=[]
     private var stopped=false
     init(isReady:@escaping @MainActor()->Bool,isDelivering:@escaping @MainActor()->Bool,
@@ -78,6 +79,7 @@ import BrowserCore
          popupSource:@escaping @MainActor(AnyObject,@MainActor(BrowserStore)->NSView?)->BrowserNativeExtensionSource?,
          schedule:@escaping @MainActor(@escaping @MainActor()->Void)->Void,
          startTimeout:@escaping @MainActor(ContinuousClock.Instant,@escaping @MainActor()->Void)->BrowserNativeExtensionAuthority.Cancel,
+         now:@escaping @MainActor()->ContinuousClock.Instant={.now},
          isForeground:@escaping @MainActor(NSWindow)->Bool={NSApp.isActive && $0.isKeyWindow},
          present:@escaping @MainActor(NSMenu,NSView)->Void={menu,anchor in menu.popUp(positioning:nil,at:NSPoint(x:anchor.bounds.minX,y:anchor.bounds.maxY),in:anchor)}) {
         self.isReady=isReady;self.isDelivering=isDelivering;self.isProvider=isProvider;self.source=source;self.popupSource=popupSource
@@ -91,6 +93,10 @@ import BrowserCore
         }
         registrations[ObjectIdentifier(store)]=Registration(anchor:anchor,store:store)
     }
+    // Baseline interface: retain the old programmatic path until the real
+    // shortcut/window-anchor/clock regressions have been observed in the VM.
+    func registerShortcut(anchor:NSView,store:BrowserStore){shortcutRegistrations[ObjectIdentifier(store)]=Registration(anchor:anchor,store:store)}
+    func receiveShortcut(_ payload:[String:Any],page:AnyObject)->Bool{receivePopup(payload,page:page)}
     private func anchor(for store:BrowserStore)->NSView? {
         guard let row=registrations[ObjectIdentifier(store)],row.store === store else{return nil};return row.anchor
     }

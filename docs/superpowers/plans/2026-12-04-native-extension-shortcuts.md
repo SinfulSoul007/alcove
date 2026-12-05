@@ -25,25 +25,27 @@
 - Deadline expires before deferred delivery or catalog completion but timer has not run: no late native action,lookup or popup (Task1).
 - An accepted callback reaches the service fallback or a rejected one is swallowed: actual delegate route/selector probe must preserve single ownership and browser key reservation (Task2).
 
-### Task1: Deferred source-bound shortcut actions
+### Task 1: Deferred source-bound shortcut actions
 
 **Files:** Modify Sources/Browser/BrowserNativeExtensionRequests.swift,scripts/NativeExtensionRequestChecks.swift,scripts/build.sh. Create scripts/NativeExtensionRequestFixtures.swift,scripts/NativeExtensionShortcutChecks.swift.
 
 **Interfaces:**
-- BrowserNativeExtensionRequests.receiveShortcut(_ payload:[String:Any],page:AnyObject)->Bool.
+- BrowserNativeExtensionRequests.receiveShortcut(_ payload:[String:Any],page:AnyObject)->Bool and registerShortcut(anchor:NSView,store:BrowserStore). Separate weak store/window-anchor registrations from toolbar registrations; cached source may match only its exact original current registered anchor. Native callbacks prefer owned window anchor,menu clicks keep their toolbar source.
 - Add optional `now:@escaping @MainActor()->ContinuousClock.Instant={.now}` init parameter; all receipt/deadline eligibility/markPresented uses that same clock value. Existing initializers remain source-compatible.
 - Distinct private Request.shortcut(String,ContinuousClock.Instant); same8s deadline lifetime as queued popup,only Request.popup populates pendingPopup. In loaded(catalog),enabled shortcut calls existing perform(id,entry:),which retains actual user action/popup validation.
 - Shared RequestFixture moved without removing original20 assertions. Extra fixture controls live clock,delivery/source/catalog/action/outcome/preparation hooks and captures actual external action/resource gates. This is injected native boundary behavior,not a duplicate production coordinator or fake Ardia module.
 
 - [ ] Write native-extension-shortcut-test mode and tests before product behavior. Compile-only to observe missing receiveShortcut/clock APIs; write temporary API baseline only if needed to observe real behavioral failures in VM. Never execute AppKit on host.
 - [ ] Observe failures for accepted cached-only receipt and enabled/none/popup action; no execution for disabled/blocked/absent/unregistered/private/stale/hidden/expired sources; execute once,repeat replacement,preparation reentrancy,A–B–A,exact8s expiry,changed popup,shown lifetime and all programmatic-slot interactions. Expected missing/old behavior RED; original20 run unchanged.
-- [ ] Implement distinct shortcut receipt/deadline/loaded action routing using existing source and ownership gates. Run shortcut/request fixtures in VM to GREEN; host compile-only and relevant Core clock checks. Expected all new+original20 assertions0; no native callbacks perform getters or UI before deferred queue drains. Commit/task-done.
+- [ ] Implement distinct shortcut receipt/deadline/loaded action routing using existing source and ownership gates. Run shortcut/request fixtures in VM to GREEN; host compile-only and relevant Core clock checks. Expected all new+original20 assertions0; no native callbacks perform getters or UI before deferred queue drains. Include keyboard/programmatic actions with hidden/unregistered sidebar toolbar,old window anchor replacement/cancellation and independent toolbar teardown. Commit/task-done.
 
-### Task2: Actual engine route and lasting qualification
+### Task 2: Actual engine route and lasting qualification
 
-**Files:** Modify Sources/Browser/ChromiumExtensionControls.swift,ChromiumPrimaryWindows.swift,ChromiumApplicationUIEvents.swift;scripts/ChromiumProfileBindingCompileChecks.swift,verify-chromium-page-backend.py;.github/workflows/native-extensions.yml. Create docs/verification/2026-12-04-native-extension-shortcuts.md.
+**Files:** Modify Sources/Browser/ChromiumExtensionControls.swift,ChromiumPrimaryWindows.swift,ChromiumApplicationUIEvents.swift,BrowserNativeWindowHost.swift;scripts/NativeWindowRootReviewChecks.swift;scripts/ChromiumProfileBindingCompileChecks.swift,verify-chromium-page-backend.py;.github/workflows/native-extensions.yml. Create docs/verification/2026-12-04-native-extension-shortcuts.md.
 
 **Interfaces:**
+- BrowserNativeWindowHost.extensionShortcutAnchor:NSView? is a stored original root-owned1x1 transparent hitTest-nil/non-accessibility view,top/right inset24,position follows layout; unmount synchronously cancels exact provider registration before removing only owned content. Native owner registers it after mount; cached getter performs no native SDK or UI queries.
+- ChromiumExtensionControls.registerShortcut(anchor:NSView,store:BrowserStore) forwards the window-owned registration. Actual cached native source factory accepts that exact anchor. Native callback source prefers window anchor; toolbar fallback preserved for older unmounted-source fixture contexts.
 - ChromiumExtensionControls.receiveShortcut(_ payload:[String:Any],page:ArdiaCoreTab)->Bool delegates to production requests.
 - ChromiumPrimaryWindows.receiveExtensionShortcut(_ payload:[String:Any],page:ArdiaCoreTab)->Bool routes only while owner active.
 - ChromiumApplicationUIEvents.engine(_:extensionActionShortcut:tab:)->Bool first returns true for accepted original native owner,else exactly the existing required services delegate result. No new fake/default service.
@@ -51,4 +53,4 @@
 
 - [ ] Add actual SDK route probe before implementation and run real verifier. Expected missing concrete methods RED; no engine execution.
 - [ ] Implement facade/owner/delegate route,persistent new test mode,verification doc. Run actual SDK all3 compile/link stages; require current source hash freeze and selectors GREEN. Preserve browser key reservation/named-command behavior and original callback fallback when unaccepted. Commit/task-done.
-- [ ] Final new/old request,source361,presenter22,routing18,menu11,action73,Core authority5,original catalog138/consent94/permission84/WK40 plus other affected UI/output/quick lifecycle modes in VM/hosted macOS15/26. One whole-change fresh review and one material TDD fix pass; record all declined behaviors/deferred minors/rulings. Authenticate original artifact digests/full per-worker source before/after/each exit/actual SDK inputs; restore exact normal ci.yml. Commit/push/remoteverify/clean VM sync and archive only this plan workspace. Full original goal remains active.
+- [ ] Final new/old request,source361 plus actual host-anchor checks,presenter22,routing18,menu11,action73,Core authority5,original catalog138/consent94/permission84/WK40 plus other affected UI/output/quick lifecycle modes in VM/hosted macOS15/26. One whole-change fresh review and one material TDD fix pass; record all declined behaviors/deferred minors/rulings. Authenticate original artifact digests/full per-worker source before/after/each exit/actual SDK inputs; restore exact normal ci.yml. Commit/push/remoteverify/clean VM sync and archive only this plan workspace. Full original goal remains active.

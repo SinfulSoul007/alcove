@@ -2,57 +2,6 @@ import AppKit
 import CryptoKit
 import BrowserCore
 
-@MainActor final class RequestFixture {
-    final class Page {}
-    let root=FileManager.default.temporaryDirectory.appendingPathComponent("AlcoveExtensionRequests-"+UUID().uuidString)
-    let id=String(repeating:"a",count:32)
-    var queue:[@MainActor()->Void]=[],waits:[(@MainActor()->Bool,EngineExtensionCatalogRequests<NSObject>.Completion)]=[]
-    var windows:[NSWindow]=[],stores:[BrowserStore]=[],anchors:[NSButton]=[],pages:[Page]=[]
-    var sources:[ObjectIdentifier:BrowserNativeExtensionSource]=[:],otherTabs:[UUID]=[]
-    var events:[String]=[]
-    var nativeChecks=0,creates=0,shows=0,retires=0,cancels=0,executes=0,menus:[NSMenu]=[]
-    var onNativeCheck:(@MainActor()->Void)?,onCreate:(@MainActor()->Void)?
-    var sourceAvailable=true,canResolve=true,valid=true,actionEnabled=true
-    var popup:String,foreground=true
-    lazy var requests=BrowserNativeExtensionRequests(isReady:{true},isDelivering:{false},isProvider:{_ in true},
-        source:{[weak self] store,_ in guard let self,self.sourceAvailable else{return nil};return self.sources[ObjectIdentifier(store)]},
-        popupSource:{[weak self] page,_ in guard let self else{return nil};return self.pages.firstIndex(where:{$0 === page}).flatMap{self.sources[ObjectIdentifier(self.stores[$0])] }},
-        schedule:{[weak self] in self?.queue.append($0)},startTimeout:{_,_ in {}},isForeground:{[weak self] _ in self?.events.append("foreground");return self?.foreground==true},
-        present:{[weak self] menu,_ in self?.events.append("menu");self?.menus.append(menu)})
-    init(){popup="chrome-extension://"+String(repeating:"a",count:32)+"/popup.html"}
-    func addWindow()->Int {
-        let n=stores.count,key=SymmetricKey(data:Data(repeating:72,count:32))
-        let store=BrowserStore(pageEngine:.chromium,dataRoot:root.appendingPathComponent(String(n)),keyProvider:{_ in key})
-        let window=NSWindow(contentRect:NSRect(x:100+n*30,y:100,width:700,height:500),styleMask:[.titled,.closable],backing:.buffered,defer:false)
-        window.isReleasedWhenClosed=false;window.title="Alcove Extension Requests QA"
-        let anchor=NSButton(title:"Extensions",target:nil,action:nil);anchor.frame=NSRect(x:20,y:400,width:120,height:30)
-        window.contentView!.addSubview(anchor);window.makeKeyAndOrderFront(nil)
-        let page=Page();otherTabs.append(store.newTab(activate:false));windows.append(window);stores.append(store);anchors.append(anchor);pages.append(page)
-        let authority=BrowserNativeExtensionAuthority(isCurrent:{[weak self] in
-            guard let self else{return false};self.nativeChecks+=1;self.events.append("native");self.onNativeCheck?();return self.valid
-        },cacheCurrent:{[weak self] in self?.valid==true},observe:{_ in {}},catalog:{[weak self] gate,done in
-            self?.waits.append((gate,done));return{[weak self] in self?.cancels+=1}
-        },states:{[weak self] ids,_ in
-            guard let self else{return nil};return try? EngineExtensionActionState.decode([self.id:["title":"Owned action","badgeText":"","popup":self.popup,"enabled":self.actionEnabled]],extensionIDs:ids)
-        },execute:{[weak self] _,_ in self?.executes+=1;return "popup"},create:{[weak self] _,_,_,_,_ in
-            guard let self else{return nil};self.creates+=1;self.onCreate?()
-            return BrowserNativeExtensionHostedView(show:{[weak self] _ in self?.shows+=1;return true},dismiss:{},retire:{[weak self] in self?.retires+=1})
-        })
-        sources[ObjectIdentifier(store)]=BrowserNativeExtensionSource(window:window,anchor:anchor,store:store,locate:{[weak self] in self?.canResolve==true ? authority:nil},cacheCurrent:{[weak self] in self?.valid==true})
-        requests.register(anchor:anchor,store:store);return n
-    }
-    func popup(_ n:Int,id:String?=nil)->Bool {requests.receivePopup(["extensionId":id ?? self.id],page:pages[n])}
-    func open(_ n:Int){requests.open(from:anchors[n],store:stores[n])}
-    func flush(){var budget=0;while !queue.isEmpty{queue.removeFirst()();budget+=1;precondition(budget<500)}}
-    func reply(_ index:Int=0){
-        let row:[String:Any]=["id":id,"name":"Owned action","version":"1","description":"","state":"enabled","location":"internal","enabled":true,
-            "incognito":false,"fileAccess":false,"userScriptsAvailable":false,"userScripts":false,"pinned":false,"mayModify":true,"blockedByPolicy":false,
-            "permissions":[],"sites":[],"errors":[],"siteAccess":NSNull(),"optionsUrl":NSNull(),"homepageUrl":NSNull(),"path":NSNull()]
-        let catalog=try! EngineExtensionCatalog(data:JSONSerialization.data(withJSONObject:["extensions":[row]]))
-        waits[index].1(.success(catalog))
-    }
-    func cleanup(){requests.stop();flush();for window in windows{window.close()};for store in stores{store.shutdown()};try? FileManager.default.removeItem(at:root)}
-}
 @main struct Checks {
     @MainActor static var count=0,failures=0
     @MainActor static func check(_ value:Bool,_ label:String){count+=1;if !value{failures+=1};print("\(value ? "PASS":"FAIL"): \(label)")}

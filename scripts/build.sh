@@ -164,8 +164,13 @@ run_browser_stored_page_checks() {
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-stored-page-checks"; fi
 }
 if [[ "${1:-}" == "stored-page-source-test" ]]; then run_browser_stored_page_checks "$@"; exit; fi
+if [[ "${1:-}" == "native-extension-shortcut-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestFixtures.swift scripts/NativeExtensionShortcutChecks.swift -o "$MANUAL/native-extension-shortcut-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-shortcut-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "native-extension-request-test" ]]; then
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestChecks.swift -o "$MANUAL/native-extension-request-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestFixtures.swift scripts/NativeExtensionRequestChecks.swift -o "$MANUAL/native-extension-request-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-request-checks"; fi
     exit
 fi

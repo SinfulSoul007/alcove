@@ -10,6 +10,12 @@ Pinned Ardia `4a1798f6c0b6fed46834c88ca51e9c8c278074c2` `ac_extension_shortcuts.
 
 Chosen: extend the same production BrowserNativeExtensionRequests coordinator with a distinct shortcut request, then connect the actual facade/primary-window/delegate path. Reusing the programmatic-popup request would omit action execution and incorrectly share global native-promise supersession. Adding a second key monitor would compete with Chromium's own matching/reservation/named-command handling. Neither alternative fits.
 
+## Sidebar-independent popup ownership
+
+The Extensions button is inside BrowserSidebar and can disappear when the sidebar collapses. Keyboard actions and programmatic popups must keep working then. BrowserNativeWindowHost will own a transparent,noninteractive,non-accessibility1x1 anchor24points from its mounted root's top/right edges. It follows viewport resize and stays in the original browser window independently of sidebar/toolbar rebuilds. Host unmount cancels that exact registration before removing its owned views; it never replaces engine window content/delegate.
+
+Use a separate registerShortcut(anchor:store:) registration in the production coordinator/facade. Native callback source capture prefers that exact original window anchor; programmatic callbacks may retain the existing toolbar fallback if a window anchor has not been mounted. Menu clicks remain bound to their actual toolbar button. Cached authority permits only an original anchor still registered for that store/provider,never a later unrelated view. Toolbar teardown cancels only its own requests,while root/window teardown cancels the window anchor's requests. The native owner registers its root anchor after mounting. Tests must exercise keyboard/programmatic behavior with hidden/unregistered sidebar button,root replacement/teardown,and actual native-host anchor sizing/noninterception/lifetime in AppKit. This is a builder decision required by the full UI experience,not a new key matcher or engine fallback.
+
 ## Required behavior
 
 - `receiveShortcut(_ payload:[String:Any],page:AnyObject)->Bool` accepts only ready,registered,normal,original cached sources and a32-character literal a–p extensionId within the existing64 queued-work bound. Callback receipt performs no native getters,registry lookup,action execution or UI presentation. Its Bool acknowledges captured deferred work only; rejected input may use the existing real-service fallback. A consumed request never falls back later.
