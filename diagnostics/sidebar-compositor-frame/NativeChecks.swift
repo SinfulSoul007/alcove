@@ -39,7 +39,16 @@ import WebKit
             return context.makeImage()!
         }
         let parent=web.superview
+        print("NATIVE_INITIAL", "window",NSStringFromRect(window.frame),"root",NSStringFromRect(root.frame),
+              "clip",NSStringFromRect(controller.viewportRect),"web",NSStringFromRect(root.convert(web.bounds,from:web)),
+              "windowID",window.windowNumber,"scale",window.backingScaleFactor,
+              "reduceMotion",NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         controller.request(to:target)
+        print("NATIVE_REQUEST", "rects",requestedRects.map(NSStringFromRect),"completion",controller.completionSource ?? "pending",
+              "clip",NSStringFromRect(controller.viewportRect),"web",NSStringFromRect(root.convert(web.bounds,from:web)))
+        guard !callbacks.isEmpty else {
+            print("FAIL: Native fixture has no pending capture to exercise");controller.invalidate();window.close();exit(2)
+        }
         check(requestedRects == [old] && root.convert(web.bounds,from:web) == old,"Pending capture leaves the original viewport mounted and unchanged")
         time=10.02;callbacks[0](image(old))
         check(controller.hasOverlay && controller.liveSizeChanges == 1,"A current accurate frame creates one overlay and one live viewport resize")
