@@ -12,3 +12,21 @@ def generate(source):
         if source.count(old)!=1:raise ValueError('Original fixture changed; refusing ambiguous provider substitution')
         source=source.replace(old,new,1)
     return '// THROWAWAY GENERATED RESEARCH: original pixel/motion predicates unchanged.\n'+source
+
+
+def generate_compositor(source):
+    """Timing only; no geometry, ownership, opacity or scheduling changes."""
+    replacements=[
+        ('        guard let image else { return }\n        NSImage(cgImage:',
+         '        guard let image else { return }\n        let renderBegan = CACurrentMediaTime()\n        defer { let renderEnded = CACurrentMediaTime(); print("RENDER_TRACE draw", renderBegan, renderEnded, (renderEnded-renderBegan)*1000) }\n        NSImage(cgImage:'),
+        ('        let time = now()\n        var observed = scope',
+         '        let time = now()\n        defer { let renderEnded = CACurrentMediaTime(); print("RENDER_TRACE receive", time, renderEnded, (renderEnded-time)*1000) }\n        var observed = scope'),
+        ('        if web.frame.size != size { liveSizeChanges += 1; web.setFrameSize(size) }',
+         '        if web.frame.size != size {\n            let renderBegan = CACurrentMediaTime()\n            defer { let renderEnded = CACurrentMediaTime(); print("RENDER_TRACE set-size", renderBegan, renderEnded, (renderEnded-renderBegan)*1000) }\n            liveSizeChanges += 1; web.setFrameSize(size)\n        }'),
+        ('        let operation = revision\n        let scope = requiredScope ?? activeScope',
+         '        let renderBegan = CACurrentMediaTime()\n        defer { let renderEnded = CACurrentMediaTime(); if renderEnded-renderBegan > 0.008 { print("RENDER_TRACE slow-place", renderBegan, renderEnded, (renderEnded-renderBegan)*1000) } }\n        let operation = revision\n        let scope = requiredScope ?? activeScope'),
+    ]
+    for old,new in replacements:
+        if source.count(old)!=1:raise ValueError('Original compositor changed; refusing ambiguous instrumentation')
+        source=source.replace(old,new,1)
+    return '// THROWAWAY GENERATED TIMING: native behavior and motion predicates unchanged.\n'+source

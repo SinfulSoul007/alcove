@@ -11,7 +11,7 @@ import subprocess
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'sidebar-compositor-frame'))
 from contract import runtime_allowed, classify, validate_images, select_sdk
-from generate import generate
+from generate import generate, generate_compositor
 
 
 def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -56,16 +56,19 @@ def main():
     generated=output/'GeneratedChecks.swift'
     generated.write_text(generate((source_root/'diagnostics/sidebar-compositor-frame/Checks.swift').read_text()))
     generated_digest=sha(generated)
+    generated_compositor=output/'GeneratedCompositor.swift'
+    generated_compositor.write_text(generate_compositor(paths[1].read_text()))
+    generated_compositor_digest=sha(generated_compositor)
     app=output/'WK Frame Research QA.app';mac=app/'Contents/MacOS';mac.mkdir(parents=True)
     info=app/'Contents/Info.plist'
     info.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.alcove.qa.wk-frame-research',
         CFBundleExecutable='ClockMotion',CFBundleName='WK Frame Research QA',CFBundlePackageType='APPL',CFBundleVersion='1',
         NSPrincipalClass='NSApplication',NSHighResolutionCapable=True,LSMinimumSystemVersion='14.0')))
     command=['xcrun','swiftc','-parse-as-library','-O','-warnings-as-errors','-sdk',sdk,'-target','arm64-apple-macosx14.0',
-             '-module-cache-path',str(output/'cache'),str(generated),str(source_root/'diagnostics/wk-frame-research/WKCapture.swift'),str(paths[1]),str(paths[2]),str(source_root/'diagnostics/sidebar-display-clock/DisplayClock.swift'),str(source_root/'diagnostics/sidebar-display-clock/CaptureRuntime.swift'),'-o',str(mac/'ClockMotion')]
+             '-module-cache-path',str(output/'cache'),str(generated),str(source_root/'diagnostics/wk-frame-research/WKCapture.swift'),str(generated_compositor),str(paths[2]),str(source_root/'diagnostics/sidebar-display-clock/DisplayClock.swift'),str(source_root/'diagnostics/sidebar-display-clock/CaptureRuntime.swift'),'-o',str(mac/'ClockMotion')]
     with (output/'compile.log').open('w') as log:result=subprocess.run(command,cwd=source_root,stdout=log,stderr=subprocess.STDOUT,timeout=180)
     receipt=dict(source=source,inputsSHA256=inputs,inputsCommitted=committed,driver=args.driver,mode=args.axis,pattern=args.pattern,nativeChecks=args.native_checks,command=command,
-                 sdk=sdk,generatedSourceSHA256=generated_digest,compilerExit=result.returncode,compileOnly=args.compile_only,hostGUIExecuted=False)
+                 sdk=sdk,generatedSourceSHA256=generated_digest,generatedCompositorSHA256=generated_compositor_digest,compilerExit=result.returncode,compileOnly=args.compile_only,hostGUIExecuted=False)
     if result.returncode:
         (output/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
         print((output/'compile.log').read_text());return result.returncode
@@ -96,7 +99,7 @@ def main():
     log=(output/'native.log').read_text(errors='replace');print(log)
     motion=json.loads((capture/'motion.json').read_text()) if (capture/'motion.json').is_file() else {}
     passes=len(re.findall(r'^PASS:',log,re.M));failures=re.findall(r'^FAIL:.*$',log,re.M)
-    unchanged=all(sha(source_root/name)==digest for name,digest in inputs.items()) and sha(generated)==generated_digest
+    unchanged=all(sha(source_root/name)==digest for name,digest in inputs.items()) and sha(generated)==generated_digest and sha(generated_compositor)==generated_compositor_digest
     images_valid=validate_images(capture,motion)
     executables_unchanged=sha(mac/'ClockMotion')==binary_before and sha(info)==info_before
     provenance=(committed and unchanged and executables_unchanged and images_valid and motion.get('mode')==args.axis and motion.get('driver')==args.driver and motion.get('pattern')==args.pattern and motion.get('captureProvider')=='WKWebView.takeSnapshot' and
