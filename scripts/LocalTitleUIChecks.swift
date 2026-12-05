@@ -124,6 +124,12 @@ import ApplicationServices
             print("FAIL: Local title UI fixture: existing Settings accessibility control is missing")
             return 2
         }
+        press(element("link-routing-settings", in: settings))
+        guard await wait({ store.presentedPanel == .links }) else {
+            print("FAIL: Local title UI fixture: existing Settings action did not open Links")
+            return 2
+        }
+        store.presentedPanel = .settings
         let toggleID = "local-title-tidy-toggle"
         check(element(toggleID, in: settings) != nil && !store.localTitleTidyEnabled, "Settings exposes an initially off title-cleanup opt-in")
         check(enabled(element(toggleID, in: settings)) == true, "An available local model permits enabling the actual checkbox")
