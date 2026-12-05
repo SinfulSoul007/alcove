@@ -226,6 +226,28 @@ extension EngineWindowSurface {
         } catch { lease.close(); throw error }
     }
     /// An adoption uses the source's exact loaded account and the same pool.
+    /// A profile-wide manager uses the original held normal binding, including
+    /// when this window has no page. Selection/document changes do not retarget it.
+    public func extensionManagementScope(profileID:UUID)->EngineExtensionCatalogScope<Profile>? {
+        guard !EngineNativeEvents.isDelivering,!isPrivate,phase == .open,
+              let binding=bindings[profileID],!binding.value.key.isPrivate,
+              let profile=binding.lease.profile else{return nil}
+        let directory=profile.engineProfileState.storageURL.path
+        let current:@MainActor()->Bool = {[weak self,weak profile] in
+            guard let self,let profile,!EngineNativeEvents.isDelivering,!self.isPrivate,self.phase == .open,
+                  let version=self.pool.presentationAuthorityVersion,
+                  self.bindings[profileID]?.lease === binding.lease,
+                  binding.lease.profile === profile else{return false}
+            let state=profile.engineProfileState
+            guard !state.isDestroyed,!state.isPrivate,state.storageURL.path==directory,
+                  self.pool.presentationAuthorityVersion==version else{return false}
+            return self.phase == .open && self.bindings[profileID]?.lease === binding.lease &&
+                self.bindings[profileID]?.value==binding.value && self.pool.presentationAuthorityVersion==version
+        }
+        guard current() else{return nil}
+        return EngineExtensionCatalogScope(profile:profile,directory:directory,isCurrent:current)
+    }
+
     /// This preflight installs no profile binding and creates no native page.
     private func adoptionScope(_ page: Page, from source: EngineWindowSession<Provider,Surface>, expected: PageContext,
                                validating: @MainActor () -> Bool) -> (EngineWindowBinding,Profile)? {
