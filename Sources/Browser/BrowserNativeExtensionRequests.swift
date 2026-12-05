@@ -46,7 +46,7 @@ import BrowserCore
         weak var anchor:NSView?,store:BrowserStore?
         init(anchor:NSView,store:BrowserStore){self.anchor=anchor;self.store=store}
     }
-    private enum Request {case menu,popup(String,ContinuousClock.Instant)}
+    private enum Request {case menu,popup(String,ContinuousClock.Instant),shortcut(String,ContinuousClock.Instant)}
     private final class Entry {
         let source:BrowserNativeExtensionSource,request:Request
         var valid=true,reconciling=false
@@ -56,7 +56,10 @@ import BrowserCore
         var loading:NSProgressIndicator?
         var menu:NSMenu?,session:EngineExtensionViewSession<BrowserNativeExtensionHostedView>?
         init(source:BrowserNativeExtensionSource,request:Request){self.source=source;self.request=request
-            if case .popup(_,let started)=request{deadline=EngineExtensionPopupDeadline(startedAt:started)}
+            switch request {
+            case .popup(_,let started),.shortcut(_,let started):deadline=EngineExtensionPopupDeadline(startedAt:started)
+            case .menu:break
+            }
         }
     }
     private final class Slot {weak var session:EngineExtensionViewSession<BrowserNativeExtensionHostedView>?}
@@ -66,6 +69,7 @@ import BrowserCore
     private let popupSource:@MainActor(AnyObject,@MainActor(BrowserStore)->NSView?)->BrowserNativeExtensionSource?
     private let schedule:@MainActor(@escaping @MainActor()->Void)->Void
     private let startTimeout:@MainActor(ContinuousClock.Instant,@escaping @MainActor()->Void)->BrowserNativeExtensionAuthority.Cancel
+    private let now:@MainActor()->ContinuousClock.Instant
     private let isForeground:@MainActor(NSWindow)->Bool
     private let presentMenu:@MainActor(NSMenu,NSView)->Void
     private var registrations:[ObjectIdentifier:Registration]=[:],entries:[ObjectIdentifier:Entry]=[:]
@@ -83,22 +87,41 @@ import BrowserCore
          isForeground:@escaping @MainActor(NSWindow)->Bool={NSApp.isActive && $0.isKeyWindow},
          present:@escaping @MainActor(NSMenu,NSView)->Void={menu,anchor in menu.popUp(positioning:nil,at:NSPoint(x:anchor.bounds.minX,y:anchor.bounds.maxY),in:anchor)}) {
         self.isReady=isReady;self.isDelivering=isDelivering;self.isProvider=isProvider;self.source=source;self.popupSource=popupSource
-        self.schedule=schedule;self.startTimeout=startTimeout;self.isForeground=isForeground;self.presentMenu=present
+        self.schedule=schedule;self.startTimeout=startTimeout;self.now=now;self.isForeground=isForeground;self.presentMenu=present
     }
-    func register(anchor:NSView,store:BrowserStore){
+    func register(anchor:NSView,store:BrowserStore){register(anchor:anchor,store:store,windowAnchor:false)}
+    func registerShortcut(anchor:NSView,store:BrowserStore){register(anchor:anchor,store:store,windowAnchor:true)}
+    private func register(anchor:NSView,store:BrowserStore,windowAnchor:Bool){
         guard !stopped,store.pageEngine == .chromium,!store.isPrivate,store.acceptsNewRuntimeWork else{return}
         registrations=registrations.filter{$0.value.anchor != nil && $0.value.store != nil}
-        if let old=self.anchor(for:store),old !== anchor {
+        shortcutRegistrations=shortcutRegistrations.filter{$0.value.anchor != nil && $0.value.store != nil}
+        if let old=self.anchor(for:store,windowAnchor:windowAnchor),old !== anchor {
             for entry in Array(entries.values) where entry.source.anchor === old{invalidate(entry)}
         }
-        registrations[ObjectIdentifier(store)]=Registration(anchor:anchor,store:store)
+        let row=Registration(anchor:anchor,store:store)
+        if windowAnchor{shortcutRegistrations[ObjectIdentifier(store)]=row}else{registrations[ObjectIdentifier(store)]=row}
     }
-    // Baseline interface: retain the old programmatic path until the real
-    // shortcut/window-anchor/clock regressions have been observed in the VM.
-    func registerShortcut(anchor:NSView,store:BrowserStore){shortcutRegistrations[ObjectIdentifier(store)]=Registration(anchor:anchor,store:store)}
-    func receiveShortcut(_ payload:[String:Any],page:AnyObject)->Bool{receivePopup(payload,page:page)}
-    private func anchor(for store:BrowserStore)->NSView? {
-        guard let row=registrations[ObjectIdentifier(store)],row.store === store else{return nil};return row.anchor
+    private func anchor(for store:BrowserStore,windowAnchor:Bool=false)->NSView? {
+        let rows=windowAnchor ? shortcutRegistrations:registrations
+        guard let row=rows[ObjectIdentifier(store)],row.store === store else{return nil};return row.anchor
+    }
+    private func registered(_ anchor:NSView,store:BrowserStore)->Bool {
+        self.anchor(for:store) === anchor || self.anchor(for:store,windowAnchor:true) === anchor
+    }
+    func receiveShortcut(_ payload:[String:Any],page:AnyObject)->Bool {
+        guard let (id,source)=captureCallback(payload,page:page,requiresWindowAnchor:true) else{return false}
+        return enqueue(source:source,request:.shortcut(id,now()))
+    }
+    private func captureCallback(_ payload:[String:Any],page:AnyObject,requiresWindowAnchor:Bool)->(String,BrowserNativeExtensionSource)? {
+        guard !stopped,isReady(),queued.count<64,
+              let id=payload["extensionId"] as? String,id.utf8.count==32,id.utf8.allSatisfy({(97...112).contains($0)}),
+              let source=popupSource(page,{[weak self] store in
+                  self?.anchor(for:store,windowAnchor:true) ?? (requiresWindowAnchor ? nil:self?.anchor(for:store))
+              }),let store=source.store,let anchor=source.anchor,
+              store.pageEngine == .chromium,!store.isPrivate,store.acceptsNewRuntimeWork,isProvider(store),registered(anchor,store:store),
+              !requiresWindowAnchor || self.anchor(for:store,windowAnchor:true) === anchor,source.cacheCurrent(),
+              !stopped,isReady(),queued.count<64 else{return nil}
+        return (id,source)
     }
     func open(from anchor:NSView,store:BrowserStore){
         guard !stopped,!isDelivering(),self.anchor(for:store) === anchor,let window=anchor.window else{return}
@@ -112,10 +135,8 @@ import BrowserCore
         // The engine supersedes its single pending promise before delivering
         // every callback, including one this provider will decline.
         if let previous=pendingPopup {pendingPopup=nil;invalidate(previous)}
-        guard !stopped,isReady(),queued.count<64,
-              let id=payload["extensionId"] as? String,id.utf8.count==32,id.utf8.allSatisfy({(97...112).contains($0)}),
-              let source=popupSource(page,{[weak self] in self?.anchor(for:$0)}),source.cacheCurrent() else{return false}
-        return enqueue(source:source,request:.popup(id,ContinuousClock.now))
+        guard let (id,source)=captureCallback(payload,page:page,requiresWindowAnchor:false) else{return false}
+        return enqueue(source:source,request:.popup(id,now()))
     }
     @discardableResult private func enqueue(source:BrowserNativeExtensionSource,request:Request)->Bool {
         guard !stopped,queued.count<64,source.cacheCurrent(),!stopped,queued.count<64 else{return false}
@@ -139,9 +160,9 @@ import BrowserCore
     private func cached(_ entry:Entry)->Bool {
         guard !stopped,entry.valid,entries[entry.source.windowID] === entry,isReady(),
               let store=entry.source.store,let anchor=entry.source.anchor,store.pageEngine == .chromium,!store.isPrivate,store.acceptsNewRuntimeWork,isProvider(store),
-              self.anchor(for:store) === anchor,entry.source.cacheCurrent() else{return false}
+              registered(anchor,store:store),entry.source.cacheCurrent() else{return false}
         return !stopped && entry.valid && entries[entry.source.windowID] === entry && isReady() &&
-            isProvider(store) && self.anchor(for:store) === anchor
+            isProvider(store) && registered(anchor,store:store)
     }
     /// End on actual UI authority and pure original identity after the last
     /// reentrant engine query. Never call native validation after foreground.
@@ -150,10 +171,10 @@ import BrowserCore
               window.isVisible,!window.isMiniaturized,window.attachedSheet==nil,!anchor.isHiddenOrHasHiddenAncestor,
               !anchor.visibleRect.intersection(anchor.bounds).isEmpty else{return false}
         guard !foreground || isForeground(window) else{return false}
-        return cached(entry) && (entry.target?.cacheCurrent() ?? true) && (entry.deadline?.allows() ?? true)
+        return cached(entry) && (entry.target?.cacheCurrent() ?? true) && (entry.deadline?.allows(at:now()) ?? true)
     }
     private func current(_ entry:Entry,foreground:Bool=false)->Bool {
-        guard !isDelivering(),cached(entry),entry.deadline?.allows() ?? true,
+        guard !isDelivering(),cached(entry),entry.deadline?.allows(at:now()) ?? true,
               let target=entry.target,target.isCurrent() else{return false}
         return buttonCurrent(entry,foreground:foreground)
     }
@@ -166,7 +187,7 @@ import BrowserCore
         let menu=BrowserNativeExtensionMenu.unavailable();entry.menu=menu;presentMenu(menu,anchor);entry.menu=nil
     }
     private func begin(_ entry:Entry){
-        guard cached(entry),entry.deadline?.allows() ?? true,!isDelivering(),
+        guard cached(entry),entry.deadline?.allows(at:now()) ?? true,!isDelivering(),
               let target=entry.source.locate(),cached(entry) else{unavailable(entry);return}
         entry.target=target
         guard current(entry) else{unavailable(entry);return}
@@ -180,7 +201,7 @@ import BrowserCore
         guard current(entry) else{observation();invalidate(entry);return};entry.observation=observation
         if let expiry=entry.deadline?.expiresAt {
             entry.timer=startTimeout(expiry){[weak self,weak entry] in
-                guard let self,let entry,entry.valid,self.entries[entry.source.windowID] === entry,entry.deadline?.allows()==false else{return}
+                guard let self,let entry,entry.valid,self.entries[entry.source.windowID] === entry,entry.deadline?.allows(at:self.now())==false else{return}
                 self.invalidate(entry)
             }
         }
@@ -215,6 +236,9 @@ import BrowserCore
                 guard let self,let entry else{return false};return self.current(entry)
             },perform:{[weak self,weak entry] id in guard let self,let entry else{return};self.perform(id,entry:entry)})
             present(menu,entry:entry)
+        case .shortcut(let id,_):
+            guard enabled.contains(id) else{invalidate(entry);return}
+            perform(id,entry:entry)
         case .popup(let id,_):
             guard enabled.contains(id),let state=states([id],entry:entry)?[id],state.enabled,let url=state.popupURL else{invalidate(entry);return}
             showPopup(id:id,url:url,entry:entry)
@@ -261,7 +285,7 @@ import BrowserCore
             return resource
         },show:{[weak self,weak entry] resource in
             guard let self,let entry,self.foreground(entry),let anchor=entry.source.anchor,resource.show(anchor),self.current(entry) else{return false}
-            if entry.deadline != nil {guard entry.deadline?.markPresented()==true else{return false};entry.timer?();entry.timer=nil}
+            if entry.deadline != nil {guard entry.deadline?.markPresented(at:self.now())==true else{return false};entry.timer?();entry.timer=nil}
             return self.current(entry)
         },dismiss:{$0.dismiss()},retire:{$0.retire()},schedule:schedule)
         slot.session=session;entry.session=session;session.start()
@@ -281,12 +305,13 @@ import BrowserCore
     }
     func cancel(from anchor:NSView){
         registrations=registrations.filter{$0.value.anchor !== anchor && $0.value.anchor != nil && $0.value.store != nil}
+        shortcutRegistrations=shortcutRegistrations.filter{$0.value.anchor !== anchor && $0.value.anchor != nil && $0.value.store != nil}
         for entry in Array(entries.values) where entry.source.anchor === anchor{invalidate(entry)}
     }
     func retire(window:NSWindow){
         if let entry=entries[ObjectIdentifier(window)]{invalidate(entry)}
     }
-    func stop(){guard !stopped else{return};stopped=true;registrations.removeAll();for entry in Array(entries.values){invalidate(entry)}}
+    func stop(){guard !stopped else{return};stopped=true;registrations.removeAll();shortcutRegistrations.removeAll();for entry in Array(entries.values){invalidate(entry)}}
     deinit {
         let entries=Array(entries.values),schedule=schedule
         Task{@MainActor in schedule{for entry in entries{entry.valid=false;Self.cleanup(entry)}}}
