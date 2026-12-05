@@ -8,6 +8,22 @@ import BrowserCore
     @MainActor static func finish(_ f:RequestFixture,_ index:Int=0,enabled:Bool=true,blocked:Bool=false,include:Bool=true){
         f.flush();if f.waits.indices.contains(index){f.reply(index,enabled:enabled,blocked:blocked,include:include)};f.flush()
     }
+    @MainActor static func realWindowDeparture() async throws {
+        let f=RequestFixture(),a=f.addWindow(),b=f.addWindow();defer{f.cleanup()}
+        NSApp.activate();f.windows[a].makeKeyAndOrderFront(nil)
+        for _ in 0..<5{try await Task.sleep(for:.milliseconds(20))}
+        let accepted=f.shortcut(a);f.flush()
+        var departures=0
+        let token=NotificationCenter.default.addObserver(forName:NSWindow.didResignKeyNotification,object:f.windows[a],queue:.main){_ in MainActor.assumeIsolated{departures+=1}}
+        defer{NotificationCenter.default.removeObserver(token)}
+        f.windows[b].makeKeyAndOrderFront(nil)
+        for _ in 0..<5{try await Task.sleep(for:.milliseconds(20))}
+        f.windows[a].makeKeyAndOrderFront(nil)
+        for _ in 0..<5{try await Task.sleep(for:.milliseconds(20))}
+        if !f.waits.isEmpty{f.reply()};f.flush()
+        print("Window departure probe: resign notifications=\(departures), actions=\(f.executes)")
+        check(accepted && departures>0 && f.executes==0 && f.creates==0,"Real window departure and return cannot revive a waiting keyboard action")
+    }
     @MainActor static func main() async throws {
         _=NSApplication.shared;NSApp.setActivationPolicy(.regular)
         try await runNativeExtensionWindowAnchorChecks(check:check)
@@ -51,6 +67,16 @@ import BrowserCore
         run{f in let a=f.addWindow();f.outcome="sidePanel";f.popup="";let accepted=f.shortcut(a);finish(f);check(accepted && f.executes==1 && f.creates==0 && f.stores[a].message != nil,"Side-panel outcome gives original-window feedback after one action")}
         run{f in let a=f.addWindow();let accepted=f.shortcut(a);f.flush();if let done=f.waits.first?.1{done(.failure(.unavailable))};f.flush();check(accepted && f.executes==0 && f.creates==0,"Catalog failure retires accepted shortcut without native execution")}
         run{f in let a=f.addWindow();let rejected:[Any]=["",String(repeating:"a",count:31),String(repeating:"a",count:33),String(repeating:"A",count:32),String(repeating:"😀",count:8),NSNumber(value:1),NSNull()];let answers=rejected.map{f.requests.receiveShortcut(["extensionId":$0],page:f.pages[a])};f.flush();check(answers.allSatisfy{!$0} && f.waits.isEmpty,"Shortcut receipt rejects malformed native ID types and exact grammar boundaries")}
+        // These catch lost foreground history, not merely a false foreground at delivery.
+        run{f in let a=f.addWindow();let accepted=f.shortcut(a);NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:f.windows[a]);finish(f);check(accepted && f.waits.isEmpty && f.executes==0,"Original window departure before deferred delivery permanently retires its shortcut")}
+        run{f in let a=f.addWindow();let accepted=f.shortcut(a);f.flush();NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:f.windows[a]);f.foreground=true;finish(f);check(accepted && f.executes==0 && f.creates==0,"Returning to the original window cannot revive a catalog-waiting shortcut")}
+        run{f in let a=f.addWindow();let accepted=f.shortcut(a);f.flush();NotificationCenter.default.post(name:NSApplication.didResignActiveNotification,object:NSApp);f.foreground=true;finish(f);check(accepted && f.executes==0 && f.creates==0,"App departure and return cannot revive a waiting keyboard action")}
+        run{f in let a=f.addWindow(),b=f.addWindow();let accepted=f.shortcut(a);f.flush();NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:f.windows[b]);finish(f);check(accepted && f.executes==1 && f.shows==1,"An unrelated window's key departure preserves the original shortcut")}
+        run{f in let a=f.addWindow();let accepted=f.shortcut(a);finish(f);NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:f.windows[a]);NotificationCenter.default.post(name:NSApplication.didResignActiveNotification,object:NSApp);f.foreground=false;f.flush();check(accepted && f.shows==1 && f.retires==0 && f.lifetimes.first?()==true,"Already shown shortcut popup preserves its own lifetime across key transfer")}
+        run{f in let a=f.addWindow(),b=f.addWindow();_ = f.popup(b);f.flush();let accepted=f.shortcut(a);f.flush();NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:f.windows[a]);f.reply(0);f.flush();if f.waits.count>1{f.reply(1)};f.flush();check(accepted && f.executes==0 && f.shows==1,"Keyboard departure cancels only its entry and preserves another window's programmatic promise")}
+        run{f in let a=f.addWindow();f.onExecute={NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:f.windows[a])};let accepted=f.shortcut(a);finish(f);check(accepted && f.executes==1 && f.shows==1,"Action's own key transfer after dispatch does not revoke its popup")}
+        run{f in let a=f.addWindow();f.onPrepareExecute={NotificationCenter.default.post(name:NSWindow.didResignKeyNotification,object:f.windows[a]);f.foreground=true};let accepted=f.shortcut(a);finish(f);check(accepted && f.executes==0 && f.creates==0,"Departure during native action preparation revokes the final user-action handoff")}
+        try await realWindowDeparture()
         print("Native extension shortcuts: \(count) checks, \(failures) failures");exit(failures==0 ? 0:1)
     }
 }
