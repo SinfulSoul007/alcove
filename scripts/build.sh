@@ -29,7 +29,12 @@ for resource in domains.txt source.json LICENSE.PhishDestroy.txt; do
     cp "Resources/WebsiteProtection/$resource" "$MANUAL/WebsiteProtection/$resource"
 done
 xcrun swiftc "${FLAGS[@]}" -emit-module -emit-library -enable-testing -module-name BrowserCore Sources/BrowserCore/*.swift -o "$MANUAL/libBrowserCore.dylib" -emit-module-path "$MANUAL/BrowserCore.swiftmodule"
-if [[ "${1:-}" == "extension-action-test" ]]; then
+if [[ "${1:-}" == "extension-popup-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserExtensionPopup.swift scripts/BrowserExtensionPopupChecks.swift -o "$MANUAL/extension-popup-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/extension-popup-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "engine-extension-action-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionActionChecks.swift -o "$MANUAL/extension-action-checks"
     "$MANUAL/extension-action-checks"
     exit

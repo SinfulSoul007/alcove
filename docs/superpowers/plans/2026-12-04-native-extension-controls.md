@@ -35,7 +35,7 @@
 - EngineExtensionPopupSize: Equatable,Sendable: width,height:Double; init(preferredWidth:Double,preferredHeight:Double,availableWidth:Double=800,availableHeight:Double=600).
 - @MainActor EngineExtensionViewSession<Resource:AnyObject>: Cancel=@MainActor()->Void; init(isCurrent:@escaping()->Bool,observe:@escaping(@escaping()->Void)->Cancel,create:@escaping()->Resource?,show:@escaping(Resource)->Bool,dismiss:@escaping(Resource)->Void,retire:@escaping(Resource)->Void,schedule:@escaping(@escaping()->Void)->Void). start(),reconcile(),close(),resourceClosed(),isClosed:Bool. start schedules deferred open; reconcile coalesces deferred validation; close revokes synchronously before deferred independent cleanup. deinit retires owned resource independently. All closure arguments MainActor.
 
-- [x] Write grammar/URL/size/session behavior checks and build mode; run bash scripts/build.sh extension-action-test. Expected missing production APIs RED.
+- [x] Write grammar/URL/size/session behavior checks and build mode; run bash scripts/build.sh engine-extension-action-test. Expected missing production APIs RED.
 - [x] Implement the exact bounded fields/URL/size and lifecycle contracts. Test actual lifecycle with test resources and a controlled scheduler; record external create/show/retire outcomes, not mocked framework behavior. Expected zero failures for every specified race and boundary.
 - [x] Run original catalog/consent/permission plus action suites; compare original tests to2fbdafa. Expected0 failures. Commit/task-done.
 
