@@ -1,13 +1,13 @@
-name: Local title controller checks
+name: Local title full browser regression
 on:
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  native:
-    name: Stored title controller
+  full:
+    name: Full browser and Core suites
     runs-on: macos-26
-    timeout-minutes: 25
+    timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
@@ -20,23 +20,27 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -m)" = arm64
           test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
-          mkdir -p .build/title-controller-evidence
-          git rev-parse HEAD > .build/title-controller-evidence/source.txt
-          git ls-files -z | xargs -0 shasum -a 256 > .build/title-controller-evidence/source-before.sha256
-          xcodebuild -version > .build/title-controller-evidence/tools.log
-      - name: Run stored-tab generation and persistence checks
+          mkdir -p .build/title-full-evidence
+          git rev-parse HEAD > .build/title-full-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/title-full-evidence/source-before.sha256
+          xcodebuild -version > .build/title-full-evidence/tools.log
+      - name: Run complete BrowserCore XCTest suite
         run: |
           set -o pipefail
-          bash scripts/build.sh local-title-tidy-test 2>&1 | tee .build/title-controller-evidence/tests.log
+          swift test 2>&1 | tee .build/title-full-evidence/core-tests.log
+      - name: Run complete browser regression suite
+        run: |
+          set -o pipefail
+          bash scripts/build.sh test 2>&1 | tee .build/title-full-evidence/tests.log
       - name: Verify inputs stayed unchanged
         if: always()
         run: |
-          shasum -a 256 -c .build/title-controller-evidence/source-before.sha256 > .build/title-controller-evidence/source-after.log
+          shasum -a 256 -c .build/title-full-evidence/source-before.sha256 > .build/title-full-evidence/source-after.log
           git diff --exit-code
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: local-title-controller-${{ github.run_id }}-${{ github.run_attempt }}
+          name: local-title-full-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           if-no-files-found: error
-          path: .build/title-controller-evidence/*
+          path: .build/title-full-evidence/*
