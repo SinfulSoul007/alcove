@@ -1,0 +1,75 @@
+name: Native extension regressions
+
+on:
+  push:
+    paths:
+      - 'Sources/**'
+      - 'scripts/**'
+      - 'vendor/**'
+      - '.github/workflows/native-extensions.yml'
+  pull_request:
+    paths:
+      - 'Sources/**'
+      - 'scripts/**'
+      - 'vendor/**'
+      - '.github/workflows/native-extensions.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-extensions-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regressions:
+    name: Extension ${{ matrix.group }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+        group: [core, popup, application]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Record exact regression source
+        run: |
+          mkdir -p .build/native-extension-evidence
+          git rev-parse HEAD > .build/native-extension-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/native-extension-evidence/source-before.sha256
+      - name: Run native and original WebKit extension regressions
+        env:
+          CHECK_GROUP: ${{ matrix.group }}
+        run: |
+          set -o pipefail
+          case "$CHECK_GROUP" in
+            core) modes="engine-extension-action-test extension-catalog-test extension-consent-test permission-test" ;;
+            popup) modes="extension-popup-test native-extension-control-test" ;;
+            application) modes="extension-action-test stored-page-source-test" ;;
+            *) exit 2 ;;
+          esac
+          result=0
+          for mode in $modes; do
+            code=0
+            bash scripts/build.sh "$mode" 2>&1 | tee ".build/native-extension-evidence/$mode.log" || code=$?
+            printf '%s\n' "$code" > ".build/native-extension-evidence/$mode.exit"
+            if [ "$code" -ne 0 ]; then result=1; fi
+          done
+          exit "$result"
+      - name: Verify exact inputs unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/native-extension-evidence/source-before.sha256 > .build/native-extension-evidence/source-after.log
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-extension-${{ matrix.group }}-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: error
+          path: .build/native-extension-evidence/*
