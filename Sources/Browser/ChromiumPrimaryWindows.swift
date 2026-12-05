@@ -105,7 +105,12 @@ import BrowserCore
         }
         guard current() else{return nil}
         return ChromiumExtensionControlSource(window:window,anchor:anchor,page:page,nativeWindow:entry.runtime.session.surface.owner,
-                                             store:store,locate:locate,cacheCurrent:current)
+                                             store:store,locate:locate,cacheCurrent:current,captureMount:{[weak page,weak window,weak source] in
+            guard !EngineNativeEvents.isDelivering,current(),let page,let window,let source else{return nil}
+            let view=page.view
+            guard current(),let mount=NativePageHost.permissionLease(view,identity:BrowserPagePresentationIdentity(source:ObjectIdentifier(source),attachment:attachment,binding:ticket.binding),window:window),current() else{return nil}
+            return mount
+        })
     }
     private func pageConsentLocator(for page:ArdiaCoreTab,normalProfile:ArdiaCoreProfile?) -> ChromiumPermissionRequests.Locator? {
         guard !stopped, runtime.application.engineIsReady else { return nil }

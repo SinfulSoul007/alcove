@@ -34,7 +34,7 @@ import BrowserCore
             self?.waits.append((gate,done));return{[weak self] in self?.cancels+=1}
         },states:{[weak self] ids,_ in
             guard let self else{return nil};return try? EngineExtensionActionState.decode([self.id:["title":"Owned action","badgeText":"","popup":self.popup,"enabled":self.actionEnabled]],extensionIDs:ids)
-        },execute:{[weak self] _,_ in self?.executes+=1;return "popup"},create:{[weak self] _,_,_,_ in
+        },execute:{[weak self] _,_ in self?.executes+=1;return "popup"},create:{[weak self] _,_,_,_,_ in
             guard let self else{return nil};self.creates+=1;self.onCreate?()
             return BrowserNativeExtensionHostedView(show:{[weak self] _ in self?.shows+=1;return true},dismiss:{},retire:{[weak self] in self?.retires+=1})
         })

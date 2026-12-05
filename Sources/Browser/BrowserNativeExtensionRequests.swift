@@ -17,12 +17,12 @@ import BrowserCore
     let catalog:@MainActor(@escaping Current,@escaping Completion)->Cancel
     let states:@MainActor([String],@escaping Current)->[String:EngineExtensionActionState]?
     let execute:@MainActor(String,@escaping Current)->String?
-    let create:@MainActor(String,String,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?
+    let create:@MainActor(String,String,@escaping Current,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?
     init(isCurrent:@escaping Current,cacheCurrent:@escaping Current,observe:@escaping @MainActor(@escaping CurrentChange)->Cancel,
          catalog:@escaping @MainActor(@escaping Current,@escaping Completion)->Cancel,
          states:@escaping @MainActor([String],@escaping Current)->[String:EngineExtensionActionState]?,
          execute:@escaping @MainActor(String,@escaping Current)->String?,
-         create:@escaping @MainActor(String,String,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?) {
+         create:@escaping @MainActor(String,String,@escaping Current,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?) {
         self.isCurrent=isCurrent;self.cacheCurrent=cacheCurrent;self.observe=observe;self.catalog=catalog;self.states=states;self.execute=execute;self.create=create
     }
 }
@@ -31,7 +31,13 @@ import BrowserCore
     weak var window:NSWindow?,anchor:NSView?,store:BrowserStore?
     let locate:@MainActor()->BrowserNativeExtensionAuthority?,cacheCurrent:@MainActor()->Bool
     init(window:NSWindow,anchor:NSView,store:BrowserStore,locate:@escaping @MainActor()->BrowserNativeExtensionAuthority?,cacheCurrent:@escaping @MainActor()->Bool){
-        windowID=ObjectIdentifier(window);self.window=window;self.anchor=anchor;self.store=store;self.locate=locate;self.cacheCurrent=cacheCurrent
+        windowID=ObjectIdentifier(window);self.window=window;self.anchor=anchor;self.store=store;self.locate=locate
+        let selection=store.tabSelectionGeneration,writer=store.metadataWriter,lease=writer.metadataOwnership
+        self.cacheCurrent={ [weak store,weak writer,weak lease] in
+            guard let store,let writer,store.tabSelectionGeneration==selection,store.metadataWriter === writer,
+                  writer.metadataOwnership === lease,cacheCurrent() else{return false}
+            return store.tabSelectionGeneration==selection && store.metadataWriter === writer && writer.metadataOwnership === lease
+        }
     }
 }
 
@@ -47,6 +53,7 @@ import BrowserCore
         var target:BrowserNativeExtensionAuthority?
         var cancel:BrowserNativeExtensionAuthority.Cancel?,observation:(@MainActor()->Void)?
         var deadline:EngineExtensionPopupDeadline?,timer:BrowserNativeExtensionAuthority.Cancel?
+        var loading:NSProgressIndicator?
         var menu:NSMenu?,session:EngineExtensionViewSession<BrowserNativeExtensionHostedView>?
         init(source:BrowserNativeExtensionSource,request:Request){self.source=source;self.request=request
             if case .popup(_,let started)=request{deadline=EngineExtensionPopupDeadline(startedAt:started)}
@@ -62,6 +69,7 @@ import BrowserCore
     private let isForeground:@MainActor(NSWindow)->Bool
     private let presentMenu:@MainActor(NSMenu,NSView)->Void
     private var registrations:[ObjectIdentifier:Registration]=[:],entries:[ObjectIdentifier:Entry]=[:]
+    private weak var pendingPopup:Entry?
     private var queued:Set<UUID>=[]
     private var stopped=false
     init(isReady:@escaping @MainActor()->Bool,isDelivering:@escaping @MainActor()->Bool,
@@ -87,11 +95,17 @@ import BrowserCore
         guard let row=registrations[ObjectIdentifier(store)],row.store === store else{return nil};return row.anchor
     }
     func open(from anchor:NSView,store:BrowserStore){
-        guard !stopped,!isDelivering(),self.anchor(for:store) === anchor,
-              let source=self.source(store,anchor) else{return}
-        enqueue(source:source,request:.menu)
+        guard !stopped,!isDelivering(),self.anchor(for:store) === anchor,let window=anchor.window else{return}
+        if let old=entries[ObjectIdentifier(window)],old.source.anchor === anchor,old.loading != nil{
+            invalidate(old);return
+        }
+        let captured=source(store,anchor) ?? BrowserNativeExtensionSource(window:window,anchor:anchor,store:store,locate:{nil},cacheCurrent:{true})
+        enqueue(source:captured,request:.menu)
     }
     func receivePopup(_ payload:[String:Any],page:AnyObject)->Bool {
+        // The engine supersedes its single pending promise before delivering
+        // every callback, including one this provider will decline.
+        if let previous=pendingPopup {pendingPopup=nil;invalidate(previous)}
         guard !stopped,isReady(),queued.count<64,
               let id=payload["extensionId"] as? String,id.utf8.count==32,id.utf8.allSatisfy({(97...112).contains($0)}),
               let source=popupSource(page,{[weak self] in self?.anchor(for:$0)}),source.cacheCurrent() else{return false}
@@ -102,6 +116,13 @@ import BrowserCore
         if let old=entries[source.windowID]{invalidate(old)}
         let entry=Entry(source:source,request:request),token=UUID()
         entries[source.windowID]=entry;queued.insert(token)
+        if case .popup=entry.request{pendingPopup=entry}
+        if case .menu=entry.request,buttonCurrent(entry),let anchor=entry.source.anchor{
+            let spinner=NSProgressIndicator(frame:NSRect(x:max(0,anchor.bounds.maxX-16),y:anchor.bounds.midY-6,width:12,height:12))
+            spinner.style = .spinning;spinner.controlSize = .small;spinner.isDisplayedWhenStopped=false
+            spinner.autoresizingMask=[.minXMargin,.minYMargin,.maxYMargin]
+            anchor.addSubview(spinner);spinner.startAnimation(nil);entry.loading=spinner
+        }
         schedule{[weak self,weak entry] in
             guard let self else{return};defer{self.queued.remove(token)}
             guard let entry else{return}
@@ -111,24 +132,38 @@ import BrowserCore
     }
     private func cached(_ entry:Entry)->Bool {
         guard !stopped,entry.valid,entries[entry.source.windowID] === entry,isReady(),
-              let store=entry.source.store,let anchor=entry.source.anchor,isProvider(store),
+              let store=entry.source.store,let anchor=entry.source.anchor,store.pageEngine == .chromium,!store.isPrivate,store.acceptsNewRuntimeWork,isProvider(store),
               self.anchor(for:store) === anchor,entry.source.cacheCurrent() else{return false}
         return !stopped && entry.valid && entries[entry.source.windowID] === entry && isReady() &&
             isProvider(store) && self.anchor(for:store) === anchor
     }
-    private func current(_ entry:Entry)->Bool {
-        guard !isDelivering(),cached(entry),entry.deadline?.allows() ?? true,
-              let anchor=entry.source.anchor,let window=entry.source.window,anchor.window === window,
+    /// End on actual UI authority and pure original identity after the last
+    /// reentrant engine query. Never call native validation after foreground.
+    private func buttonCurrent(_ entry:Entry,foreground:Bool=false)->Bool {
+        guard cached(entry),let anchor=entry.source.anchor,let window=entry.source.window,anchor.window === window,
               window.isVisible,!window.isMiniaturized,window.attachedSheet==nil,!anchor.isHiddenOrHasHiddenAncestor,
-              !anchor.visibleRect.intersection(anchor.bounds).isEmpty,cached(entry),let target=entry.target,
-              target.isCurrent(),cached(entry) else{return false}
-        return cached(entry) && (entry.deadline?.allows() ?? true)
+              !anchor.visibleRect.intersection(anchor.bounds).isEmpty else{return false}
+        guard !foreground || isForeground(window) else{return false}
+        return cached(entry) && (entry.target?.cacheCurrent() ?? true) && (entry.deadline?.allows() ?? true)
+    }
+    private func current(_ entry:Entry,foreground:Bool=false)->Bool {
+        guard !isDelivering(),cached(entry),entry.deadline?.allows() ?? true,
+              let target=entry.target,target.isCurrent() else{return false}
+        return buttonCurrent(entry,foreground:foreground)
+    }
+    private static func finishLoading(_ entry:Entry){
+        let spinner=entry.loading;entry.loading=nil;spinner?.stopAnimation(nil);spinner?.removeFromSuperview()
+    }
+    private func unavailable(_ entry:Entry){
+        Self.finishLoading(entry)
+        guard case .menu=entry.request,buttonCurrent(entry,foreground:true),let anchor=entry.source.anchor else{invalidate(entry);return}
+        let menu=BrowserNativeExtensionMenu.unavailable();entry.menu=menu;presentMenu(menu,anchor);entry.menu=nil
     }
     private func begin(_ entry:Entry){
         guard cached(entry),entry.deadline?.allows() ?? true,!isDelivering(),
-              let target=entry.source.locate(),cached(entry) else{invalidate(entry);return}
+              let target=entry.source.locate(),cached(entry) else{unavailable(entry);return}
         entry.target=target
-        guard current(entry) else{invalidate(entry);return}
+        guard current(entry) else{unavailable(entry);return}
         let observation=target.observe{[weak self,weak entry] in
             guard let self,let entry,!self.stopped,entry.valid,self.entries[entry.source.windowID] === entry,!entry.reconciling else{return};entry.reconciling=true
             schedule{[weak self,weak entry] in
@@ -149,7 +184,7 @@ import BrowserCore
         }){[weak self,weak entry] result in
             guard let self,let entry else{return}
             guard self.current(entry) else{self.invalidate(entry);return}
-            entry.cancel=nil
+            Self.finishLoading(entry);entry.cancel=nil
             switch result {
             case .failure:
                 if case .menu=entry.request{self.present(BrowserNativeExtensionMenu.unavailable(),entry:entry)}else{self.invalidate(entry)}
@@ -179,15 +214,10 @@ import BrowserCore
             showPopup(id:id,url:url,entry:entry)
         }
     }
-    private func foreground(_ entry:Entry)->Bool {
-        guard current(entry),let window=entry.source.window,isForeground(window) else{return false}
-        return current(entry)
-    }
+    private func foreground(_ entry:Entry)->Bool {current(entry,foreground:true)}
     private func present(_ menu:NSMenu,entry:Entry){
-        guard foreground(entry),let anchor=entry.source.anchor else{invalidate(entry);return}
-        guard current(entry) else{return};entry.menu=menu
-        presentMenu(menu,anchor)
-        entry.menu=nil
+        guard let anchor=entry.source.anchor,foreground(entry) else{invalidate(entry);return}
+        entry.menu=menu;presentMenu(menu,anchor);entry.menu=nil
     }
     private func perform(_ id:String,entry:Entry){
         guard let state=states([id],entry:entry)?[id],state.enabled,foreground(entry),let target=entry.target else{invalidate(entry);return}
@@ -210,14 +240,18 @@ import BrowserCore
             guard let self,let entry else{return false};return self.current(entry)
         },observe:{[weak entry] changed in entry?.target?.observe(changed) ?? {}},create:{[weak self,weak entry,slot] in
             guard let self,let entry else{return nil}
-            guard self.foreground(entry),let target=entry.target,self.foreground(entry) else{self.invalidate(entry);return nil}
+            guard let state=self.states([id],entry:entry)?[id],state.enabled,state.popupURL==url,
+                  let target=entry.target,self.foreground(entry) else{self.invalidate(entry);return nil}
             let resource=target.create(id,url,{[weak self,weak entry] in
+                guard let self,let entry else{return false};return self.foreground(entry)
+            },{[weak self,weak entry] in
                 guard let self,let entry else{return false};return self.current(entry)
             },{[weak self,weak entry,weak slot] in
                 guard let session=slot?.session else{return};session.resourceClosed()
                 if let self,let entry,entry.session === session{self.invalidate(entry)}
             })
             guard let resource else{self.invalidate(entry);return nil}
+            if self.pendingPopup === entry{self.pendingPopup=nil}
             return resource
         },show:{[weak self,weak entry] resource in
             guard let self,let entry,self.foreground(entry),let anchor=entry.source.anchor,resource.show(anchor),self.current(entry) else{return false}
@@ -228,11 +262,13 @@ import BrowserCore
     }
     private func invalidate(_ entry:Entry){
         guard entry.valid else{return};entry.valid=false
+        if pendingPopup === entry{pendingPopup=nil}
         if entries[entry.source.windowID] === entry{entries.removeValue(forKey:entry.source.windowID)}
         entry.session?.close()
         schedule{Self.cleanup(entry)}
     }
     private static func cleanup(_ entry:Entry){
+        finishLoading(entry)
         let cancel=entry.cancel,observation=entry.observation,menu=entry.menu
         entry.cancel=nil;entry.observation=nil;entry.menu=nil;entry.timer?();entry.timer=nil
         entry.session?.close();entry.session=nil;menu?.cancelTracking();cancel?();observation?()

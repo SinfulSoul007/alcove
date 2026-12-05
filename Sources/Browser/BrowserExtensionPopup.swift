@@ -46,7 +46,7 @@ import BrowserCore
             availableWidth:screen.map{max(1,$0.width-32)} ?? 800,availableHeight:screen.map{max(1,$0.height-32)} ?? 600)
         return NSSize(width:size.width,height:size.height)
     }
-    @discardableResult func show()->Bool {
+    @discardableResult func show(canPresent:@MainActor()->Bool={true})->Bool {
         guard !finished else{return false}
         guard anchorIsCurrent,let anchor,
               content.superview==nil || content.superview === controller.view else{close();return false}
@@ -56,7 +56,7 @@ import BrowserCore
         let probe=AnchorProbe(frame:.zero);self.probe=probe
         probe.changed={[weak self] in guard let self,!self.finished else{return};if !self.anchorIsCurrent{self.close()}}
         anchor.addSubview(probe)
-        guard !finished,anchorIsCurrent,content.superview === controller.view else{close();return false}
+        guard !finished,canPresent(),!finished,anchorIsCurrent,content.superview === controller.view else{close();return false}
         popover.show(relativeTo:anchor.bounds,of:anchor,preferredEdge:.minY)
         guard !finished,anchorIsCurrent,popover.isShown else{close();return false}
         escapeMonitor=NSEvent.addLocalMonitorForEvents(matching:.keyDown){[weak self] event in

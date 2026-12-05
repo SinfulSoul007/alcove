@@ -26,10 +26,30 @@ import SwiftUI
     }
     static func permissionLease(_ view:NSView,identity:BrowserPagePresentationIdentity,window:NSWindow)->PermissionLease? {
         guard isPresentedForPermission(view,identity:identity,window:window) else{return nil}
-        return PermissionLease(isCurrent:{[weak view,weak window] in
-            guard let view,let window else{return false};return isPresentedForPermission(view,identity:identity,window:window)
+        guard let host=mounts[ObjectIdentifier(view)]?.host else{return nil}
+        let generation=host.permissionGeneration
+        return PermissionLease(isCurrent:{[weak host,weak view,weak window] in
+            guard let host,let view,let window else{return false}
+            // Pure stored identity: all reentrant native and UI checks must
+            // precede this final original-mount capability check.
+            return host.permissionGeneration==generation && !host.updating &&
+                mounts[ObjectIdentifier(view)]?.host === host && mounts[ObjectIdentifier(view)]?.view === view &&
+                host.mountedView === view && host.cachedIdentity==identity && host.cachedWindow === window && host.requiresWindow
         })
     }
+    @MainActor private final class PermissionProbe:NSView {
+        weak var host:NativePageHost?
+        init(host:NativePageHost){self.host=host;super.init(frame:.zero);setAccessibilityElement(false)}
+        required init?(coder:NSCoder){fatalError("init(coder:) has not been implemented")}
+        private func changed(){guard let host else{return};host.permissionGeneration=UUID();host.permissionPresentationDidChange()}
+        override func viewDidMoveToWindow(){super.viewDidMoveToWindow();changed()}
+        override func viewDidMoveToSuperview(){super.viewDidMoveToSuperview();changed()}
+        override func viewDidHide(){super.viewDidHide();changed()}
+        override func viewDidUnhide(){super.viewDidUnhide();changed()}
+        override func hitTest(_ point:NSPoint)->NSView?{nil}
+    }
+    private var permissionGeneration=UUID()
+    private var permissionProbe:PermissionProbe?
     private func permissionPresentationDidChange() {
         NotificationCenter.default.post(name:Self.permissionPresentationChanged,object:self)
     }
@@ -46,6 +66,7 @@ import SwiftUI
     private var requiresWindow = false
 
     @discardableResult func bind(_ presentation:BrowserPagePresentation,ownerID:UUID) -> Bool {
+        if self.ownerID != ownerID{permissionGeneration=UUID()}
         self.presentation = presentation; self.ownerID = ownerID; intent &+= 1
         return refresh()
     }
@@ -55,6 +76,7 @@ import SwiftUI
     }
     private func clearOwnedContent() {
         let changed = cachedIdentity != nil || mountedView != nil
+        if changed{permissionGeneration=UUID()};permissionProbe?.removeFromSuperview();permissionProbe=nil
         defer { if changed { permissionPresentationDidChange() } }
         cachedIdentity = nil; cachedVersion = nil; cachedWindow = nil; requiresWindow = false
         guard let view = mountedView else { return }; mountedView = nil
@@ -114,6 +136,7 @@ import SwiftUI
         Self.mounts[key] = Mount(host:self,view:view); mountedView = view
         view.translatesAutoresizingMaskIntoConstraints = true; view.autoresizingMask = [.width,.height]
         addSubview(view)
+        let probe=PermissionProbe(host:self);view.addSubview(probe);permissionProbe=probe
         guard intent == original, mountedView === view, view.superview === self,
               presentation.isCurrent(version:snapshot.version), intent == original else {
             if intent == original { clearOwnedContent() }; return false
@@ -124,14 +147,14 @@ import SwiftUI
         let changed = cachedIdentity != presentation.identity || cachedWindow !== snapshot.page.window || cachedVersion != snapshot.version
         cachedIdentity = presentation.identity; cachedVersion = snapshot.version
         cachedWindow = snapshot.page.window; requiresWindow = snapshot.page.window != nil
-        if changed { permissionPresentationDidChange() }
+        if changed {permissionGeneration=UUID();permissionPresentationDidChange() }
     }
     private func fitContent() { if let view = mountedView, view.superview === self, view.frame != bounds { view.frame = bounds } }
     override func layout() { super.layout(); _ = refresh(); fitContent(); permissionPresentationDidChange() }
-    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); _ = refresh(); permissionPresentationDidChange() }
-    override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); permissionPresentationDidChange() }
-    override func viewDidHide() { super.viewDidHide(); permissionPresentationDidChange() }
-    override func viewDidUnhide() { super.viewDidUnhide(); permissionPresentationDidChange() }
+    override func viewDidMoveToWindow() { permissionGeneration=UUID();super.viewDidMoveToWindow(); _ = refresh(); permissionPresentationDidChange() }
+    override func viewDidMoveToSuperview() { permissionGeneration=UUID();super.viewDidMoveToSuperview(); permissionPresentationDidChange() }
+    override func viewDidHide() { permissionGeneration=UUID();super.viewDidHide(); permissionPresentationDidChange() }
+    override func viewDidUnhide() { permissionGeneration=UUID();super.viewDidUnhide(); permissionPresentationDidChange() }
     override func hitTest(_ point:NSPoint) -> NSView? { guard refresh() else { return nil }; return super.hitTest(point) }
     override var safeAreaInsets: NSEdgeInsets { .init(top:0,left:0,bottom:0,right:0) }
 }

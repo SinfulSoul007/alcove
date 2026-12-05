@@ -24,14 +24,14 @@ import BrowserCore
         guard !retired,!nativeClosed,!EngineNativeEvents.isDelivering,runtime?.application.engineIsReady==true else{return false}
         return isCurrent() && !retired && !nativeClosed && runtime?.application.engineIsReady==true
     }
-    func show(anchor:NSView)->Bool {
+    func show(anchor:NSView,canPresent:@MainActor()->Bool)->Bool {
         guard valid else{return false}
         let view=page.view
         guard valid else{return false}
         let size=page.preferredSize
         guard valid,let presenter=BrowserExtensionPopup(anchor:anchor,content:view,preferredSize:size,onClose:{[weak self] in self?.closed()}) else{return false}
         self.presenter=presenter
-        guard presenter.show(),valid else{presenter.close();return false}
+        guard presenter.show(canPresent:canPresent),valid else{presenter.close();return false}
         return true
     }
     func dismiss(){presenter?.close();presenter=nil}
