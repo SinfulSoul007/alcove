@@ -21,6 +21,9 @@ import BrowserCore
     private let profiles: BrowserProfileBindings
     private var entries: [NSWindow: Entry] = [:]
     private var stopped = false
+    private lazy var extensionCatalog=ChromiumExtensionCatalog(runtime:runtime,locate:{[weak self] page in
+        self?.extensionCatalogLocator(for:page)
+    })
     init(runtime: ChromiumApplicationRuntime) {
         self.runtime = runtime
         profiles = BrowserProfileBindings(runtime: ChromiumProfileBindingsRuntime(runtime: runtime))
@@ -34,6 +37,30 @@ import BrowserCore
     func extensionConsentLocator(for page:ArdiaCoreTab?,profile:ArdiaCoreProfile) -> ChromiumPermissionRequests.Locator? {
         guard let page else { return nil }
         return pageConsentLocator(for:page,normalProfile:profile)
+    }
+    /// The outer factory is cached-only; the real profile/path belong to the
+    /// exact deferred page target, never to the focused/default profile.
+    func extensionCatalogLocator(for page:ArdiaCoreTab) -> ChromiumExtensionCatalog.Locator? {
+        guard let locate=permissionLocator(for:page) else {return nil}
+        return {[weak self,weak page] in
+            guard let self,let page,!self.stopped,!EngineNativeEvents.isDelivering,
+                  let target=locate(),!target.isPrivate,let profile=page.profile,
+                  !profile.destroyed,!profile.offTheRecord else {return nil}
+            let directory=profile.path
+            let current:@MainActor()->Bool = {[weak self,weak page,weak profile] in
+                guard let self,let page,let profile,!EngineNativeEvents.isDelivering,
+                      !self.stopped,self.runtime.application.engineIsReady,page.profile === profile,
+                      !profile.destroyed,!profile.offTheRecord,profile.path == directory else {return false}
+                // Existing mount/writer/held lease/document/owner validation ends
+                // on the original cached ticket after every native getter.
+                return target.isCurrent()
+            }
+            guard let scope=EngineExtensionCatalogScope(profile:profile,directory:directory,isCurrent:current),current() else {return nil}
+            return EnginePermissionTarget(surface:scope,isPrivate:false,isCurrent:current,observe:target.observe)
+        }
+    }
+    @discardableResult func loadExtensionCatalog(for page:ArdiaCoreTab,complete:@escaping ChromiumExtensionCatalog.Requests.Completion) -> ChromiumExtensionCatalog.Cancel {
+        extensionCatalog.load(for:page,complete:complete)
     }
     private func pageConsentLocator(for page:ArdiaCoreTab,normalProfile:ArdiaCoreProfile?) -> ChromiumPermissionRequests.Locator? {
         guard !stopped, runtime.application.engineIsReady else { return nil }
@@ -164,6 +191,7 @@ import BrowserCore
     }
     func shutdown() {
         guard !stopped else { return }; stopped = true
+        extensionCatalog.stop()
         profiles.stop()
         for window in Array(entries.keys) { retireWindow(window) }
     }

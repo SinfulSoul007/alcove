@@ -1,6 +1,7 @@
 #if canImport(ArdiaCore)
 import BrowserCore
 import ArdiaCore
+import ArdiaEngineServices
 
 /// Compile-only composition proof. This function is never executed on the host.
 @MainActor func checkChromiumProfileBindingComposition(runtime: ChromiumApplicationRuntime) {
@@ -32,5 +33,13 @@ import ArdiaCore
     })
     service.receive(["requestId":"install1","id":String(repeating:"a",count:32),"name":"Example","version":"1","type":"install","permissions":[]],profile:profile,tab:page)
     service.stop()
+}
+/// Public individual-service ABI and exact page-bound catalog route. Compile only.
+@MainActor func checkChromiumExtensionCatalogComposition(runtime:ChromiumApplicationRuntime,windows:ChromiumPrimaryWindows,page:ArdiaCoreTab) {
+    let _:ac_engine_call_t? = nil
+    _ = alcove_extension_catalog_function
+    let service=ChromiumExtensionCatalog(runtime:runtime,locate:windows.extensionCatalogLocator)
+    let cancel=service.load(for:page){_ in};cancel();service.stop()
+    let owned=windows.loadExtensionCatalog(for:page){_ in};owned()
 }
 #endif

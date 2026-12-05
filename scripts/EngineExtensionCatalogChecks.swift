@@ -25,9 +25,14 @@ private func raceCatalogToken(_ tokens:EngineServiceReplyTokens,_ token:UInt,can
     }
     group.wait()
 }
+private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:UInt) {
+    let group=DispatchGroup();group.enter()
+    DispatchQueue.global().async {"{\"extensions\":[]}".withCString{tokens.receive(token,bytes:$0)};group.leave()}
+    group.wait()
+}
 @MainActor private final class CatalogProfile {}
 @MainActor private final class CatalogFixture {
-    var ready=true,valid=true,scopeValid=true,canPresent=true,isPrivate=false,lookups=0,cleanups=0,deadlinesCancelled=0
+    var ready=true,valid=true,scopeValid=true,canPresent=true,isPrivate=false,transportMissing=false,lookups=0,cleanups=0,deadlinesCancelled=0
     var actions:[@MainActor()->Void]=[],deadlines:[@MainActor()->Void]=[]
     var observers:[UUID:@MainActor()->Void]=[:]
     var calls:[(EngineExtensionCatalogScope<CatalogProfile>,@MainActor(EngineExtensionCatalogReply)->Void)]=[]
@@ -38,6 +43,7 @@ private func raceCatalogToken(_ tokens:EngineServiceReplyTokens,_ token:UInt,can
     lazy var requests=EngineExtensionCatalogRequests<CatalogProfile>(isReady:{self.ready},schedule:{self.actions.append($0)},startTimeout:{callback in
         self.deadlines.append(callback);return{self.deadlinesCancelled += 1}
     },invoke:{scope,reply in
+        if self.transportMissing{return nil}
         self.calls.append((scope,reply));self.onInvoke?();return{self.cleanups += 1;self.onCleanup?()}
     })
     func target() -> EngineExtensionCatalogRequests<CatalogProfile>.Target {
@@ -204,6 +210,16 @@ private func raceCatalogToken(_ tokens:EngineServiceReplyTokens,_ token:UInt,can
             check(f.calls.count == 1 && f.deadlines.count == 1,"A metadata read starts its own deadline without waiting for a window sheet")
             f.requests.stop();f.drain()
         }
+        do {
+            let f=CatalogFixture();f.transportMissing=true;f.load();f.drain()
+            check(f.calls.isEmpty && f.outputs == [.failure(.unavailable)] && f.deadlines.isEmpty && f.observers.isEmpty,"A missing native service export fails once without retaining a token or deadline")
+            f.requests.stop();f.drain()
+        }
+        do {
+            let f=CatalogFixture();f.load();f.drain();f.calls[0].1(.data(Data("{\"error\":\"profile not loaded\"}".utf8)));f.drain()
+            check(f.outputs == [.failure(.engine("profile not loaded"))],"A scoped native registry error reaches its own UI request without becoming an empty success")
+            f.requests.stop();f.drain()
+        }
         let tokens=EngineServiceReplyTokens.shared,counter=CatalogCounter()
         check(tokens.pendingCount == 0,"Native callback token table starts without retained work")
         let token=tokens.register{counter.append($0)}!
@@ -240,6 +256,9 @@ private func raceCatalogToken(_ tokens:EngineServiceReplyTokens,_ token:UInt,can
         }!
         tokens.take(reentrantToken)?(.success(Data([0])))
         check(reentrant.results == [.success(Data([0])),.success(Data([1]))] && tokens.pendingCount == 0,"Native reply handlers can synchronously register another query outside the token lock")
+        let offThread=CatalogCounter(),offThreadToken=tokens.register{offThread.append($0)}!
+        deliverCatalogOffThread(tokens,offThreadToken)
+        check(offThread.results == [.success(Data("{\"extensions\":[]}".utf8))] && tokens.pendingCount == 0,"An off-thread native callback copies its temporary C buffer before returning")
         var held:[UInt]=[];for _ in 0..<64{held.append(tokens.register({_ in})!)}
         check(tokens.register{_ in} == nil && tokens.pendingCount == 64,"Raw native callback retention is globally bounded at64")
         held.forEach(tokens.cancel)

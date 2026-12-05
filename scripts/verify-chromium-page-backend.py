@@ -9,6 +9,7 @@ import subprocess
 HEADER_SHA256 = '230284b6c56fea1c6e687ef591e8e71375291ac6948f583be836b7a8a0bd282d'
 FRAMEWORK_SHA256 = '654c69079880c5352f802fb1f854f679eaccf4a027d39366dd8bb730e5d3e4fb'
 ENGINE_SOURCE = '4a1798f6c0b6fed46834c88ca51e9c8c278074c2'
+SERVICE_HEADER_SHA256 = 'ffd195dce6886f629005ad4c5e23019581b861396de11023e0d2a075d0989b4c'
 
 
 def sha(path):
@@ -28,6 +29,12 @@ def main():
     assert sha(header) == HEADER_SHA256, 'Header differs from authenticated pinned engine API'
     assert sha(image) == FRAMEWORK_SHA256, 'Framework differs from authenticated pinned engine'
     assert Path(args.sdk).is_dir()
+    service_include = root/'vendor/ardia-engine-services'
+    service_inputs = [service_include/name for name in ['ac_engine.h', 'extension_catalog.h', 'module.modulemap']]
+    assert sha(service_inputs[0]) == SERVICE_HEADER_SHA256, 'Public C ABI header differs from authenticated pin'
+    exports = set(subprocess.check_output(['nm', '-gjU', str(image)], text=True).splitlines())
+    assert '_ac_extensions_list' in exports, 'Pinned native catalog service is absent'
+    dispatcher_exported = '_ac_engine_call' in exports
     out = root/'.build/chromium-page-backend'
     include = out/'include'; include.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(header, include/'ArdiaCore.h')
@@ -37,8 +44,8 @@ def main():
     adapter = [root/'Sources/Browser'/name for name in ['BrowserPageBackend.swift', 'ChromiumPageBackend.swift', 'ChromiumProfiles.swift', 'ChromiumWindows.swift', 'ChromiumApplicationRuntime.swift', 'ChromiumStoredPages.swift']]
     consumer = sorted((root/'Sources/Browser').glob('*.swift'))
     profile_binding_probe = root/'scripts/ChromiumProfileBindingCompileChecks.swift'
-    inputs = {str(p): sha(p) for p in [header, image, *core, *consumer, profile_binding_probe, Path(__file__).resolve()]}
-    flags = ['-sdk', args.sdk, '-module-cache-path', str(cache), '-target', 'arm64-apple-macosx14.0']
+    inputs = {str(p): sha(p) for p in [header, image, *service_inputs, *core, *consumer, profile_binding_probe, Path(__file__).resolve()]}
+    flags = ['-sdk', args.sdk, '-module-cache-path', str(cache), '-target', 'arm64-apple-macosx14.0', '-I', str(service_include)]
     commands = [
         ['xcrun', 'swiftc', *flags, '-emit-module', '-emit-library', '-module-name', 'BrowserCore',
          *map(str, core), '-o', str(out/'libBrowserCore.dylib'), '-emit-module-path', str(out/'BrowserCore.swiftmodule')],
@@ -69,12 +76,16 @@ def main():
     assert all(name in consumer_symbols for name in ['checkChromiumTabAdoptionComposition', 'transferPage', 'recoverMove']), 'Complete consumer lost actual tab adoption composition'
     assert all(name in consumer_symbols for name in ['ChromiumPermissionRequests', 'checkChromiumPermissionComposition', 'permissionLocator', 'checkChromiumPermissionCacheFence', 'permissionTicketIsCurrent']), 'Complete consumer lost actual permission composition'
     assert all(name in consumer_symbols for name in ['ChromiumExtensionConsent', 'checkChromiumExtensionConsentComposition', 'extensionConsentLocator', 'EngineExtensionConsentProfileScope']), 'Complete consumer lost actual extension consent composition'
+    assert all(name in consumer_symbols for name in ['ChromiumExtensionCatalog', 'EngineServiceReplyTokens', 'checkChromiumExtensionCatalogComposition', 'extensionCatalogLocator', 'loadExtensionCatalog']), 'Complete consumer lost actual native catalog composition'
+    assert b'ac_extensions_list\0' in (out/'AlcoveCompileOnly').read_bytes(), 'Complete consumer lost fixed service export'
+    undefined = set(subprocess.check_output(['nm', '-uj', str(out/'AlcoveCompileOnly')], text=True).splitlines())
+    assert '_ac_engine_call' not in undefined, 'Consumer references the absent generic dispatcher'
     assert b'resolveExtensionInstallPrompt:accepted:' in (out/'AlcoveCompileOnly').read_bytes(), 'Actual SDK extension consent resolver was not linked'
     assert b'resolvePermission:result:remember:' in (out/'AlcoveCompileOnly').read_bytes(), 'Actual SDK permission resolver was not linked'
     assert all(selector in library.read_bytes() for selector in [b'canAdoptTab:', b'adoptTab:']), 'Actual SDK adoption selectors were not linked'
     assert all(sha(Path(path)) == digest for path, digest in inputs.items())
     receipt = dict(engineSource=ENGINE_SOURCE, headerSHA256=HEADER_SHA256,
-        frameworkSHA256=FRAMEWORK_SHA256, commands=commands, compilerExits=[0, 0, 0], inputsSHA256=inputs,
+        frameworkSHA256=FRAMEWORK_SHA256, serviceHeaderSHA256=SERVICE_HEADER_SHA256, nativeCatalogExportPresent=True, genericServiceDispatcherExported=dispatcher_exported, nativeCatalogCompositionPresent=True, commands=commands, compilerExits=[0, 0, 0], inputsSHA256=inputs,
         inputsUnchanged=True, adapterSymbolPresent=True, profileProviderSymbolPresent=True, windowRuntimeSymbolPresent=True,
         windowSurfaceSymbolPresent=True, startupRuntimeSymbolPresent=True, nativeWindowRequestSymbolPresent=True, storedPagesSymbolPresent=True, presentationSymbolPresent=True, actualFrameworkLinked=True,
         librarySHA256=sha(library), dependencies=dependencies, completeConsumerCompiledAndLinked=True,
