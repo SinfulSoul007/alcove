@@ -24,3 +24,32 @@ a guarantee that a specific layer tree was displayed in the next screen frame.
 explains the modern default, but this probe must first establish the actual
 clipping values in this hierarchy before any clipping change can be justified.
 Normal CI must be restored after evidence retention. No browser release claim.
+
+## Verified result
+
+Source `2bbe2cbbe285de82309a29fd28793c79730ae651`, actual run
+[47536622237](https://github.com/SinfulSoul007/alcove/actions/runs/47536622237).
+Both original archives authenticated, including generated fixture/controller,
+original helper, runtime/source/binary/Info and all original PNG hashes.
+Independent decoder reproduced every retained stream frame and its intermediate
+position count. The pattern hide request exceeded 50 ms and fell back; it is
+invalid and cannot be used to assess animated hiding.
+
+Observed clip view clipsToBounds was true, and both model and available
+presentation layers had masksToBounds true. No model animation keys were present.
+The actual state rules out the proposed missing-clipping explanation.
+
+Flat showing received 16 native updates. Layer presentation positions followed
+the preceding model positions while snapshot opacity fell from 1 toward 0. The
+actual green page edge moved from 5 to 18 to 36 px, then jumped to 161 px while
+the clipping boundary was still moving. Original frames visibly contain a dark
+translucent strip and duplicated draft fields: the old image fades over the area
+left of the final-size live page, where there is no live page underneath it.
+The failing visible-position predicate therefore also catches this opacity
+defect, rather than proving that every clipping position failed to render.
+
+This identifies a specific counterfactual to test: retain full old-image opacity
+through the existing clipping transition, then release it at completion. Keep
+the original duration, capture deadline, native updates and every pixel/motion
+predicate. The separate long hiding pause remains unresolved. No app change or
+release qualification follows from this read-only experiment.
