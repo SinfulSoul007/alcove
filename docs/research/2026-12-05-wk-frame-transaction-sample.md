@@ -49,3 +49,35 @@ The next run keeps both generated rendering variants and removes only the
 --sample-child invocation from the workflow. This separates the visual
 transaction test from profiling overhead. Two declared opaque/pattern cases
 remain; all original and stricter left-boundary checks remain unchanged.
+
+## Unsampled visual result
+
+Source `5609574cda07adbf4ff55e62946cef400d42ece7`, actual run
+[47539815685](https://github.com/SinfulSoul007/alcove/actions/runs/47539815685).
+Both original archives authenticated: 786 tracked worker files before/after,
+original helper/oracle, generated sources, runtime/binary/Info, all 169 PNG
+hashes and 167 independently decoded stream frames. The two restored stills
+were authenticated by hash only. Receipts and empty tool logs confirm that no
+sampler ran in either case. The generated bodies match their profiled versions;
+only the workflow invocation omitted --sample-child.
+
+The atomic candidate passed 43/44 original checks. It had no fallback, capture
+preparation 1.938/1.684 ms (hide/show), and 8/17 native updates over 0.292/0.286 s.
+All document paint, marker, ruler and responsive pattern checks passed. Its
+stricter header/page left-boundary check passed all 130 stream frames (47
+pinned-start, 35 hiding, 48 showing), maximum deviation 1 px. Showing retained
+16 distinct actual intermediate positions. This verifies the particular
+prototype's showing alignment, not integration into the browser.
+
+The remaining failure is actual visible hiding motion: only two intermediate
+positions were captured, despite eight native updates. The split control was
+31/44 with a 0.538 s hide and timed-out showing capture, so it cannot establish
+a quantitative speed comparison or a passing animated control. Retain that
+negative result rather than excluding it.
+
+Full qualification remains false. Do not weaken the three-position requirement
+or treat the added boundary check as a replacement for any original gate.
+Further work must address the difference between native geometry updates and
+actual displayed hiding frames. Neither the empty profile nor these screen
+samples identify a specific slow internal function. No BrowserUI, engine, user
+profile, signing or DMG change has been made. Normal CI restored afterward.
