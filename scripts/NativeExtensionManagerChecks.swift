@@ -12,15 +12,15 @@ import BrowserCore
     @MainActor final class Profile {}
     @MainActor final class Fixture {
         let profile=Profile(),profileID=UUID()
-        var valid=true,catalog:EngineExtensionCatalog
+        var valid=true,catalog:EngineExtensionCatalog,interactive=false
         var queue:[@MainActor()->Void]=[],mutations:[EngineExtensionManagementCommand]=[]
         var reply:EngineExtensionManagementSession<Profile>.MutationCompletion?
         lazy var scope=EngineExtensionCatalogScope(profile:profile,directory:"/profile/one",isCurrent:{[weak self] in self?.valid==true})!
         lazy var model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:"Personal",makeSession:{[unowned self] changed in
-            EngineExtensionManagementSession(scope:scope,isReady:{true},schedule:{[weak self] in self?.queue.append($0)},startTimeout:{_ in {}},load:{[weak self] _,gate,answer in
+            EngineExtensionManagementSession(scope:scope,isReady:{true},schedule:{[weak self] work in if self?.interactive==true{Task{@MainActor in work()}}else{self?.queue.append(work)}},startTimeout:{_ in {}},load:{[weak self] _,gate,answer in
                 if let self,gate(){answer(.success(self.catalog))};return {}
             },mutate:{[weak self] _,command,gate,answer in
-                if let self,gate(){self.mutations.append(command);self.reply=answer};return {}
+                if let self,gate(){self.mutations.append(command);self.reply=answer;if self.interactive{answer(.failure(.unavailable))}};return {}
             },changed:changed)
         })
         init(_ catalog:EngineExtensionCatalog){self.catalog=catalog}
@@ -59,6 +59,15 @@ import BrowserCore
         controller.surface();source.performClose(nil)
         check(windowFixture.model.isClosed && closed==1,"Original source-window close tears down its manager")
         print("Native extension manager: \(count) checks, \(failures) failures")
+        if failures==0,CommandLine.arguments.contains("--showcase") {
+            let visual=Fixture(try catalog());visual.interactive=true;visual.model.refresh()
+            let visualSource=NSWindow(contentRect:NSRect(x:0,y:0,width:600,height:450),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+            visualSource.isReleasedWhenClosed=false
+            let visualWindow=BrowserNativeExtensionManagerWindow(model:visual.model,sourceWindow:visualSource,closed:{NSApp.stop(nil)})
+            visualWindow.surface();NSApp.activate(ignoringOtherApps:true)
+            withExtendedLifetime((visual,visualSource,visualWindow)){NSApp.run()}
+            visualSource.close()
+        }
         exit(failures==0 ? 0:1)
     }
 }
