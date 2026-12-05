@@ -58,7 +58,7 @@
 
 **Interfaces:** Implement Task2 provider using SystemLanguageModel.default availability and fresh tool-free LanguageModelSession with bounded output; expose Settings status/toggle and eligible restore actions.
 
-- [ ] Write native UI tests for the actual opt-in/undo controls and unavailable/error states with the controlled provider. Run RED, then wire the view/actions and real provider.
+- [x] Write native UI tests for the actual opt-in/undo controls and unavailable/error states with the controlled provider. Run RED, then wire the view/actions and real provider.
 - [ ] Keep a permanent BrowserCore XCTest job in normal CI. Compile/link both supported architectures; verify FoundationModels weak linkage for the macOS14 floor. Run full required CI and inspect actual new-control screenshots; separately record whether a real model was available and exercised.
 - [ ] Dispatch ONE fresh whole-component review, fix material findings in ONE RED/GREEN pass, rerun affected/full required checks and retain evidence.
 - [ ] Commit/push the reviewed component. Keep full browser/rendering/engine/release gates open; no new DMG claim follows from component checks.

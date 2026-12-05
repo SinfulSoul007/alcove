@@ -99,16 +99,6 @@ import ApplicationServices
         print("NATIVE_HOST", settings.frame, "modernChildren", settings.accessibilityChildren()?.count ?? 0,
               "compatibilityChildren", (attribute(settings, .children) as? [Any])?.count ?? 0,
               "traversedElements", elements(settings).count)
-        for node in elements(settings).prefix(60) {
-            let names = NSSelectorFromString("accessibilityAttributeNames")
-            let published = (node as? NSObject).flatMap { $0.responds(to: names) ? $0.perform(names)?.takeUnretainedValue() as? [String] : nil } ?? []
-            print("AX_BOUNDARY", String(describing: type(of: node)), "role", attribute(node, .role) ?? "nil",
-                  "identifier", attribute(node, .identifier) ?? "nil", "title", attribute(node, .title) ?? "nil", "attributes", published)
-            for name in ["AXContents", "AXVisibleChildren", "AXChildrenInNavigationOrder"] where published.contains(name) {
-                let value = attribute(node, NSAccessibility.Attribute(rawValue: name))
-                print("AX_PUBLISHED_CONTENT", name, (value as? [Any])?.map { String(describing: type(of: $0)) } ?? [])
-            }
-        }
         // Read only our own process through the standard AX client. Never ask
         // for TCC access or create an element for another application.
         struct OwnAXResult: Sendable { let trusted: Bool, status: Int32; let windows: Int }
@@ -118,6 +108,10 @@ import ApplicationServices
             let status = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
             return OwnAXResult(trusted: AXIsProcessTrusted(), status: status.rawValue, windows: (value as? [AXUIElement])?.count ?? 0)
         }.value
+        guard ownAX.status == AXError.success.rawValue, ownAX.windows > 0 else {
+            print("FAIL: Local title UI fixture: own-process accessibility unavailable", ownAX.status)
+            return 2
+        }
         print("AX_OWN_CLIENT", ownAX.trusted, ownAX.status, ownAX.windows, "elementsAfter", elements(settings).count)
         try await snapshot(settings, "diagnostic-existing-settings")
         guard element("link-routing-settings", in: settings) != nil else {
