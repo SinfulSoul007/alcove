@@ -298,6 +298,27 @@ import Combine
             check(store.tab(id)?.url == "" && store.commandVisible && store.commandError != nil && source.loads.isEmpty,
                   "Refused loading preserves the previous saved target and keeps the command available")
         }
+        do {
+            let (store,source,id) = try setup("new-tab-refusal-retry",target:"https://original.example/"); defer { store.shutdown() }
+            source.acceptsLoad = false
+            store.showCommand(new:true); store.navigate("https://refused.example/")
+            source.acceptsLoad = true; store.navigate("https://retry.example/")
+            check(store.tab(id)?.url == "https://original.example/" && store.selectedID != id &&
+                  store.selectedTab?.url == "https://retry.example/" && source.loads.count == 1 &&
+                  source.loads.first?.binding.tabID == store.selectedID,
+                  "Retrying a refused new-tab command preserves its new-tab intent and original page")
+        }
+        do {
+            let (store,source,id) = try setup("newer-command-reentry"); defer { store.shutdown() }
+            source.onPrepare = {
+                store.showCommand(new:true); store.navigate("https://newer.example/")
+            }
+            store.showCommand(); store.navigate("https://older.example/")
+            check(store.selectedID != id && store.selectedTab?.url == "https://newer.example/" &&
+                  source.loads.count == 1 && source.loads.first?.url == "https://newer.example/" &&
+                  !store.commandVisible && store.commandError == nil,
+                  "An older reentrant failure cannot reopen its command or overwrite the newer successful command")
+        }
         print("\(checks) checks; \(failures) failures"); exit(failures == 0 ? 0 : 1)
     }
 }
