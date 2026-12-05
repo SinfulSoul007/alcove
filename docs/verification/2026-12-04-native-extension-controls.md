@@ -1,0 +1,9 @@
+# Native extension controls: implementation in progress
+
+Full browser/Arc UI/sidebar/customization/onboarding/Chrome marketplace/full uBlock/regular update goal remains active. Public main and the unsigned WK preview are unchanged. No new DMG or installed Chromium extension/runtime qualification.
+
+Base2fbdafa. Task1 Foundation action metadata/URL/sizing and reentrant owned-view lifecycle passed68 new assertions, unchanged138 catalog/94 consent/84 permissions,384/0 total. The new Core driver is engine-extension-action-test; the preexisting WK extension-action-test remains available and its test source is unchanged.
+
+At196704cee33f03e0137280c7c23d0b8a4d4aee00 the actual VM passed22 AppKit popover checks,68 engine action checks,46 original WK action checks and355 complete native-source checks,491/0 with each exit0. Exact guest HEAD and clean tracked source before/after directly observed. Host presenter/test compilation with warnings-as-errors and complete source compile-only both exited0; no host AppKit/vendor execution. The fixture uses actual NSPopover/NSView/NSWindow, Escape events, resize/dismissal/anchor and content ownership, not a fake native extension runtime.
+
+Actual pinned SDK selector reconnaissance typechecks actionStates(forExtensions:), executeExtensionAction, openExtensionView(_:profile:kind:), preferredSize/view/closeNow. It never invokes them on the host. Actual native toolbar/provider/callback/popup composition is Task3 and remains unfinished; one whole-component review, hosted supported-OS qualification, persisted new regression CI, exact artifact/input proof and final checkpoint remain pending. Side panels/shortcuts/marketplace/install/pin mutation/icons and genuine uBlock/native runtime/all-initiator navigation/other services/sidebar/performance/Intel/signing/distribution/updates remain full-goal requirements.

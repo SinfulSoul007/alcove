@@ -46,13 +46,13 @@
 **Interfaces:**
 - @MainActor BrowserExtensionPopup:NSObject,NSPopoverDelegate: init?(anchor:NSView,content:NSView,preferredSize:NSSize,onClose:@escaping()->Void); show()->Bool; resize(_ size:NSSize); close(); isShown:Bool; contentSize:NSSize. Own only supplied unparented content; anchor is weak and must remain in its original visible window, no hidden/closed target. onClose fires once and content is removed on dismissal, failed show or explicit close. Use Core size helper.
 
-- [ ] Write real AppKit presenter checks and mode extension-popup-test; compile-only host (no execution) and run in VM. Expected missing API RED. Fixture does not run vendor engine.
-- [ ] Implement actual transient NSPopover and content sizing/removal/delegate lifecycle. VM checks include replacement/double close/anchor loss/hidden window/resize boundaries. Expected0 failures; no live test windows retained.
-- [ ] Host full source compile-only and VM source tests; commit/task-done using actual VM evidence and frozen source equivalence if AppKit cannot run on host. Expected0.
+- [x] Write real AppKit presenter checks and mode extension-popup-test; compile-only host (no execution) and run in VM. Expected missing API RED. Fixture does not run vendor engine.
+- [x] Implement actual transient NSPopover and content sizing/removal/delegate lifecycle. VM checks include replacement/double close/anchor loss/hidden window/resize boundaries. Expected0 failures; no live test windows retained.
+- [x] Host full source compile-only and VM source tests; commit/task-done using actual VM evidence and frozen source equivalence if AppKit cannot run on host. Expected0.
 
 ### Task 3: Actual native controls and toolbar composition
 
-**Files:** Create Sources/Browser/ChromiumExtensionControls.swift; modify ChromiumPrimaryWindows.swift, ChromiumStoredPages.swift, ChromiumApplicationUIEvents.swift, BrowserStore.swift, ExtensionControls.swift; actual SDK probe/verifier; docs/verification/2026-12-04-native-extension-controls.md.
+**Files:** Create Sources/Browser/ChromiumExtensionControls.swift; modify ChromiumPrimaryWindows.swift, ChromiumStoredPages.swift, ChromiumApplicationUIEvents.swift, BrowserStore.swift, ExtensionControls.swift; actual SDK probe/verifier; .github/workflows/native-extensions.yml; docs/verification/2026-12-04-native-extension-controls.md.
 
 **Interfaces:**
 - @MainActor BrowserNativeExtensionControlling:AnyObject { func open(from anchor:NSView,store:BrowserStore); func cancel(from anchor:NSView) }. BrowserStore weak nativeExtensionControls:(any BrowserNativeExtensionControlling)?. ExtensionControls.Coordinator routes chromium here and never into WK methods, dismantle cancels original anchor.
@@ -63,4 +63,4 @@
 - [ ] Add actual SDK composition probe for provider/owner/button route and real selectors; run actual verifier before implementation. Expected missing API RED, no host execution.
 - [ ] Implement exact typed registry/action reads, menu ordering/state/loading/error/cancellation, user action and deferred programmatic popup paths; bind owned native popup tab with an unowned delegate and reentrant Core session; original source window/profile, native close/resize, close-after-shutdown checks. Add UI/source integration tests with injected real presentation/ownership seams where genuine engine is unavailable. Expected Core/AppKit regressions0 and real SDK all3 stages0 with frozen input hashes.
 - [ ] Full affected source/UI/Core modes in VM and macOS15/26 hosted qualification. One fresh whole-change review, one material TDD fix pass, deferred minors/rulings recorded. Expected all selected assertions0, original artifact digests/worker files/input pins authenticated.
-- [ ] Restore exact normal CI, final product equality to qualified source, commit/push/sync clean VM. Archive only this plan scratch. Full browser/marketplace/uBlock/runtime/release gates remain active.
+- [ ] Add persistent macOS15/26 native Core and popup/source checks in native-extensions.yml so regular updates retain this coverage. Restore exact preexisting ci.yml, final product equality to qualified source, commit/push/sync clean VM. Archive only this plan scratch. Full browser/marketplace/uBlock/runtime/release gates remain active.
