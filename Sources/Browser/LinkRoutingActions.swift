@@ -9,11 +9,12 @@ enum ResolvedLinkDestination: Equatable {
 }
 struct LinkRoutingDecision: Equatable { let rule: LinkRule?; let destination: ResolvedLinkDestination }
 enum LinkRoutingError: LocalizedError {
-    case unavailableDestination, contextChanged
+    case unavailableDestination, contextChanged, nativeQuickUnavailable
     var errorDescription: String? {
         switch self {
         case .unavailableDestination: return "This route's Space is unavailable. Choose another destination in Link Routing Settings."
         case .contextChanged: return "The preview, route or destination changed. Open the preview again before moving it."
+        case .nativeQuickUnavailable: return "Quick Browse routes are unavailable in this Chromium preview. Choose a normal Space in Link Routing Settings."
         }
     }
 }
@@ -31,6 +32,7 @@ extension BrowserStore {
     var canEditLinkRules: Bool { !isPrivate && savingEnabled && !isShuttingDown && !profileDataOperationInProgress }
     var effectiveDefaultLinkDestination: LinkDestination {
         if isPrivate { return .mostRecentSpace }
+        if pageEngine == .chromium, preferences.linkDefaultDestination == nil { return .mostRecentSpace }
         return preferences.linkDefaultDestination ?? ((preferences.quickBrowseExternalLinks ?? true) ? .quickBrowse : .mostRecentSpace)
     }
     func requireLinkOpening() throws {

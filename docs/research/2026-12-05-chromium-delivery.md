@@ -1,5 +1,10 @@
 # Chromium preview entry and package route
 
+The retained app/package hashes below describe the earlier build. They predate
+the material review fixes to updater eligibility, incoming links, archive
+snapshot extraction and receipt publication. They are retained evidence of
+that source checkpoint, not proof that the current source has been packaged.
+
 The Chromium backend now has a dedicated executable entry and an offline app
 packaging route. `Sources/ChromiumPreview/main.swift` composes the existing
 `ChromiumApplicationRuntime`, real `ChromiumApplicationUIEvents`, and
@@ -133,6 +138,31 @@ Its `receipt.json`, independent `delivery-check.json`, and the neighboring
 the exact source, output, dependency, role and signature evidence. Strict
 bundle verification still exits 1/unsealed as expected; no signature was
 changed and no Chromium executable was launched.
+
+## Material review fixes in progress
+
+The updater regression produced four real failures in five Foundation checks:
+a supposedly disabled preview fetched the WebKit catalog and offered its
+installer. The disabled controller now makes no request and publishes no offer,
+installer or check result; all five checks pass. The existing Foundation update
+suite also passes, including its unchanged WebKit signature/trust checks.
+Native application construction now disables update eligibility and its timer,
+manual/automatic checks, menu action and download panel for Chromium. About
+identifies the experimental Chromium preview accurately.
+
+Three Python security regressions reproduced the reviewed failures: replacing
+the cache archive after validation escaped the staging directory, and receipt
+symlink/hardlink targets were overwritten. Extraction now authenticates a
+bounded anonymous private copy and uses the same held descriptor for validation
+and approved name/type/size extraction. Receipt publication uses a fresh file
+in the cache directory and atomic replacement. All eleven packaging/bootstrap
+checks pass on the host. The actual pinned framework also passed full private-
+descriptor extraction, preserving all 531 members and its original image hash.
+
+The incoming-link controller fixture runs only in qualified disposable native
+CI. Its controlled boundary supplies windows/pages while production
+AppDelegate, owner, routing, persistence and startup queue execute normally.
+Its observed runtime RED/GREEN and final package refresh remain separate work.
 
 ## Remaining runtime and release gates
 

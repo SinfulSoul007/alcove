@@ -421,7 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
               store.websiteProtectionTicket(for: web)?.canPresent != true else { return }
         window.makeFirstResponder(web)
     }
-    private func showExternalPresenter(of owner: BrowserWindowOwner, activate: Bool = true) {
+    func showExternalPresenter(of owner: BrowserWindowOwner, activate: Bool = true) {
         if let presenter = owner.store.windowGroup?.focusedPrimary,
            let window = presenter.extensionWindows[.primary]?.window, primaryOwners[window] === owner {
             if activate { surfacePrimary(window) }
@@ -635,22 +635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
     func application(_ application: NSApplication, open urls: [URL]) {
-        let owner = ensureNormalOwner()
-        if !owner.store.awaitingInitialMetadata, owner.store.savedWindowRestore != nil, owner.store.windowGroup == nil {
-            openPrimary(owner, activate: false)
-        }
-        for url in urls where QuickBrowseRouting.host(for: url) != nil {
-            do {
-                switch try owner.dispatchExternal(url) {
-                case .space: showExternalPresenter(of: owner)
-                case .pending:
-                    let temporary = temporaryStartupOwners.contains(owner.id) || !primaryOwners.values.contains { $0 === owner }
-                    openPrimary(owner, startupPlaceholder: temporary)
-                case .quick: break
-                }
-            }
-            catch { openPrimary(owner); owner.store.message = "This link could not open. " + error.localizedDescription }
-        }
+        openIncomingHTTPLinks(urls)
     }
     func buildMenu() {
         let main = NSMenu()

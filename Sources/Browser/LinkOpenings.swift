@@ -41,7 +41,10 @@ extension BrowserStore {
     @discardableResult func openRoutedExternal(_ url: URL) throws -> ExternalLinkDestination {
         guard !isPrivate else { throw BrowserWindowOwnerError.privateDispatch }
         let decision = try linkDecision(for:url)
-        if case .quick(let profile) = decision.destination { return .quick(try openQuickPage(url:url,profileID:profile)) }
+        if case .quick(let profile) = decision.destination {
+            guard pageEngine != .chromium else { throw LinkRoutingError.nativeQuickUnavailable }
+            return .quick(try openQuickPage(url:url,profileID:profile))
+        }
         var candidate = makeDocument()
         let preserved = try preservePrimaryPeek(in:&candidate)
         let index = try linkSpaceIndex(decision.destination,in:&candidate)

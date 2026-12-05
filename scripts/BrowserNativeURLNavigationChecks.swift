@@ -338,7 +338,7 @@ import Combine
             source.acceptsLoad = false
             store.showCommand(new:true); store.navigate("https://refused.example/")
             source.acceptsLoad = true; store.navigate("https://retry.example/")
-            check(store.tab(id)?.url == "https://original.example/" && store.selectedID != id &&
+            check(store.tab(id)?.url == "https://original.example/" && store.selectedID != id && store.space.tabs.count == 2 &&
                   store.selectedTab?.url == "https://retry.example/" && source.loads.count == 1 &&
                   source.loads.first?.binding.tabID == store.selectedID,
                   "Retrying a refused new-tab command preserves its new-tab intent and original page")

@@ -5,6 +5,7 @@ import BrowserCore
     weak var source: (any BrowserPageSource)?
     let ownerID: UUID
     let attachmentID: UUID
+    let authorityEpoch: UInt64
     let profileID: UUID
     let spaceID: UUID
     let groupID: ObjectIdentifier?
@@ -21,10 +22,10 @@ import BrowserCore
     let previousPane: UUID?
 }
 enum BrowserNativeURLNavigationError: LocalizedError {
-    case unavailable, invalidAddress
+    case unavailable, invalidAddress, retainedTab(UUID)
     var errorDescription: String? {
         switch self {
-        case .unavailable: "This browser page is not ready. Try again when its profile is available."
+        case .unavailable,.retainedTab: "This browser page is not ready. Try again when its profile is available."
         case .invalidAddress: "This address can’t be opened in the browser."
         }
     }
@@ -59,13 +60,14 @@ extension BrowserStore {
               matchesNativeNavigationSource(source,ownerID:ownerID,attachmentID:attachmentID),
               !profileUnavailable(activeProfileID) else { throw BrowserNativeURLNavigationError.unavailable }
         let request = BrowserNativeURLNavigationRequest(source:source,ownerID:ownerID,attachmentID:attachmentID,
-            profileID:activeProfileID,spaceID:space.id,groupID:windowGroup.map(ObjectIdentifier.init),windowID:windowGroupID)
+            authorityEpoch:nativeURLAuthorityEpoch,profileID:activeProfileID,spaceID:space.id,
+            groupID:windowGroup.map(ObjectIdentifier.init),windowID:windowGroupID)
         guard source.hasOwner(ownerID),matchesNativeURLRequest(request) else { throw BrowserNativeURLNavigationError.unavailable }
         return request
     }
     private func matchesNativeURLRequest(_ request:BrowserNativeURLNavigationRequest,requiresReady:Bool = true) -> Bool {
         guard let source = request.source else { return false }
-        return (!requiresReady || nativeProfileBindingReady) &&
+        return request.authorityEpoch == nativeURLAuthorityEpoch && (!requiresReady || nativeProfileBindingReady) &&
             matchesNativeSource(source,ownerID:request.ownerID,attachmentID:request.attachmentID) &&
             activeProfileID == request.profileID && space.id == request.spaceID &&
             windowGroup.map(ObjectIdentifier.init) == request.groupID && windowGroupID == request.windowID
@@ -91,6 +93,33 @@ extension BrowserStore {
             else { favorites.append(value) }
             library.favoriteTabs = favorites; candidate.setLibrary(library,for:profileID)
         }
+    }
+    /// Public URL-bearing tab creation shares the existing durable document
+    /// transaction, including inactive Spaces. A failed attempt returns its
+    /// unpublished UUID and reports the error without selecting another page.
+    func createNativeURLTab(_ url:URL,in spaceID:UUID?,activate:Bool) -> UUID {
+        let value = BrowserCore.Tab(title:url.host ?? "New Tab",url:url.absoluteString)
+        do {
+            guard acceptsNewRuntimeWork,nativeProfileAuthorityValid,!awaitingInitialMetadata,!profileInUse,
+                  isPrivate || savingEnabled else { throw BrowserNativeURLNavigationError.unavailable }
+            guard EaselRoute.isNative(value.url) || BrowserNativeURLPolicy.permits(url) else {
+                throw BrowserNativeURLNavigationError.invalidAddress
+            }
+            let index = spaceID.flatMap { id in session.spaces.firstIndex(where: { $0.id == id }) } ?? spaceIndex
+            let destination = session.spaces[index],profile = isPrivate ? BrowserProfile.defaultID : destination.effectiveProfileID
+            guard !profileUnavailable(profile),extensionPopupProfileID.map({ $0 == profile }) ?? true else {
+                throw BrowserNativeURLNavigationError.unavailable
+            }
+            var candidate = makeDocument()
+            guard let target = candidate.session.spaces.firstIndex(where: { $0.id == destination.id }) else {
+                throw BrowserNativeURLNavigationError.unavailable
+            }
+            candidate.session.spaces[target].tabs.append(value); candidate.session.spaces[target].selected = value.id
+            if activate { candidate.session.activateSpace(destination.id) }
+            try commitQuickDocument(candidate)
+            if activate { select(value.id) }
+        } catch { message = error.localizedDescription }
+        return value.id
     }
     func navigateNativePage(_ existingID:UUID?,to url:URL,request:BrowserNativeURLNavigationRequest,generation:UUID) throws {
         guard BrowserNativeURLPolicy.permits(url) else { throw BrowserNativeURLNavigationError.invalidAddress }
@@ -123,7 +152,10 @@ extension BrowserStore {
         // binder. Its readiness pause keeps this exact weak-source intent.
         if nativeProfileBindingReady { try performPendingNativeURLNavigation(pending) }
     }
-    private func rollbackNativeURLNavigation(_ pending:BrowserPendingNativeURLNavigation) {
+    private func rollbackNativeURLNavigation(_ pending:BrowserPendingNativeURLNavigation,retainingNewTab:Bool = false) {
+        // After entering the page factory, an unconfirmed physical page may
+        // exist. Keep its model available for retry/ordinary native retirement.
+        if retainingNewTab,pending.original == nil { return }
         let request = pending.request,id = pending.tab.id
         let sameSource = request.source.map { pageSource === $0 && pageSourceAttachmentID == request.attachmentID } ?? false
         guard acceptsNewRuntimeWork,(sameSource || pageSource == nil),space.id == request.spaceID,
@@ -170,7 +202,9 @@ extension BrowserStore {
             }
         } catch {
             if pendingNativeURLNavigation?.id == pending.id { pendingNativeURLNavigation = nil }
-            if !dispatched { rollbackNativeURLNavigation(pending) }
+            if !dispatched { rollbackNativeURLNavigation(pending,retainingNewTab:true) }
+            if pending.original == nil,tabSelectionGeneration == pending.generation,
+               focusedID == id,tab(id) != nil { throw BrowserNativeURLNavigationError.retainedTab(id) }
             throw error
         }
     }
@@ -191,13 +225,15 @@ extension BrowserStore {
         guard isCurrent(),pageEngine == .chromium,!isPrivate,activeProfileID == profileID,
               nativeProfileBindingReady,nativeProfileAuthorityValid,pageSource === source,
               pageSourceAttachmentID == attachmentID,pageSourceOwnerID == ownerID else { return false }
-        commandVisible = false; commandOpensNewTab = false
-        let tabID = newTab()
-        guard isCurrent(),focusedID == tabID,self.profileID(for:tabID) == profileID,
-              pageSource === source,pageSourceAttachmentID == attachmentID,pageSourceOwnerID == ownerID,
-              nativeProfileBindingReady else { return false }
+        // One target-bearing transaction avoids a transient blank selection
+        // withdrawing readiness before the fixed manager URL is submitted.
+        showCommand(new:true)
+        guard commandVisible else { return false }
         navigate(url.absoluteString)
-        return isCurrent() && activeProfileID == profileID && tab(tabID)?.url == url.absoluteString
+        return isCurrent() && nativeProfileAuthorityValid && activeProfileID == profileID &&
+            pageSource === source && pageSourceAttachmentID == attachmentID && pageSourceOwnerID == ownerID &&
+            !commandVisible && commandError == nil && selectedTab?.url == url.absoluteString &&
+            focusedID.flatMap({ self.profileID(for:$0) }) == profileID
     }
     func scheduleNativePages() {
         if let pending = pendingNativeURLNavigation,!matchesPendingNativeURL(pending,requiresReady:false) {

@@ -241,9 +241,13 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
     var nativeProfileAuthorityValid = true {
         didSet {
-            if !nativeProfileAuthorityValid { pendingNativeURLNavigation = nil; suspendNativePagePreparation() }
+            if !nativeProfileAuthorityValid {
+                if oldValue { nativeURLAuthorityEpoch &+= 1 }
+                pendingNativeURLNavigation = nil; suspendNativePagePreparation()
+            }
         }
     }
+    private(set) var nativeURLAuthorityEpoch: UInt64 = 0
     var pendingNativeURLNavigation: BrowserPendingNativeURLNavigation?
     var nativePagePreparationTask: Task<Void,Never>?
     var nativePageWorkGeneration = UUID()
@@ -586,6 +590,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
     }
     @discardableResult func newTab(url: URL? = nil, in ownerID: UUID? = nil, activate: Bool = true) -> UUID {
+        if pageEngine == .chromium,let url { return createNativeURLTab(url,in:ownerID,activate:activate) }
         let tab = BrowserCore.Tab(title: url?.host ?? "New Tab", url: url?.absoluteString ?? "")
         let index = ownerID.flatMap { id in session.spaces.firstIndex(where: { $0.id == id }) } ?? spaceIndex
         session.spaces[index].tabs.append(tab); session.spaces[index].selected = tab.id
@@ -786,6 +791,8 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
                 if pageEngine == .chromium,!commandVisible {
                     commandVisible = true; command = input; commandContext = searchInputContext()
                     commandOpensNewTab = new; commandSiteSearch = siteSearch
+                    if let failure = error as? BrowserNativeURLNavigationError,
+                       case .retainedTab(let id) = failure,focusedID == id { commandOpensNewTab = false }
                 }
                 commandError = error.localizedDescription
             }

@@ -6,6 +6,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+import sys
 from unittest.mock import patch
 
 
@@ -42,13 +43,14 @@ class PreviewChecks(unittest.TestCase):
     def test_valid_framework_preserves_bytes_modes_and_internal_links(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
+            link_mode = 0o755 if sys.platform == 'darwin' else 0o777
             archive = self.archive(root, [
                 ('Chromium Framework.framework', 'directory', None, 0o755),
                 ('Chromium Framework.framework/Versions', 'directory', None, 0o755),
                 ('Chromium Framework.framework/Versions/1', 'directory', None, 0o755),
                 ('Chromium Framework.framework/Versions/1/Chromium Framework', 'file', b'original-engine', 0o755),
-                ('Chromium Framework.framework/Versions/Current', 'link', '1', 0o755),
-                ('Chromium Framework.framework/Chromium Framework', 'link', 'Versions/Current/Chromium Framework', 0o755),
+                ('Chromium Framework.framework/Versions/Current', 'link', '1', link_mode),
+                ('Chromium Framework.framework/Chromium Framework', 'link', 'Versions/Current/Chromium Framework', link_mode),
             ])
             expected = self.builder.archive_inventory(archive)
             destination = root / 'Frameworks'

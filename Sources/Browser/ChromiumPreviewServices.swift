@@ -16,12 +16,7 @@ import BrowserCore
         self.runtime = runtime; self.ui = ui; super.init()
     }
     static func open(_ urls: [URL], in host: AppDelegate) {
-        let accepted = urls.filter {
-            let scheme = $0.scheme?.lowercased()
-            return (scheme == "http" || scheme == "https") && $0.host?.isEmpty == false
-        }
-        guard !accepted.isEmpty, let application = NSApp else { return }
-        host.application(application, open: accepted)
+        host.openIncomingHTTPLinks(urls)
     }
     private func enqueue(engine: ArdiaCoreEngine? = nil, _ body: @escaping @MainActor (ChromiumPreviewServices) -> Void) {
         guard !stopped, runtime?.application.engineIsAlive == true, let current = ArdiaCoreEngine.shared,
