@@ -68,6 +68,22 @@ import CryptoKit
         }
         let settings = mount(SettingsPanel(store: store), size: NSSize(width: 600, height: 620))
         await settle()
+        func traceAccessibility(_ phase: String) {
+            let rows = elements(settings)
+            print("AX_DIAGNOSTIC", phase, "root", String(describing: type(of: settings)), "windowVisible", settings.window?.isVisible == true, "rows", rows.count)
+            for row in rows.prefix(80) {
+                print("AX_ROW", String(describing: type(of: row)), "role", row.accessibilityRole()?.rawValue ?? "nil", "id", row.accessibilityIdentifier() ?? "nil", "label", row.accessibilityLabel() ?? "nil")
+            }
+        }
+        traceAccessibility("offscreen-prohibited")
+        try snapshot(settings, "diagnostic-offscreen")
+        settings.window?.makeKeyAndOrderFront(nil)
+        await settle()
+        traceAccessibility("visible-prohibited")
+        NSApp.setActivationPolicy(.regular); NSApp.activate()
+        await settle()
+        traceAccessibility("visible-regular")
+        try snapshot(settings, "diagnostic-visible")
         guard element("link-routing-settings", in: settings) != nil else {
             print("FAIL: Local title UI fixture: existing Settings accessibility control is missing")
             return 2
