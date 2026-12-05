@@ -60,10 +60,13 @@ import BrowserCore
 private enum ZoomCheckError: Error { case missingWindow, focusTimeout }
 
 @main struct BrowserPageZoomChecks {
-    @MainActor static func main() async {
+    @MainActor static func main() {
         guard CaptureRuntime.qualified() else { fputs("Refusing native checks outside the qualified disposable runner\n", stderr); exit(78) }
         NSApplication.shared.setActivationPolicy(.regular); setbuf(stdout, nil)
-        do { exit(try await run()) } catch { print("FAIL: \(error)"); exit(1) }
+        Task { @MainActor in
+            do { exit(try await run()) } catch { print("FAIL: \(error)"); exit(1) }
+        }
+        NSApp.run()
     }
     @MainActor static func run() async throws -> Int32 {
         var checks = 0, failures = 0
@@ -74,9 +77,12 @@ private enum ZoomCheckError: Error { case missingWindow, focusTimeout }
         func focus(_ window: NSWindow) async throws {
             window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
             for _ in 0..<300 {
-                if NSApp.keyWindow === window { return }
+                if NSApp.isRunning && NSApp.isActive && window.isVisible && NSApp.keyWindow === window { return }
                 try await Task.sleep(for: .milliseconds(10))
             }
+            print("FOCUS_PRECONDITION", "running", NSApp.isRunning, "active", NSApp.isActive,
+                  "visible", window.isVisible, "canBecomeKey", window.canBecomeKey,
+                  "keyMatches", NSApp.keyWindow === window)
             throw ZoomCheckError.focusTimeout
         }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("alcove-page-zoom-" + UUID().uuidString)

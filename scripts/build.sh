@@ -69,6 +69,36 @@ run_update_product_checks() {
     "$MANUAL/update-product-checks"
 }
 if [[ "${1:-}" == "update-product-core-test" ]]; then run_update_product_checks; exit; fi
+run_chromium_update_controller_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/UpdateController.swift scripts/ChromiumUpdateControllerChecks.swift -o "$MANUAL/chromium-update-controller-checks"
+    "$MANUAL/chromium-update-controller-checks"
+}
+if [[ "${1:-}" == "chromium-update-controller-test" ]]; then run_chromium_update_controller_checks; exit; fi
+run_update_publisher_product_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/BrowserCore/Updates.swift Sources/BrowserCore/UpdateReleaseManifest.swift Sources/BrowserCore/UpdateInstallerFile.swift scripts/SignUpdateManifest.swift -o "$MANUAL/update-product-publisher"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/UpdatePublisherProductChecks.swift -o "$MANUAL/update-publisher-product-checks"
+    "$MANUAL/update-publisher-product-checks" "$MANUAL/update-product-publisher"
+}
+if [[ "${1:-}" == "update-publisher-product-test" ]]; then run_update_publisher_product_checks; exit; fi
+run_legacy_update_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/UpdateController.swift scripts/UpdateChecks.swift -o "$MANUAL/legacy-update-checks"
+    "$MANUAL/legacy-update-checks"
+}
+if [[ "${1:-}" == "update-legacy-test" ]]; then run_legacy_update_checks; exit; fi
+if [[ "${1:-}" == "chromium-policy-test" ]]; then
+    evidence="${ALCOVE_POLICY_EVIDENCE_DIR:-$PWD/.build/chromium-policy-evidence}"
+    mkdir -p "$evidence"
+    run_chromium_extension_installation_core_checks 2>&1 | tee "$evidence/core.log"
+    run_chromium_preview_configuration_checks 2>&1 | tee "$evidence/configuration.log"
+    run_chromium_initial_navigation_checks 2>&1 | tee "$evidence/initial-navigation.log"
+    run_chromium_preview_update_checks 2>&1 | tee "$evidence/preview-update.log"
+    run_extension_profile_consent_checks 2>&1 | tee "$evidence/profile-consent.log"
+    run_update_product_checks 2>&1 | tee "$evidence/update-product.log"
+    run_chromium_update_controller_checks 2>&1 | tee "$evidence/update-controller.log"
+    run_update_publisher_product_checks 2>&1 | tee "$evidence/update-publisher.log"
+    run_legacy_update_checks 2>&1 | tee "$evidence/update-legacy.log"
+    exit
+fi
 if [[ "${1:-}" == "native-extension-crx-ui-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionCRXActionsChecks.swift -o "$MANUAL/native-extension-crx-ui-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-crx-ui-checks"; fi
@@ -1009,6 +1039,8 @@ if [[ "${1:-}" == "test" ]]; then
     run_chromium_preview_update_checks
     run_extension_profile_consent_checks
     run_update_product_checks
+    run_chromium_update_controller_checks
+    run_update_publisher_product_checks
     run_page_retirement_checks
     run_presentation_checks
     run_stored_page_checks

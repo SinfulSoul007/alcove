@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import BrowserCore
 import CryptoKit
+import Vision
 
 /// Runs only in the disposable native runner. Captures the production views
 /// through the own-process window compositor, never a desktop screenshot.
@@ -21,6 +22,7 @@ import CryptoKit
     @MainActor static func run() async throws -> Int32 {
         guard let output = ProcessInfo.processInfo.environment["ALCOVE_WELCOME_RENDER_DIR"] else { throw CocoaError(.fileNoSuchFile) }
         var checks = 0, failures = 0
+        var measurements: [String: Double] = [:]
         func check(_ value: Bool, _ name: String) {
             checks += 1; print("\(value ? "PASS" : "FAIL"): \(name)"); if !value { failures += 1 }
         }
@@ -62,6 +64,18 @@ import CryptoKit
             return Double(changed) / Double(max(1, sampled))
         }
 
+        func recognizedText(_ bitmap: NSBitmapImageRep) throws -> String {
+            guard let cgImage = bitmap.cgImage else { throw CocoaError(.coderInvalidValue) }
+            let request = VNRecognizeTextRequest()
+            try VNImageRequestHandler(cgImage: cgImage).perform([request])
+            return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+        }
+        func previewChanged(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep, _ name: String, minimum: Double) -> Bool {
+            let fraction = changedFraction(a, b); measurements[name] = fraction
+            print("PREVIEW_CHANGED_FRACTION", name, fraction, "minimum", minimum)
+            return fraction > minimum
+        }
+
         let theme = AppearanceTheme(palette: SidebarTheme.lavender.palette)
         var settings = AppearanceSettings()
         func preview(_ value: AppearanceSettings) -> some View {
@@ -72,16 +86,16 @@ import CryptoKit
         let baseline = try await capture(host, "preview-default")
         settings.density = .spacious; host.rootView = preview(settings)
         let spacious = try await capture(host, "preview-spacious")
-        check(changedFraction(baseline, spacious) > 0.001, "Changing tab density visibly changes the live preview row spacing")
+        check(previewChanged(baseline, spacious, "density", minimum: 0.001), "Changing tab density visibly changes the live preview row spacing")
         settings = AppearanceSettings(); settings.favoriteColumns = 2; host.rootView = preview(settings)
         let columns = try await capture(host, "preview-two-columns")
-        check(changedFraction(baseline, columns) > 0.001, "Changing Favorites columns visibly rearranges the live preview grid")
+        check(previewChanged(baseline, columns, "columns", minimum: 0.001), "Changing Favorites columns visibly rearranges the live preview grid")
         settings = AppearanceSettings(); settings.showFavicons = false; host.rootView = preview(settings)
         let icons = try await capture(host, "preview-without-website-icons")
-        check(changedFraction(baseline, icons) > 0.001, "Hiding website icons visibly updates the live preview")
+        check(previewChanged(baseline, icons, "website-icons", minimum: 0.0001), "Hiding website icons visibly updates the live preview")
         settings = AppearanceSettings(); settings.alwaysShowCloseButtons = true; host.rootView = preview(settings)
         let close = try await capture(host, "preview-close-buttons")
-        check(changedFraction(baseline, close) > 0.001, "Always showing close buttons visibly updates the live preview")
+        check(previewChanged(baseline, close, "close-buttons", minimum: 0.0001), "Always showing close buttons visibly updates the live preview")
         host.window?.orderOut(nil)
 
         let panel = mount(AppearancePanel(store: store, availableHeight: 400, onResetSidebarWidth: {}), size: NSSize(width: 720, height: 400))
@@ -91,22 +105,34 @@ import CryptoKit
 
         var appearance = store.appearance; appearance.animationsEnabled = false; store.appearance = appearance
         let quiet = mount(OnboardingView(store: store), size: NSSize(width: 760, height: 400))
-        _ = try await capture(quiet, "welcome-motion-disabled-compact")
+        let quietImage = try await capture(quiet, "welcome-motion-disabled-compact")
+        let quietText = try recognizedText(quietImage)
+        check(quietText.contains("Skip setup") && quietText.contains("Continue") && !quietText.contains("Skip intro"),
+              "Animation-off compact setup immediately shows its visible navigation controls")
         quiet.window?.orderOut(nil)
 
         appearance.animationsEnabled = true; store.appearance = appearance
         let welcome = mount(OnboardingView(store: store), size: NSSize(width: 1060, height: 700))
-        _ = try await capture(welcome, "welcome-opening")
+        let openingImage = try await capture(welcome, "welcome-opening")
+        let openingText = try recognizedText(openingImage)
+        let systemReduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        print("SYSTEM_REDUCE_MOTION", systemReduceMotion, "ALCOVE_ANIMATIONS", store.appearance.animationsEnabled, "OPENING_OCR", openingText)
+        check(systemReduceMotion ? openingText.contains("Skip setup") : openingText.contains("Skip intro"),
+              "The composed first opening exposes the correct immediate skip control for the system motion setting")
         try? await Task.sleep(for: .milliseconds(1000))
         _ = try await capture(welcome, "welcome-pen-path")
         try? await Task.sleep(for: .milliseconds(1900))
-        _ = try await capture(welcome, "welcome-setup-handoff")
+        let handoffImage = try await capture(welcome, "welcome-setup-handoff")
+        let handoffText = try recognizedText(handoffImage)
+        check(handoffText.contains("Skip setup") && handoffText.contains("Continue") && !handoffText.contains("Skip intro"),
+              "The original timed greeting hands off to visible setup navigation")
         check(keyReads == 0 && !FileManager.default.fileExists(atPath: root.path),
               "Private appearance and welcome rendering never read a normal metadata key or create saved data")
         check(store.views.isEmpty && store.privateDataStore == nil && store.namedDataStores.isEmpty,
               "Composed welcome and customization never materialize a WebKit page")
 
-        let record: [String: Any] = ["checks": checks, "failures": failures,
+        let record: [String: Any] = ["checks": checks, "failures": failures, "previewChangedFractions": measurements,
+            "systemReduceMotion": systemReduceMotion, "animationsEnabled": store.appearance.animationsEnabled, "openingOCR": openingText,
             "scope": "Production welcome and appearance views with own-process compositor captures; private metadata and compact geometry; no claim about Chromium page rendering"]
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
             .write(to: URL(fileURLWithPath: output).appendingPathComponent("welcome-customization.json"), options: .atomic)

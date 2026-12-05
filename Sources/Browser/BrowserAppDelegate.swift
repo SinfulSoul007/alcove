@@ -56,7 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let resolvedOutput = pageOutput ?? PageOutputCoordinator()
         self.pageOutput = resolvedOutput
         self.primaryWindows = primaryWindows; pageEngine = primaryWindows?.engine ?? .webKit
-        updates = UpdateController(installedTag: Bundle.main.object(forInfoDictionaryKey: "AlcoveReleaseTag") as? String ?? "unknown", updatesEnabled: pageEngine != .chromium)
+        updates = UpdateController(installedTag: Bundle.main.object(forInfoDictionaryKey: "AlcoveReleaseTag") as? String ?? "unknown", product: pageEngine == .chromium ? .chromiumPreview : .webKit)
         makePrimaryStore = makeStore ?? { BrowserStore(isPrivate: $0, pageEngine: $1) }
         outputTermination = PageOutputTermination(output: resolvedOutput, presenter: quitPresenter ?? PageOutputNative().quitPresenter)
         super.init()

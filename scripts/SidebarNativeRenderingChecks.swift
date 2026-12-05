@@ -3,6 +3,10 @@ import SwiftUI
 import BrowserCore
 import CryptoKit
 
+private struct SidebarRenderFailure: Error, CustomStringConvertible {
+    let description: String
+}
+
 @MainActor private final class SidebarRenderWindow: NSWindow {
     var pointer = NSPoint(x:-1000,y:-1000)
     override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
@@ -26,6 +30,34 @@ import CryptoKit
         NSColor(srgbRed:1,green:153/255,blue:0,alpha:1).setFill()
         NSRect(x:bounds.width*0.35,y:12,width:bounds.width*0.3,height:8).fill()
     }
+}
+
+/// This controlled page is already prepared. Implement that boundary rather
+/// than inheriting the general source fixture's unsupported-tab defaults.
+@MainActor private final class SidebarRenderSource: BrowserPageSource {
+    let fixture: SourceFixture
+    init(_ fixture:SourceFixture) { self.fixture = fixture }
+    var engine: BrowserPageEngine { fixture.engine }
+    var isPrivate: Bool { fixture.isPrivate }
+    var presentationVersion: UInt64 { fixture.presentationVersion }
+    func hasOwner(_ ownerID:UUID) -> Bool { fixture.hasOwner(ownerID) }
+    func pageLocation(tabID:UUID,profileID:UUID) -> BrowserPageLocation { fixture.pageLocation(tabID:tabID,profileID:profileID) }
+    func resolve(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPage? { fixture.resolve(tabID:tabID,profileID:profileID,ownerID:ownerID) }
+    func isCurrent(_ binding:StoredPageBinding) -> Bool { fixture.isCurrent(binding) }
+    func presentation(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPagePresentation? { fixture.presentation(tabID:tabID,profileID:profileID,ownerID:ownerID) }
+    func isPresentable(_ binding:StoredPageBinding) -> Bool { fixture.isPresentable(binding) }
+    func observe(_ callback:@escaping @MainActor (StoredPageBinding,BrowserPageFields) -> Void) -> UUID { fixture.observe(callback) }
+    func removeObserver(_ token:UUID) { fixture.removeObserver(token) }
+    func refresh() { fixture.refresh() }
+    func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding {
+        guard ownerID == fixture.ownerID, tabID == fixture.binding.tabID,
+              profileID == fixture.binding.context.profileID, fixture.isCurrent(fixture.binding) else { throw StoredPageError.unavailable }
+        return fixture.binding
+    }
+    func loadPageURL(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,onlyIfInitial:Bool,validating:@MainActor () -> Bool) -> Bool {
+        !userInitiated && onlyIfInitial && url.absoluteString == "https://example.invalid/notes" && validating() && fixture.isCurrent(binding)
+    }
+    func selectPage(_ binding:StoredPageBinding) -> Bool { fixture.isCurrent(binding) }
 }
 
 @main struct SidebarNativeRenderingChecks {
@@ -58,19 +90,31 @@ import CryptoKit
         let window = SidebarRenderWindow(contentRect:NSRect(x:0,y:0,width:1260,height:820),
             styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
         window.isReleasedWhenClosed = false; window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
-        let source = SourceFixture(tabID:selected,profileID:BrowserProfile.defaultID,isPrivate:true)
-        let page = SidebarRenderPage(frame:.zero); source.page.view = page; source.presentationWindow = window
-        try store.attachPageSource(source,ownerID:source.ownerID)
+        let fixture = SourceFixture(tabID:selected,profileID:BrowserProfile.defaultID,isPrivate:true)
+        let page = SidebarRenderPage(frame:.zero); fixture.page.view = page; fixture.presentationWindow = window
+        fixture.page.state = PageNavigationState(canGoBack:true,canGoForward:false,isLoading:false)
+        let source = SidebarRenderSource(fixture)
+        try store.attachPageSource(source,ownerID:fixture.ownerID)
         let hosting = NSHostingView(rootView:BrowserUI(store:store,sidebarDefaults:defaults).environmentObject(UpdateController(installedTag:"sidebar-render-fixture")))
         hosting.safeAreaRegions = []; hosting.sizingOptions = []; window.contentView = hosting
         defer {
             window.contentView = nil; window.close(); store.shutdown()
             defaults.removePersistentDomain(forName:suite); try? FileManager.default.removeItem(at:root)
         }
-        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true); await settle()
+        window.initialFirstResponder = page.draft
+        window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)
+        // Showing the first window can constrain its initial frame to the
+        // disposable display. Measure the requested wide layout afterward.
+        window.setContentSize(NSSize(width:1260,height:820)); window.makeFirstResponder(page.draft); await settle()
+        guard hosting.bounds.size == NSSize(width:1260,height:820) else {
+            throw SidebarRenderFailure(description:"The requested wide viewport was constrained to \(hosting.bounds.size)")
+        }
         var captures:[String] = []
         func capture(_ name:String) async throws {
             hosting.layoutSubtreeIfNeeded(); await settle()
+            guard store.message == nil else {
+                throw SidebarRenderFailure(description:"Unexpected controlled page preparation message: \(store.message!)")
+            }
             let rootBounds = hosting.convert(hosting.bounds,to:nil)
             let menus = descendants(hosting,NSPopUpButton.self)
             let menuBounds = menus.map { $0.convert($0.bounds,to:nil) }

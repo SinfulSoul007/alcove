@@ -21,7 +21,7 @@ struct SidebarTabDrag: Codable, Equatable {
         let provider = NSItemProvider()
         guard let data = try? JSONEncoder().encode(self) else { return provider }
         provider.registerDataRepresentation(forTypeIdentifier: Self.contentType.identifier, visibility: .ownProcess) { complete in
-            complete(data, nil)
+            Task { @MainActor in complete(data, nil) }
             return nil
         }
         return provider

@@ -159,7 +159,12 @@ import SwiftUI
               presentation.isCurrent(version:snapshot.version), intent == original else {
             if intent == original { clearOwnedContent() }; return false
         }
-        cache(presentation,snapshot:snapshot); fitContent(); return intent == original && presentation.isCurrent(version:snapshot.version)
+        cache(presentation,snapshot:snapshot); fitContent()
+        // A native frame setter can retire its page synchronously. Remove that
+        // failed mount only while this request still owns it.
+        let accepted = intent == original && presentation.isCurrent(version:snapshot.version) && intent == original
+        if !accepted, intent == original { clearOwnedContent() }
+        return accepted
     }
     private func cache(_ presentation:BrowserPagePresentation,snapshot:(page:BrowserBoundPagePresentation,version:UInt64)) {
         let changed = cachedIdentity != presentation.identity || cachedWindow !== snapshot.page.window || cachedVersion != snapshot.version

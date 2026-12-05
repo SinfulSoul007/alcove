@@ -315,9 +315,8 @@ def main():
     info.update(CFBundleExecutable='AlcoveChromiumPreview', CFBundleIdentifier='dev.openbrowser.chromium-preview',
                 CFBundleName='Alcove Chromium Preview', CFBundleDisplayName='Alcove Chromium Preview',
                 NSPrincipalClass='BrowserCrApplication', AlcoveChromiumEngineSource=SOURCE,
-                AlcovePreviewRuntimeQualified=False)
+                AlcovePreviewRuntimeQualified=False, AlcoveUpdateProduct='dev.openbrowser.chromium-preview')
     info.pop('CFBundleIconFile', None)
-    info.pop('AlcoveUpdateSigningPublicKey', None)
     (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info, sort_keys=True))
     (app_resources / 'Chromium-preview-inputs.json').write_text(json.dumps({
         'engineSource': SOURCE, 'engineVersion': VERSION,
