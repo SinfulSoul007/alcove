@@ -74,6 +74,14 @@ import CryptoKit
         await settle()
         func traceAccessibility(_ phase: String) {
             let rows = elements(settings)
+            print("NATIVE_HOST_GEOMETRY", settings.frame, settings.bounds, "subviews", settings.subviews.map { String(describing: type(of: $0)) })
+            // Public legacy NSAccessibility getter, diagnostic only. Some hosts
+            // expose their virtual children through this compatibility entry.
+            let selector = NSSelectorFromString("accessibilityAttributeValue:")
+            if settings.responds(to: selector) {
+                let legacy = settings.perform(selector, with: NSAccessibility.Attribute.children.rawValue)?.takeUnretainedValue() as? [Any] ?? []
+                print("AX_LEGACY_CHILDREN", legacy.map { String(describing: type(of: $0)) })
+            }
             print("AX_RAW_CHILDREN", (settings.accessibilityChildren() ?? []).map { String(describing: type(of: $0)) })
             print("AX_DIAGNOSTIC", phase, "root", String(describing: type(of: settings)), "windowVisible", settings.window?.isVisible == true, "appRunning", NSApp.isRunning, "rows", rows.count)
             for row in rows.prefix(80) {
