@@ -14,10 +14,14 @@ import CryptoKit
 }
 
 @main struct LocalTitleUIChecks {
-    @MainActor static func main() async {
+    @MainActor static func main() {
         guard CaptureRuntime.qualified() else { fputs("Refusing native UI checks outside the qualified disposable runner\n", stderr); exit(78) }
         NSApplication.shared.setActivationPolicy(.prohibited); setbuf(stdout, nil)
-        do { let result = try await run(); exit(result) } catch { print("FAIL: Local title UI fixture:", error); exit(2) }
+        Task { @MainActor in
+            do { let result = try await run(); exit(result) }
+            catch { print("FAIL: Local title UI fixture:", error); exit(2) }
+        }
+        NSApp.run()
     }
     @MainActor static func run() async throws -> Int32 {
         var checks = 0, failures = 0
@@ -71,7 +75,7 @@ import CryptoKit
         func traceAccessibility(_ phase: String) {
             let rows = elements(settings)
             print("AX_RAW_CHILDREN", (settings.accessibilityChildren() ?? []).map { String(describing: type(of: $0)) })
-            print("AX_DIAGNOSTIC", phase, "root", String(describing: type(of: settings)), "windowVisible", settings.window?.isVisible == true, "rows", rows.count)
+            print("AX_DIAGNOSTIC", phase, "root", String(describing: type(of: settings)), "windowVisible", settings.window?.isVisible == true, "appRunning", NSApp.isRunning, "rows", rows.count)
             for row in rows.prefix(80) {
                 print("AX_ROW", String(describing: type(of: row)), "role", row.accessibilityRole?()?.rawValue ?? "nil", "id", row.accessibilityIdentifier?() ?? "nil", "label", row.accessibilityLabel?() ?? "nil")
             }
