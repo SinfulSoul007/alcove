@@ -1,6 +1,6 @@
 # Single-old-frame sidebar compositor experiment
 
-Status: first candidate rejected; additional viewport observations in progress. No BrowserUI integration or release.
+Status: own-window capture candidate rejected after authenticated follow-up. No BrowserUI integration or release.
 
 ## Hypothesis and boundaries
 
@@ -73,8 +73,7 @@ pixels of right-edge paint discrepancy and a pale unpainted/live-overlay region.
 
 Bounded native placement observations, DOM viewport-change history and actual
 capture completion timing will distinguish fixed native geometry, remote layout
-changes and late paint. No native renderer or BrowserUI code changes accompany
-those observations.
+changes and late paint. Production browser and engine sources remain unchanged by those observations.
 
 ## Qualification rules
 
@@ -91,3 +90,40 @@ ownership, private browser profiles, Chromium extensions, production motion,
 Safari performance or a downloadable build. Actual BrowserUI integration,
 fullscreen/split/Reader/Peek/modals, continuous resizing and real end-user input
 remain separate required work under the full browser goal.
+
+## Follow-up: capture preparation is not reliable enough
+
+[Run47524071741](https://github.com/SinfulSoul007/alcove/actions/runs/47524071741)
+at954ec99142d404438ccddd6d09ec359b402c47e3 authenticated all5 original archives,
+771 tracked worker files before/after, actual binaries/Info,447 stream PNGs and4
+independent stills. Native controller18/0, Foundation46/0, Python7/0. Both pattern
+baselines now pass without changing any pixel predicate.
+
+| Case | Checks | Verdict |
+| --- | --- | --- |
+| Per-tick flat |34PASS/5FAIL of39|Valid pixel RED|
+| Per-tick pattern |35PASS/7FAIL of42|Valid pixel RED|
+| Single-frame flat |29PASS/12FAIL of41|Both captures missed deadline, zero animated updates; invalid|
+| Single-frame pattern |30PASS/14FAIL of44|Both captures missed deadline, zero animated updates; invalid|
+
+Own-window capture completion times after warmup were78.687/100.612ms(flat)
+and63.175/912.582ms(pattern); warmup itself was550.957/249.455ms. These are
+observations on these disposable workloads, not comparative benchmarks. Late
+captures fail the source check because the50ms fallback has already changed the
+viewport. No deadline is relaxed and no fallback is classified as an animation.
+
+DOM history shows724→984→724 in both fallback cases. The corresponding native
+placements show endpoint sizes; there is no animated candidate history in this
+follow-up, so it cannot establish how clipping affects WebKit during animation.
+The earlier candidate's pale region remains a separate real failure.
+
+The experiment is finished as a rejection of this capture path for the proposed
+latency budget. `rejectionConfirmed=true` means the original failed evidence was
+authenticated; `complete=false`, `supportsNextIntegration=false` and
+`productionQualified=false` remain unchanged. It is not an animation success.
+
+Next: compare WebKit's public snapshot API with own-window capture at the SAME
+stable viewport/workload before choosing another provider. Existing differently
+shaped feasibility probes cannot rank them. A new provider or clipping design
+must independently pass the unchanged pixel/motion checks before BrowserUI work.
+The full browser goal continues.

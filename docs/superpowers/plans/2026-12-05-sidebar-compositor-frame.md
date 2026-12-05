@@ -43,8 +43,13 @@
 
 **Interfaces:** Controller retains one mounted WKWebView, weakly scopes its window, serializes exact own-window capture and clips an unscaled old image over the final live viewport. Source validation and generation checks surround asynchronous/reentrant work. Reports preparation time, physical requests, live size changes, animation updates/completion and fallback reason. Native fixture uses dirty form/token/live canvas and optional responsive pattern band above the unchanged marker scan row. Wrapper records all input/binary/Info/image hashes and refuses host execution before side effects.
 
-- [ ] Write contract rejection tests and real native checks before implementation. Expected: missing-API RED on host for contracts/compile-only native checks.
-- [ ] Implement controller, native checks and guarded harness; compile-only against SDK26.5. Expected: compiler0, no host GUI execution; all Foundation/Python checks green.
-- [ ] Commit/push frozen diagnostic branch (already authorized), dispatch paired control/candidate and flat/pattern cases on hosted macOS26 ARM64. Follow the same run. Expected: complete authenticated evidence; pixel-red is a measured negative, fallback/invalid never qualifies.
-- [ ] Independently authenticate original artifacts and decode pixels; record measured outcome and next integration decision. Expected: no softened predicates or app/release claim.
-- [ ] Close with a strict verifier of the original artifacts plus full state/contract checks; one fresh whole-component review and one fix pass. Commit/push report. Expected: evidence current and no material findings left unhandled.
+- [x] Write contract rejection tests and real native checks before implementation. Expected: missing-API RED on host for contracts/compile-only native checks.
+- [x] Implement controller, native checks and guarded harness; compile-only against SDK26.5. Expected: compiler0, no host GUI execution; all Foundation/Python checks green.
+- [x] Commit/push frozen diagnostic branch (already authorized), dispatch paired control/candidate and flat/pattern cases on hosted macOS26 ARM64. Follow the same run. Expected: complete authenticated evidence; pixel-red is a measured negative, fallback/invalid never qualifies.
+- [x] Independently authenticate original artifacts and decode pixels; record measured outcome and next integration decision. Expected: no softened predicates or app/release claim.
+- [x] Record rejection using strict original-artifact verification plus full state/contract checks. Whole-task command: `bash diagnostics/sidebar-compositor-frame/check-state.sh && python3 -m unittest discover -s diagnostics/sidebar-compositor-frame -p test_contract.py && python3 /Users/manit/Documents/Codex/2026-11-07/i-want-to-basically-open-source/work/sidebar-compositor-frame-audit/authenticate.py --run 47524071741 --source 954ec99142d404438ccddd6d09ec359b402c47e3 --offline --require-rejection`. Expected: sources/images authenticated, native18/0, controls valid, both candidates explicitly rejected; animated/production flags false.
+
+## Final whole-component review and finish
+
+- [ ] One fresh whole-component review after both evidence tasks, one material fix pass with meaningful RED→GREEN and full component checks; no re-review.
+- [ ] Restore production ci.yml from9d7c992, commit/push report, archive evidence and remove only this plan's completed SDDworkspace. The full browser goal remains active.
