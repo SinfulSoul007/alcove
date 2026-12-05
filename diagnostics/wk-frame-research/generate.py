@@ -14,7 +14,7 @@ def generate(source):
     return '// THROWAWAY GENERATED RESEARCH: original pixel/motion predicates unchanged.\n'+source
 
 
-def generate_compositor(source, opacity_style="fading"):
+def generate_compositor(source, opacity_style="fading", placement_transaction="split"):
     """Timing only; no geometry, ownership, opacity or scheduling changes."""
     replacements=[
         ('        guard let image else { return }\n        NSImage(cgImage:',
@@ -37,4 +37,14 @@ def generate_compositor(source, opacity_style="fading"):
         if source.count(old)!=1:raise ValueError('Original compositor changed; refusing ambiguous instrumentation')
         source=source.replace(old,new,1)
     header=('// THROWAWAY GENERATED OPACITY: old-frame opacity assignment changed; original oracle unchanged.\n' if opacity_style=='opaque' else '// THROWAWAY GENERATED TIMING: native behavior and motion predicates unchanged.\n')
+    if placement_transaction=='atomic':
+        old='            if let old { oldView.setFrameOrigin(clip.convert(old.origin, from: nil)) }\n        }\n        guard authorized() else { return }'
+        new='            if let old { oldView.setFrameOrigin(clip.convert(old.origin, from: nil)) }\n            guard authorized() else { return }\n            placement(rect)\n        }\n        guard authorized() else { return }'
+        assert source.count(old)==1
+        source=source.replace(old,new,1)
+        old='        placement(rect)\n        FrameRunLoopTrace.recordGeometry(clip, web, oldView)\n'
+        assert source.count(old)==1
+        source=source.replace(old,'        FrameRunLoopTrace.recordGeometry(clip, web, oldView)\n',1)
+        header='// THROWAWAY GENERATED TRANSACTION: placement shares geometry transaction; original oracle unchanged.\n'
+    elif placement_transaction!='split':raise ValueError('Unknown placement transaction')
     return header+source

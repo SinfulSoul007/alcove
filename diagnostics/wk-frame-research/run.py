@@ -9,6 +9,7 @@ import plistlib
 import re
 import subprocess
 import sys
+import time
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'sidebar-compositor-frame'))
 from contract import runtime_allowed, classify, validate_images, select_sdk
 from generate import generate, generate_compositor
@@ -25,6 +26,8 @@ def main():
     parser.add_argument('--output',type=Path)
     parser.add_argument('--sdk')
     parser.add_argument('--opacity-style',choices=['fading','opaque'],default='fading')
+    parser.add_argument('--placement-transaction',choices=['split','atomic'],default='split')
+    parser.add_argument('--sample-child',action='store_true')
     args=parser.parse_args()
     args.axis="coupled"
     args.native_checks=False
@@ -59,7 +62,7 @@ def main():
     generated.write_text(generate((source_root/'diagnostics/sidebar-compositor-frame/Checks.swift').read_text()))
     generated_digest=sha(generated)
     generated_compositor=output/'GeneratedCompositor.swift'
-    generated_compositor.write_text(generate_compositor(paths[1].read_text(),args.opacity_style))
+    generated_compositor.write_text(generate_compositor(paths[1].read_text(),args.opacity_style,args.placement_transaction))
     generated_compositor_digest=sha(generated_compositor)
     app=output/'WK Frame Research QA.app';mac=app/'Contents/MacOS';mac.mkdir(parents=True)
     info=app/'Contents/Info.plist'
@@ -69,7 +72,7 @@ def main():
     command=['xcrun','swiftc','-parse-as-library','-O','-warnings-as-errors','-sdk',sdk,'-target','arm64-apple-macosx14.0',
              '-module-cache-path',str(output/'cache'),str(generated),str(source_root/'diagnostics/wk-frame-research/WKCapture.swift'),str(source_root/'diagnostics/wk-frame-research/RunLoopTrace.swift'),str(generated_compositor),str(paths[2]),str(source_root/'diagnostics/sidebar-display-clock/DisplayClock.swift'),str(source_root/'diagnostics/sidebar-display-clock/CaptureRuntime.swift'),'-o',str(mac/'ClockMotion')]
     with (output/'compile.log').open('w') as log:result=subprocess.run(command,cwd=source_root,stdout=log,stderr=subprocess.STDOUT,timeout=180)
-    receipt=dict(source=source,inputsSHA256=inputs,inputsCommitted=committed,driver=args.driver,mode=args.axis,pattern=args.pattern,nativeChecks=args.native_checks,opacityStyle=args.opacity_style,command=command,
+    receipt=dict(source=source,inputsSHA256=inputs,inputsCommitted=committed,driver=args.driver,mode=args.axis,pattern=args.pattern,nativeChecks=args.native_checks,opacityStyle=args.opacity_style,placementTransaction=args.placement_transaction,sampleChildRequested=args.sample_child,command=command,
                  sdk=sdk,generatedSourceSHA256=generated_digest,generatedCompositorSHA256=generated_compositor_digest,compilerExit=result.returncode,compileOnly=args.compile_only,hostGUIExecuted=False)
     if result.returncode:
         (output/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
@@ -91,13 +94,32 @@ def main():
     env={**os.environ,'ALCOVE_MOTION_DRIVER':args.driver,'ALCOVE_MOTION_AXIS':args.axis,'ALCOVE_MOTION_MARKERS':'1',
          'ALCOVE_MOTION_GEOMETRY':'off','ALCOVE_MOTION_PATTERN':args.pattern,'ALCOVE_MOTION_OUTPUT':str(capture),'ALCOVE_CAPTURE_SDK':actual_sdk}
     timed_out=False
-    with (output/'native.log').open('w') as log:
+    sampling=dict(requested=args.sample_child,executed=False)
+    sampler=None
+    with (output/'native.log').open('w') as log, (output/'sample-tool.log').open('w') as sample_log:
         child=subprocess.Popen([str(mac/'ClockMotion')],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+        if args.sample_child:
+            # Only the exact fresh child created above; never a name or search.
+            sample_command=['/usr/bin/sample',str(child.pid),'8','10','-mayDie','-file',str(output/'sample-stacks.log')]
+            sampling.update(targetPID=child.pid,command=sample_command,startedAt=time.monotonic())
+            try:
+                sampler=subprocess.Popen(sample_command,stdout=sample_log,stderr=subprocess.STDOUT,start_new_session=True)
+                sampling.update(executed=True,samplerPID=sampler.pid)
+            except OSError as error:sampling.update(error=str(error))
         try:code=child.wait(timeout=90)
         except subprocess.TimeoutExpired:
             timed_out=True;child.terminate()
             try:code=child.wait(timeout=10)
             except subprocess.TimeoutExpired:child.kill();code=child.wait(timeout=10)
+        if sampler is not None:
+            try:sample_code=sampler.wait(timeout=12)
+            except subprocess.TimeoutExpired:
+                sampling['timedOut']=True;sampler.terminate()
+                try:sample_code=sampler.wait(timeout=3)
+                except subprocess.TimeoutExpired:sampler.kill();sample_code=sampler.wait(timeout=3)
+            sampling.update(exit=sample_code,reaped=True,completedAt=time.monotonic())
+    if (output/'sample-stacks.log').is_file():sampling['stacksSHA256']=sha(output/'sample-stacks.log')
+    sampling['toolLogSHA256']=sha(output/'sample-tool.log')
     log=(output/'native.log').read_text(errors='replace');print(log)
     motion=json.loads((capture/'motion.json').read_text()) if (capture/'motion.json').is_file() else {}
     passes=len(re.findall(r'^PASS:',log,re.M));failures=re.findall(r'^FAIL:.*$',log,re.M)
@@ -107,7 +129,7 @@ def main():
     provenance=(committed and unchanged and executables_unchanged and images_valid and motion.get('mode')==args.axis and motion.get('driver')==args.driver and motion.get('pattern')==args.pattern and motion.get('captureProvider')=='WKWebView.takeSnapshot' and
                 motion.get('ownedProcessID')==child.pid and motion.get('contentScope')=='currentProcess')
     classification=classify(code,timed_out,passes,failures,motion,provenance)
-    receipt.update(nativeExecuted=True,nativePID=child.pid,nativeExit=code,nativeReaped=True,timedOut=timed_out,
+    receipt.update(sampling=sampling,nativeExecuted=True,nativePID=child.pid,nativeExit=code,nativeReaped=True,timedOut=timed_out,
         inputsUnchanged=unchanged,executablesUnchanged=executables_unchanged,imagesAuthenticated=images_valid,checks=passes+len(failures),passes=passes,failures=failures,
         classification=classification,allPixelChecksPassed=classification=='aligned',productionQualified=False,
         binarySHA256=sha(mac/'ClockMotion'),infoSHA256=sha(info),signatureVerificationExit=verification.returncode,
