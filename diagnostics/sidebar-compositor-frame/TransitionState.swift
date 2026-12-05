@@ -12,8 +12,9 @@ struct FrameScope: Equatable {
     var scale: Double
     var isPrivate: Bool
 
+    var isValidLayout: Bool { windowID > 0 && Self.valid(windowFrame) && scale.isFinite && scale > 0 }
     var capturePixels: (width: Int, height: Int)? {
-        guard windowID > 0, Self.valid(windowFrame), scale.isFinite, scale > 0 else { return nil }
+        guard isValidLayout else { return nil }
         let width = (Double(windowFrame.width) * scale).rounded()
         let height = (Double(windowFrame.height) * scale).rounded()
         // Bound doubles before converting to Int, multiplying, or allocating.
@@ -53,7 +54,7 @@ struct FrameCaptureGate {
 /// No images or native views here: this state grants permission to publish one
 /// frame. It deliberately distinguishes logical authority from physical work.
 struct FrameTransitionState {
-    enum Immediate: Equatable { case busy, reducedMotion, unsupported }
+    enum Immediate: Equatable { case busy, reducedMotion, unsupported, overBudget }
     enum Start: Equatable { case refused, unchanged, immediate(Immediate), capture(FrameTicket) }
     enum Reply: Equatable { case discard, fallback(CGRect), animate(FrameTicket) }
     struct Sample: Equatable {
@@ -82,11 +83,12 @@ struct FrameTransitionState {
                         reducedMotion: Bool = false, supported: Bool = true) -> Start {
         // This ordering also revokes an immediate reversal before its first tick.
         cancel()
-        guard !invalidated, time.isFinite, scope.capturePixels != nil,
+        guard !invalidated, time.isFinite, scope.isValidLayout,
               scope.contains(from), scope.contains(to) else { return .refused }
         guard from != to else { return .unchanged }
         if reducedMotion { return .immediate(.reducedMotion) }
         if !supported { return .immediate(.unsupported) }
+        if scope.capturePixels == nil { return .immediate(.overBudget) }
         if physical != nil { return .immediate(.busy) }
         let ticket = FrameTicket(owner: identity, request: UUID())
         pending = Pending(ticket: ticket, from: from, to: to, scope: scope, start: time)

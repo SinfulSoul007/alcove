@@ -71,7 +71,10 @@ import ScreenCaptureKit
 /// Diagnostic controller, not yet wired to BrowserUI. The one live view is
 /// mounted only in init; all transition geometry thereafter changes its origin
 /// and changes its size once, before any animated clipping updates.
+/// The owner must rotate ownerRevision for every document/mount/layout change,
+/// including withdrawal and restoration. Context/revision getters are read-only.
 @MainActor final class FrameCompositor: NSObject {
+    typealias InputMonitor = @MainActor (NSEvent.EventTypeMask, @escaping @MainActor (NSEvent) -> NSEvent?) -> Any?
     typealias Scheduler = @MainActor (Double, @escaping @MainActor () -> Void) -> Void
     typealias Capture = @MainActor (NSView, FrameScope, CGRect, @escaping @MainActor (CGImage?) -> Void) -> Bool
     private let root: NSView
@@ -80,6 +83,7 @@ import ScreenCaptureKit
     private let oldView = FrameImageView()
     private let context: @MainActor () -> FrameScope?
     private let ownerRevision: @MainActor () -> UUID
+    private let addInputMonitor: InputMonitor
     private let schedule: Scheduler
     private let capture: Capture
     private let now: @MainActor () -> Double
@@ -87,6 +91,7 @@ import ScreenCaptureKit
     private var state = FrameTransitionState()
     private var current: FrameTicket?
     private var activeScope: FrameScope?
+    private var activeOwnerRevision: UUID?
     private var target: CGRect?
     private var requestedAt: Double = 0
     private var animationAt: Double = 0
@@ -112,10 +117,11 @@ import ScreenCaptureKit
          ownerRevision: @escaping @MainActor () -> UUID,
          capture: @escaping Capture = OwnWindowFrameCapture.capture,
          now: @escaping @MainActor () -> Double = { CACurrentMediaTime() },
+         inputMonitor: @escaping InputMonitor = { mask, handler in NSEvent.addLocalMonitorForEvents(matching: mask) { handler($0) } },
          schedule: @escaping Scheduler = { delay, work in DispatchQueue.main.asyncAfter(deadline: .now() + delay) { work() } },
          placement: @escaping @MainActor (CGRect) -> Void = { _ in }) {
         self.root = root; self.web = web; self.context = context; self.ownerRevision = ownerRevision
-        self.schedule = schedule; self.capture = capture; self.now = now; self.placement = placement
+        self.addInputMonitor = inputMonitor; self.schedule = schedule; self.capture = capture; self.now = now; self.placement = placement
         super.init()
         clip.wantsLayer = true; clip.layer?.masksToBounds = true; clip.autoresizesSubviews = false
         clip.autoresizingMask = []; web.autoresizingMask = []; oldView.autoresizingMask = []
@@ -123,7 +129,7 @@ import ScreenCaptureKit
         place(initial, live: initial); installRevocation()
     }
     private func installRevocation() {
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown,
+        monitor = addInputMonitor([.leftMouseDown, .rightMouseDown, .otherMouseDown,
             .keyDown, .scrollWheel, .magnify, .rotate, .swipe]) { [weak self] event in self?.handle(event) ?? event }
         if let window = root.window {
             for name in [NSWindow.didResignKeyNotification, NSWindow.didResizeNotification, NSWindow.didMoveNotification,
@@ -151,14 +157,20 @@ import ScreenCaptureKit
         placements = []; updates = 0; liveSizeChanges = 0; physicalRequests = 0; preparationMs = -1
         completionSource = nil; completionElapsed = nil; fallback = false
         guard !invalidated, let scope = context(), root.window?.windowNumber == scope.windowID else { return }
+        let epoch = ownerRevision()
+        guard sourceIsOwned(scope, epoch: epoch) else { return }
         let from = viewportRect
-        activeScope = scope; target = destination; requestedAt = now()
+        activeScope = scope; activeOwnerRevision = epoch; target = destination; requestedAt = now()
         let supported: Bool
         if #available(macOS 14.4, *) { supported = true } else { supported = false }
         switch state.begin(from: from, to: destination, scope: scope, at: requestedAt,
                            reducedMotion: reducedMotion ?? NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, supported: supported) {
         case .refused: completionSource = "refused"
-        case .unchanged: completionSource = "unchanged"
+        case .unchanged:
+            completionSource = "unchanged"
+            // Clip equality does not mean the live view has already reached it:
+            // a reversal can arrive after live sizing but before the first tick.
+            place(destination, live: destination)
         case .immediate: settle(destination, reason: "immediate")
         case .capture(let ticket):
             current = ticket
@@ -178,7 +190,7 @@ import ScreenCaptureKit
     }
     func checkDeadline() {
         guard let ticket = current, let scope = activeScope else { return }
-        guard context() == scope else { cancel(); return }
+        guard sourceIsOwned(scope, epoch: activeOwnerRevision) else { cancel(settle: false); return }
         if let destination = state.expire(ticket, at: now(), scope: scope) { settle(destination, reason: "preparation-deadline") }
         else if !hasOverlay { scheduleDeadline(ticket) }
     }
@@ -192,6 +204,9 @@ import ScreenCaptureKit
             clip.window === root.window && web.superview === clip
         } ?? false
         let pixels = scope.capturePixels.map { $0.width * $0.height } ?? 0
+        if current == ticket && !sourceIsOwned(scope, epoch: activeOwnerRevision) { state.cancel() }
+        // Always deliver the real callback to release its physical slot, even
+        // after its logical owner was revoked.
         let result = state.reply(ticket, at: time, scope: observed, sourceAccepted: accurate, pixelCount: pixels)
         guard current == ticket else { return }
         preparationMs = (time - requestedAt) * 1000
@@ -199,16 +214,16 @@ import ScreenCaptureKit
         case .discard: cancel()
         case .fallback(let destination): settle(destination, reason: "capture-rejected")
         case .animate:
-            guard let image, let destination = target, context() == scope else { cancel(); return }
+            guard let image, let destination = target, sourceIsOwned(scope, epoch: activeOwnerRevision) else { cancel(settle: false); return }
             animationAt = time
             oldView.image = image; oldView.alphaValue = 1
             oldView.setFrameSize(from.size)
             setLiveSize(destination.size)
             guard current == ticket else { return }
-            guard context() == scope else { cancel(); return }
+            guard sourceIsOwned(scope, epoch: activeOwnerRevision) else { cancel(settle: false); return }
             place(from, live: destination, old: from)
             guard current == ticket else { return }
-            guard context() == scope else { cancel(); return }
+            guard sourceIsOwned(scope, epoch: activeOwnerRevision) else { cancel(settle: false); return }
             let display = root.displayLink(target: self, selector: #selector(displayTick(_:)))
             link = display; display.add(to: .main, forMode: .common)
             schedule(0.53) { [weak self] in self?.finish(ticket, at: self?.now() ?? 0, reason: "fallback") }
@@ -219,7 +234,7 @@ import ScreenCaptureKit
     }
     func tick(at timestamp: Double) {
         guard let ticket = current, let scope = activeScope, let destination = target else { return }
-        guard context() == scope, web.superview === clip, web.convert(web.bounds, to: nil) == destination else { cancel(); return }
+        guard sourceIsOwned(scope, epoch: activeOwnerRevision), web.convert(web.bounds, to: nil) == destination else { cancel(settle: false); return }
         guard let sample = state.sample(ticket, at: timestamp) else { return }
         oldView.alphaValue = sample.oldOpacity
         updates += 1
@@ -228,13 +243,16 @@ import ScreenCaptureKit
         if sample.isComplete { finish(ticket, at: timestamp, reason: "display-link") }
     }
     private func finish(_ ticket: FrameTicket, at timestamp: Double, reason: String) {
-        guard current == ticket, context() == activeScope, let destination = state.finish(ticket) else { return }
+        guard current == ticket else { return }
+        guard sourceIsOwned(activeScope, epoch: activeOwnerRevision) else { cancel(settle: false); return }
+        guard let destination = state.finish(ticket) else { return }
         revision = UUID()
         completionElapsed = timestamp - animationAt; completionSource = reason; fallback = reason == "fallback"
         current = nil; stopDisplay(); oldView.image = nil
         place(destination, live: destination)
     }
     private func settle(_ destination: CGRect, reason: String) {
+        guard sourceIsOwned(activeScope, epoch: activeOwnerRevision) else { cancel(settle: false); return }
         revision = UUID()
         state.cancel(); current = nil; stopDisplay(); oldView.image = nil
         completionSource = reason; fallback = true; completionElapsed = 0
@@ -243,22 +261,37 @@ import ScreenCaptureKit
     private func setLiveSize(_ size: CGSize) {
         if web.frame.size != size { liveSizeChanges += 1; web.setFrameSize(size) }
     }
-    private func place(_ rect: CGRect, live: CGRect, old: CGRect? = nil) {
+    private func sourceIsOwned(_ scope: FrameScope?, epoch: UUID?) -> Bool {
+        guard !invalidated, let scope, let epoch, let window = root.window else { return false }
+        return context() == scope && ownerRevision() == epoch && web.superview === clip && clip.superview === root &&
+            clip.window === window && window.windowNumber == scope.windowID && window.frame == scope.windowFrame &&
+            Double(window.backingScaleFactor) == scope.scale
+    }
+    private func place(_ rect: CGRect, live: CGRect, old: CGRect? = nil,
+                       requiredScope: FrameScope? = nil, requiredEpoch: UUID? = nil) {
         let operation = revision
+        let scope = requiredScope ?? activeScope
+        let epoch = requiredEpoch ?? activeOwnerRevision ?? ownerRevision()
+        func authorized() -> Bool {
+            guard revision == operation, web.superview === clip, clip.superview === root else { return false }
+            if let scope { return sourceIsOwned(scope, epoch: epoch) }
+            return !invalidated && ownerRevision() == epoch
+        }
+        guard authorized() else { return }
         do {
             CATransaction.begin(); CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
             clip.frame = root.convert(rect, from: nil)
-            guard revision == operation else { return }
+            guard authorized() else { return }
             setLiveSize(live.size)
             // Native view setters may synchronously request another layout.
             // Once replaced, this operation must perform no more view writes.
-            guard revision == operation else { return }
+            guard authorized() else { return }
             web.setFrameOrigin(clip.convert(live.origin, from: nil))
-            guard revision == operation else { return }
+            guard authorized() else { return }
             if let old { oldView.setFrameOrigin(clip.convert(old.origin, from: nil)) }
         }
-        guard revision == operation else { return }
+        guard authorized() else { return }
         if placements.count < 128 {
             placements.append(["time":now(),"clip":NSStringFromRect(rect),"liveFrame":NSStringFromRect(web.frame),
                 "liveBounds":NSStringFromRect(web.bounds),"visibleRect":NSStringFromRect(web.visibleRect),
@@ -269,11 +302,15 @@ import ScreenCaptureKit
     private func stopDisplay() { link?.invalidate(); link = nil }
     func cancel(settle shouldSettle: Bool = true) {
         revision = UUID()
-        let destination = target, prior = activeScope
-        state.cancel(); current = nil; activeScope = nil; target = nil; stopDisplay(); oldView.image = nil
-        guard shouldSettle, let destination, let prior, let fresh = context(), fresh.windowID == prior.windowID,
-              fresh.contains(destination), root.window?.windowNumber == fresh.windowID else { return }
-        place(destination, live: destination)
+        let operation = revision
+        let destination = target, prior = activeScope, epoch = activeOwnerRevision
+        state.cancel(); current = nil; activeScope = nil; activeOwnerRevision = nil; target = nil
+        stopDisplay(); oldView.image = nil
+        // Releasing image/link is unconditional; endpoint writes require this
+        // exact owner and hierarchy, including after a synchronous native setter.
+        guard shouldSettle, let destination, let prior, let epoch, sourceIsOwned(prior, epoch: epoch),
+              prior.contains(destination), revision == operation else { return }
+        place(destination, live: destination, requiredScope: prior, requiredEpoch: epoch)
     }
     func invalidate() {
         guard !invalidated else { return }; invalidated = true; state.invalidate()

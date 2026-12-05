@@ -27,7 +27,8 @@ import WebKit
     var replies:[@MainActor (CGImage?) -> Void]=[]
     var scheduled:[@MainActor () -> Void]=[]
     var controller: FrameCompositor!
-    init(window: NSWindow, initial: CGRect, view supplied: NSView? = nil) {
+    init(window: NSWindow, initial: CGRect, view supplied: NSView? = nil,
+         inputMonitor: @escaping FrameCompositor.InputMonitor = { mask, handler in NSEvent.addLocalMonitorForEvents(matching:mask) { handler($0) } }) {
         self.window=window;root=NSView(frame:window.contentView?.bounds ?? CGRect(x:0,y:0,width:1000,height:650))
         view=supplied ?? NSView(frame:.zero);window.contentView=root
         let revokedEpoch=UUID()
@@ -37,7 +38,7 @@ import WebKit
                 windowID:window.windowNumber,windowFrame:window.frame,scale:Double(window.backingScaleFactor),isPrivate:true)
         },ownerRevision:{ [weak self] in self?.epoch ?? revokedEpoch },capture:{ [weak self] _,_,rect,reply in
             guard let self else { return false };self.captures.append(rect);self.replies.append(reply);return true
-        },now:{ [weak self] in self?.time ?? 0 },schedule:{ [weak self] _,work in self?.scheduled.append(work) })
+        },now:{ [weak self] in self?.time ?? 0 },inputMonitor:inputMonitor,schedule:{ [weak self] _,work in self?.scheduled.append(work) })
     }
     @discardableResult func deliver(_ image:(CGRect)->CGImage) -> Bool {
         guard let rect=captures.last,let reply=replies.last else { return false }
@@ -199,7 +200,21 @@ import WebKit
         // from completing the image before the input event is observed.
         let inputTypes:[(NSEvent.EventType,String)]=[(.leftMouseDragged,"mouse drag"),(.leftMouseUp,"mouse release"),(.keyUp,"key release"),(.flagsChanged,"modifier change")]
         for (kind,label) in inputTypes {
-            let receiver=InputReceiver(frame:.zero),input=NativeFixture(window:window,initial:old,view:receiver)
+            let receiver=InputReceiver(frame:.zero)
+            var monitored=0,removedBeforeDispatch=false,forwardedOriginal=false
+            weak var observedController:FrameCompositor?
+            let input=NativeFixture(window:window,initial:old,view:receiver,inputMonitor:{ mask,handler in
+                // Register the production-supplied mask with the actual AppKit
+                // monitor. Observe its real handler return, before window-level
+                // dispatch may discard an unpaired synthetic mouse event.
+                NSEvent.addLocalMonitorForEvents(matching:mask) { event in
+                    let forwarded=handler(event);monitored += 1
+                    removedBeforeDispatch = observedController?.hasOverlay == false
+                    forwardedOriginal = forwarded === event
+                    return forwarded
+                }
+            })
+            observedController=input.controller
             window.makeFirstResponder(receiver)
             if kind == .leftMouseDragged || kind == .leftMouseUp {
                 let down=NSEvent.mouseEvent(with:.leftMouseDown,location:NSPoint(x:300,y:100),modifierFlags:[],timestamp:0,
@@ -208,9 +223,10 @@ import WebKit
             }
             input.controller.request(to:target);input.deliver(image)
             let hadOverlay=input.controller.hasOverlay
-            var received=0,removedBeforeDispatch=false,forwardedOriginal=false
+            monitored=0;removedBeforeDispatch=false;forwardedOriginal=false
+            var received=0
             var queued:NSEvent?
-            receiver.receive={ event in received += 1;removedBeforeDispatch = !input.controller.hasOverlay;forwardedOriginal = event === queued }
+            receiver.receive={ _ in received += 1 }
             let event:NSEvent
             if kind == .keyUp || kind == .flagsChanged {
                 event=NSEvent.keyEvent(with:kind,location:NSPoint(x:300,y:100),modifierFlags:kind == .flagsChanged ? .shift : [],timestamp:0,
@@ -222,9 +238,9 @@ import WebKit
             NSApp.postEvent(event,atStart:true)
             queued=NSApp.nextEvent(matching:.any,until:Date(timeIntervalSinceNow:0.2),inMode:.default,dequeue:true)
             if let queued { NSApp.sendEvent(queued) }
-            check(hadOverlay && received==1 && removedBeforeDispatch && forwardedOriginal,
+            check(hadOverlay && monitored==1 && removedBeforeDispatch && forwardedOriginal,
                   "Installed input monitor revokes and forwards original \(label) once")
-            print("INPUT_OBSERVATION",label,"overlayBefore",hadOverlay,"received",received,"removed",removedBeforeDispatch,"original",forwardedOriginal)
+            print("INPUT_OBSERVATION",label,"overlayBefore",hadOverlay,"monitored",monitored,"received",received,"removed",removedBeforeDispatch,"original",forwardedOriginal)
             receiver.receive=nil;input.controller.invalidate()
         }
         web.stopLoading();window.contentView=nil;window.close()

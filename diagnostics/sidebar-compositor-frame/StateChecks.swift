@@ -98,8 +98,8 @@ import CoreGraphics
         check(deadline.begin(from: old, to: target, scope: scope, at: 0, supported: false) == .immediate(.unsupported),
               "Unavailable public capture support settles without new physical work")
         var huge = scope; huge.scale = 100_000_000
-        check(deadline.begin(from: old, to: target, scope: huge, at: 0) == .refused && !deadline.hasPhysicalCapture,
-              "Oversized full-window capture is refused before integer conversion or allocation")
+        check(deadline.begin(from: old, to: target, scope: huge, at: 0) == .immediate(.overBudget) && !deadline.hasPhysicalCapture,
+              "An oversized capture takes the immediate layout path before integer conversion or allocation")
         var bad = scope; bad.windowFrame.size.width = .infinity
         check(deadline.begin(from: old, to: target, scope: bad, at: 0) == .refused,
               "Nonfinite window geometry cannot reach native capture")
