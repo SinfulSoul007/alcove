@@ -76,7 +76,7 @@ import BrowserCore
         let writer=store.metadataWriter,owner=entry.runtime.session.pageBackendOwnerID
         let current:@MainActor()->Bool = {[weak self,weak entry,weak store,weak writer,weak lease,weak window] in
             guard let self,let entry,let store,let writer,let lease,let window else{return false}
-            func model()->Bool {
+            @MainActor func model()->Bool {
                 !self.stopped && self.runtime.application.engineIsReady && self.entries[window] === entry && !entry.confirmedClosed &&
                     entry.runtime.session.phase == .open && entry.store === store && !store.isPrivate && store.acceptsNewRuntimeWork && writer.acceptsNewRuntimeWork &&
                     store.metadataWriter === writer && writer.metadataOwnership === lease && writer.savingEnabled && !writer.awaitingInitialMetadata &&
