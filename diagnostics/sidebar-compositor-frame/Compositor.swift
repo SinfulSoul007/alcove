@@ -89,6 +89,7 @@ import ScreenCaptureKit
     private var monitor: Any?
     private var observers: [NSObjectProtocol] = []
     private var invalidated = false
+    private var revision = UUID()
     private(set) var updates = 0
     private(set) var liveSizeChanges = 0
     private(set) var physicalRequests = 0
@@ -194,9 +195,11 @@ import ScreenCaptureKit
             oldView.image = image; oldView.alphaValue = 1
             oldView.setFrameSize(from.size)
             setLiveSize(destination.size)
-            guard current == ticket, context() == scope else { cancel(); return }
+            guard current == ticket else { return }
+            guard context() == scope else { cancel(); return }
             place(from, live: destination, old: from)
-            guard current == ticket, context() == scope else { return }
+            guard current == ticket else { return }
+            guard context() == scope else { cancel(); return }
             let display = root.displayLink(target: self, selector: #selector(displayTick(_:)))
             link = display; display.add(to: .main, forMode: .common)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.53) { [weak self] in self?.finish(ticket, at: self?.now() ?? 0, reason: "fallback") }
@@ -217,11 +220,13 @@ import ScreenCaptureKit
     }
     private func finish(_ ticket: FrameTicket, at timestamp: Double, reason: String) {
         guard current == ticket, context() == activeScope, let destination = state.finish(ticket) else { return }
+        revision = UUID()
         completionElapsed = timestamp - animationAt; completionSource = reason; fallback = reason == "fallback"
         current = nil; stopDisplay(); oldView.image = nil
         place(destination, live: destination)
     }
     private func settle(_ destination: CGRect, reason: String) {
+        revision = UUID()
         state.cancel(); current = nil; stopDisplay(); oldView.image = nil
         completionSource = reason; fallback = true; completionElapsed = 0
         place(destination, live: destination)
@@ -230,16 +235,26 @@ import ScreenCaptureKit
         if web.frame.size != size { liveSizeChanges += 1; web.setFrameSize(size) }
     }
     private func place(_ rect: CGRect, live: CGRect, old: CGRect? = nil) {
-        CATransaction.begin(); CATransaction.setDisableActions(true)
-        clip.frame = root.convert(rect, from: nil)
-        setLiveSize(live.size)
-        web.setFrameOrigin(clip.convert(live.origin, from: nil))
-        if let old { oldView.setFrameOrigin(clip.convert(old.origin, from: nil)) }
-        CATransaction.commit()
+        let operation = revision
+        do {
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            clip.frame = root.convert(rect, from: nil)
+            guard revision == operation else { return }
+            setLiveSize(live.size)
+            // Native view setters may synchronously request another layout.
+            // Once replaced, this operation must perform no more view writes.
+            guard revision == operation else { return }
+            web.setFrameOrigin(clip.convert(live.origin, from: nil))
+            guard revision == operation else { return }
+            if let old { oldView.setFrameOrigin(clip.convert(old.origin, from: nil)) }
+        }
+        guard revision == operation else { return }
         placement(rect)
     }
     private func stopDisplay() { link?.invalidate(); link = nil }
     func cancel(settle shouldSettle: Bool = true) {
+        revision = UUID()
         let destination = target, prior = activeScope
         state.cancel(); current = nil; activeScope = nil; target = nil; stopDisplay(); oldView.image = nil
         guard shouldSettle, let destination, let prior, let fresh = context(), fresh.windowID == prior.windowID,
