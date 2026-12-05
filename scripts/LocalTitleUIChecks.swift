@@ -17,9 +17,9 @@ import CryptoKit
     @MainActor static func main() async {
         guard CaptureRuntime.qualified() else { fputs("Refusing native UI checks outside the qualified disposable runner\n", stderr); exit(78) }
         NSApplication.shared.setActivationPolicy(.prohibited); setbuf(stdout, nil)
-        do { try await run() } catch { print("FAIL: Local title UI fixture:", error); exit(2) }
+        do { let result = try await run(); exit(result) } catch { print("FAIL: Local title UI fixture:", error); exit(2) }
     }
-    @MainActor static func run() async throws {
+    @MainActor static func run() async throws -> Int32 {
         var checks = 0, failures = 0
         func check(_ value: Bool, _ name: String) { checks += 1; print("\(value ? "PASS" : "FAIL"): \(name)"); if !value { failures += 1 } }
         func settle() async { try? await Task.sleep(for: .milliseconds(150)) }
@@ -76,6 +76,9 @@ import CryptoKit
         try snapshot(settings, "available-enabled")
         let id = add("pin"); store.togglePin(id)
         check(await wait { store.tab(id)?.pinnedTitle == "Swift Guide" }, "A pin after the actual opt-in receives a shorter saved label")
+        // Restore also applies to an already saved result with the feature off.
+        // Seed that state independently so an absent opt-in cannot mask a no-op undo.
+        store.update(id) { $0.pinnedTitle = "Swift Guide"; $0.originalPinnedTitle = "A complete guide to Swift concurrency pin" }
         let undo = mount(LocalTitleRestoreAction(store: store, tabID: id), size: NSSize(width: 320, height: 50))
         await settle()
         check(element("restore-original-pinned-title", in: undo) != nil, "A tidied pin exposes the same restore action used by sidebar menus")
@@ -88,6 +91,7 @@ import CryptoKit
         check(element("restore-original-pinned-title", in: undo) == nil && store.tab(id)?.sidebarTitle == "My work", "A manual custom name hides model undo without changing the user's name")
         store.update(id) { $0.customTitle = nil; $0.pinned = false }; await settle()
         check(element("restore-original-pinned-title", in: undo) == nil, "An ordinary unpinned tab never offers model undo")
+        try store.setLocalTitleTidyEnabled(true)
         let favorite = add("favorite"); store.toggleFavorite(favorite)
         _ = await wait { store.tab(favorite)?.pinnedTitle == "Swift Guide" }
         let favoriteUndo = mount(LocalTitleRestoreAction(store: store, tabID: favorite), size: NSSize(width: 320, height: 50))
@@ -121,6 +125,6 @@ import CryptoKit
         check(!normal.localTitleTidyEnabled && normal.message != nil, "A Settings write error leaves opt-in off and reports the failure")
         check(try Data(contentsOf: saved) == original, "A failed Settings save preserves the existing encrypted document")
         print("Local title UI checks: \(checks) checked, \(failures) failed")
-        exit(failures == 0 ? 0 : 1)
+        return failures == 0 ? 0 : 1
     }
 }
