@@ -745,6 +745,17 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             guard !profileUnavailable(activeProfileID), !isShuttingDown,
                   extensionPopupProfileID == nil || space.effectiveProfileID == extensionPopupProfileID else { throw ProfileError.pending }
             let url = try resolveSearchInput(input, selection: editing ? commandSiteSearch : nil)
+            if pageEngine == .chromium {
+                let request = try nativeURLNavigationRequest()
+                let reusableBlank = selectedTab?.url.isEmpty == true
+                let id = new && !reusableBlank ? newTab() : (focusedID ?? newTab())
+                if let windowGroup, !windowGroup.claimPresentation(tabID:id,in:self) { throw SearchInputError.contextChanged }
+                let generation = UUID(); tabSelectionGeneration = generation
+                try existingEaselDrafts?.flush(tabID:id)
+                try navigateNativePage(id,to:url,request:request,generation:generation)
+                commandVisible = false
+                return
+            }
             let peek = editing && !new ? primaryPeekView : nil
             if let peek {
                 guard !extensionOriginPopups.contains(peek) else { throw ExtensionHostError.unsupportedWebsitePopup }
@@ -762,7 +773,12 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             update(id) { $0.url = url.absoluteString; $0.title = url.host ?? "Page" }
             loadWebsite(view(for: id), to: url)
         } catch {
-            if editing { commandError = error.localizedDescription }
+            if editing {
+                if pageEngine == .chromium,!commandVisible {
+                    commandVisible = true; command = input; commandContext = searchInputContext()
+                }
+                commandError = error.localizedDescription
+            }
             else { message = error.localizedDescription }
         }
     }

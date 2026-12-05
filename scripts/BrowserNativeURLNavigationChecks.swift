@@ -29,6 +29,7 @@ import CryptoKit
     var presentationVersion: UInt64 = 0
     var acceptsLoad = true
     var onPrepare: (@MainActor () -> Void)?
+    var onBeforeLoad: (@MainActor () -> Void)?
     var onLoad: (@MainActor () -> Void)?
     private var records: [UUID:Record] = [:]
     private var callbacks: [UUID:@MainActor (StoredPageBinding,BrowserPageFields) -> Void] = [:]
@@ -55,8 +56,11 @@ import CryptoKit
         guard let record = records[tabID], record.binding.context.profileID == profileID else { throw StoredPageError.wrongScope }
         return record.binding
     }
-    func loadPageURL(_ binding: StoredPageBinding, url: URL, userInitiated: Bool, onlyIfInitial: Bool) -> Bool {
+    func loadPageURL(_ binding: StoredPageBinding, url: URL, userInitiated: Bool, onlyIfInitial: Bool,
+                     validating: @MainActor () -> Bool) -> Bool {
         guard acceptsLoad, isCurrent(binding), let record = records[binding.tabID] else { return false }
+        let before = onBeforeLoad; onBeforeLoad = nil; before?()
+        guard validating(),isCurrent(binding) else { return false }
         if onlyIfInitial && record.initialRequested { return true }
         record.initialRequested = true
         loads.append(Load(binding:binding,url:url.absoluteString,userInitiated:userInitiated,onlyIfInitial:onlyIfInitial))
@@ -89,13 +93,46 @@ import CryptoKit
         defer { try? files.removeItem(at:root) }
         let key = SymmetricKey(size:.bits256)
         func settle() async { for _ in 0..<8 { try? await Task.sleep(for:.milliseconds(2)) } }
-        func setup(_ name: String, target: String = "") throws -> (BrowserStore,NativeURLBoundary,UUID) {
-            let store = BrowserStore(isPrivate:true,pageEngine:.chromium,dataRoot:root.appendingPathComponent(name),keyProvider:{_ in key})
+        func setup(_ name: String, target: String = "", isPrivate: Bool = true) throws -> (BrowserStore,NativeURLBoundary,UUID) {
+            let store = BrowserStore(isPrivate:isPrivate,pageEngine:.chromium,dataRoot:root.appendingPathComponent(name),keyProvider:{_ in key})
             let id = store.selectedID!
             store.update(id) { $0.url = target; $0.title = "Saved document" }
-            let source = NativeURLBoundary(isPrivate:true)
+            let source = NativeURLBoundary(isPrivate:isPrivate)
             try store.attachPageSource(source,ownerID:source.ownerID)
             return (store,source,id)
+        }
+        if ProcessInfo.processInfo.environment["ALCOVE_NATIVE_URL_RESTORE_ONLY"] != "1" {
+            do {
+                let (store,source,id) = try setup("normal-acceptance",isPrivate:false); defer { store.shutdown() }
+                store.flush()
+                var persistedAtLoad: String?
+                source.onLoad = {
+                    let saved = try? MetadataStore(url:store.sessionURL,key:key).load(BrowserDocument.self)
+                    persistedAtLoad = saved?.session.spaces.flatMap(\.tabs).first(where: { $0.id == id })?.url
+                }
+                store.showCommand(); store.navigate("https://normal.example/accepted")
+                let saved = try MetadataStore(url:store.sessionURL,key:key).load(BrowserDocument.self)
+                check(source.loads.count == 1 && source.loads.first?.binding.context.isPrivate == false &&
+                      store.tab(id)?.url == "https://normal.example/accepted" && persistedAtLoad == "https://normal.example/accepted" &&
+                      saved?.session.spaces.flatMap(\.tabs).first(where: { $0.id == id })?.url == "https://normal.example/accepted",
+                      "A normal native URL is encrypted and committed before the SDK load can run")
+            }
+            do {
+                let (store,source,id) = try setup("normal-failed-write",isPrivate:false); defer { store.shutdown() }
+                store.flush(); let oldBytes = try Data(contentsOf:store.sessionURL)
+                let blocked = root.appendingPathComponent("normal-write-destination",isDirectory:true)
+                try files.createDirectory(at:blocked,withIntermediateDirectories:true)
+                store.vault = MetadataStore(url:blocked,key:key)
+                let oldSelection = store.selectedID
+                store.showCommand(); store.navigate("https://must-not-load.example/")
+                let unchanged = try Data(contentsOf:store.sessionURL)
+                check(source.loads.isEmpty && store.tab(id)?.url == "" && store.selectedID == oldSelection &&
+                      store.commandVisible && store.commandError != nil && unchanged == oldBytes,
+                      "A failed normal metadata write preserves the prior target, selection and encrypted data without loading")
+            }
+            if ProcessInfo.processInfo.environment["ALCOVE_NATIVE_URL_PERSISTENCE_ONLY"] == "1" {
+                print("\(checks) checks; \(failures) failures"); exit(failures == 0 ? 0 : 1)
+            }
         }
         do {
             let (store,source,id) = try setup("restore",target:"https://saved.example/document"); defer { store.shutdown() }
@@ -186,6 +223,13 @@ import CryptoKit
             store.showCommand(); store.navigate("https://started.example/")
             check(store.tab(id)?.url == "https://replacement.example/" && store.commandError != nil && store.views.isEmpty,
                   "Load reentrancy cannot overwrite the replacement model or claim command success")
+        }
+        do {
+            let (store,source,id) = try setup("before-load-detach"); defer { store.shutdown() }
+            source.onBeforeLoad = { store.detachPageSource(); store.update(id) { $0.url = "https://replacement.example/" } }
+            store.showCommand(); store.navigate("https://must-not-start.example/")
+            check(source.loads.isEmpty && store.tab(id)?.url == "https://replacement.example/" && store.commandError != nil,
+                  "The final model fence prevents loading when the attachment changes inside source resolution")
         }
         do {
             let (store,source,id) = try setup("load-refused"); defer { store.shutdown() }; source.acceptsLoad = false

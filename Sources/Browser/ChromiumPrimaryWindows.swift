@@ -103,9 +103,28 @@ import BrowserCore
                 session?.removeObserver(sessionToken);application?.removeObserver(applicationToken);ProfileDataOperations.shared.removeObserver(operationToken)
             }
         }
+        let browseSource=store.pageSource,browseAttachment=store.pageSourceAttachmentID
+        let browse:@MainActor(EngineExtensionInstallationDestination)->Bool = {[weak store,weak window,weak browseSource] destination in
+            guard let store,let window,let browseSource,current(),store.pageEngine == .chromium,!store.isPrivate,
+                  store.pageSource === browseSource,store.pageSourceAttachmentID==browseAttachment,
+                  store.pageSourceOwnerID==owner else{return false}
+            do{if store.activeProfileID != profileID{try store.focusProfileSpace(profileID)}}catch{return false}
+            guard current(),store.activeProfileID==profileID,store.nativeProfileBindingReady,store.nativeProfileAuthorityValid,
+                  store.pageSource === browseSource,store.pageSourceAttachmentID==browseAttachment,store.pageSourceOwnerID==owner else{return false}
+            // This explicit manager action opens a new normal-profile tab. A
+            // previously visible command editor must not redirect that action.
+            store.commandVisible=false;store.commandOpensNewTab=false
+            let tabID=store.newTab()
+            guard current(),store.focusedID==tabID,store.profileID(for:tabID)==profileID,
+                  store.pageSource === browseSource,store.pageSourceAttachmentID==browseAttachment,
+                  store.pageSourceOwnerID==owner,store.nativeProfileBindingReady else{return false}
+            store.navigate(destination.url.absoluteString)
+            guard current(),store.activeProfileID==profileID,store.tab(tabID)?.url==destination.url.absoluteString else{return false}
+            window.makeKeyAndOrderFront(nil);return true
+        }
         return BrowserNativeExtensionManagerAction(isCurrent:current,perform:{[weak self,weak window] in
             guard let self,let window,current() else{return false}
-            return self.extensionManagers.open(source:window,profileID:profileID,profileName:metadata.name,scope:scope,cachedCurrent:cached,observe:observe)
+            return self.extensionManagers.open(source:window,profileID:profileID,profileName:metadata.name,scope:scope,cachedCurrent:cached,browse:browse,observe:observe)
         })
     }
     func receiveExtensionShortcut(_ payload:[String:Any],page:ArdiaCoreTab)->Bool {

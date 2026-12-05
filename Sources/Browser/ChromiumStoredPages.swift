@@ -54,9 +54,11 @@ struct ChromiumPermissionPageTicket {
         weak var page: ArdiaCoreTab?
         var binding: StoredPageBinding
         var documentEpoch: UInt64 = 0
+        var initialNavigationRequested = false
         var backend: ChromiumPageBackend
         init(source:ChromiumStoredPages,page:ArdiaCoreTab,binding:StoredPageBinding,backend:ChromiumPageBackend) {
             self.source = source; self.page = page; self.binding = binding; self.backend = backend
+            initialNavigationRequested = !page.committedInitial
             super.init()
         }
         private func emit(_ tab:ArdiaCoreTab,_ fields:BrowserPageFields) {
@@ -72,7 +74,7 @@ struct ChromiumPermissionPageTicket {
         func tabDidChangeAudio(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tabDidChangeSecurity(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tabDidCommitDocument(_ tab:ArdiaCoreTab) {
-            guard tab === page else { return }; documentEpoch &+= 1
+            guard tab === page else { return }; documentEpoch &+= 1; initialNavigationRequested = true
             EngineNativeEvents.perform { source?.presentationChanged(); emit(tab,[.title,.address,.state]); source?.refreshRetirements() }
         }
         func tabWillClose(_ tab:ArdiaCoreTab) {
@@ -241,6 +243,28 @@ struct ChromiumPermissionPageTicket {
               records[binding.tabID]?.binding == binding,records[binding.tabID]?.page === page else { return false }
         if owner.activePage === page { return isCurrent(binding) }
         return owner.select(page) && !invalidated && table.binding(for:binding.tabID) == binding
+    }
+    func loadPageURL(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,onlyIfInitial:Bool,
+                     validating:@MainActor () -> Bool) -> Bool {
+        guard BrowserNativeURLPolicy.permits(url),!EngineNativeEvents.isDelivering,let application,
+              !invalidated,application.engineIsReady,let record = records[binding.tabID],record.binding == binding,
+              !preparations.contains(binding.tabID),!moves.contains(binding.tabID),pendingMoves[binding.tabID] == nil,
+              retirements[binding.tabID] == nil else { return false }
+        let authority = application.authorityVersion
+        guard let resolved = table.resolve(tabID:binding.tabID),resolved.binding == binding,resolved.page === record.page,
+              resolved.owner.phase == .open,!resolved.page.closed,
+              table.page(for:binding) === resolved.page,
+              !invalidated,application.engineIsReady,application.authorityVersion == authority,
+              records[binding.tabID] === record,record.binding == binding,
+              !preparations.contains(binding.tabID),!moves.contains(binding.tabID),pendingMoves[binding.tabID] == nil,
+              retirements[binding.tabID] == nil,validating() else { return false }
+        // No native ownership getter follows the caller's final model fence.
+        // Mark before entering the SDK so callbacks cannot reload a restored URL.
+        if onlyIfInitial && record.initialNavigationRequested { return true }
+        record.initialNavigationRequested = true
+        resolved.page.loadURL(url.absoluteString,userInitiated:userInitiated)
+        return !invalidated && application.engineIsReady && application.authorityVersion == authority &&
+            records[binding.tabID] === record && record.binding == binding && isCurrent(binding)
     }
     private func retirementAuthority(_ id:UUID,binding:StoredPageBinding,epoch:UInt64) -> Bool {
         !invalidated && application?.engineIsReady == true && application?.authorityVersion == epoch &&

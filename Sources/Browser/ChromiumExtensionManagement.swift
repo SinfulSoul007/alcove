@@ -63,7 +63,7 @@ import AppKit
     @MainActor private final class Entry {
         let key:Key,scope:ChromiumExtensionManagement.Session.Scope
         let lifetime:EngineExtensionManagementLifetime
-        var controller:BrowserNativeExtensionManagerWindow?,cancel:(@MainActor()->Void)?
+        var controller:BrowserNativeExtensionManagerWindow?,installer:ChromiumExtensionInstallation?,cancel:(@MainActor()->Void)?
         init(key:Key,original:ChromiumExtensionManagement.Session.Scope,cachedCurrent:@escaping @MainActor()->Bool){
             self.key=key;let lifetime=EngineExtensionManagementLifetime(cachedCurrent:cachedCurrent);self.lifetime=lifetime
             scope=ChromiumExtensionManagement.Session.Scope(profile:original.profile,directory:original.directory,isCurrent:{[weak lifetime] in lifetime?.isCurrent(original.isCurrent)==true})!
@@ -74,7 +74,8 @@ import AppKit
     private var stopped=false
     init(runtime:ChromiumApplicationRuntime){self.runtime=runtime}
     func open(source:NSWindow,profileID:UUID,profileName:String,scope:ChromiumExtensionManagement.Session.Scope,cachedCurrent:@escaping @MainActor()->Bool,
-              observe:@MainActor(@escaping @MainActor()->Void)->(@MainActor()->Void))->Bool {
+              browse:@escaping @MainActor(EngineExtensionInstallationDestination)->Bool,
+              observe:@escaping @MainActor(@escaping @MainActor()->Void)->(@MainActor()->Void))->Bool {
         guard !stopped,!EngineNativeEvents.isDelivering,let runtime,runtime.application.engineIsReady,scope.isCurrent() else{return false}
         let key=Key(window:ObjectIdentifier(source),profile:profileID)
         if let existing=entries[key] {
@@ -83,7 +84,22 @@ import AppKit
         }
         guard !stopped,entries.count<8,scope.isCurrent() else{return false}
         let entry=Entry(key:key,original:scope,cachedCurrent:cachedCurrent),transport=ChromiumExtensionManagement(runtime:runtime)
-        let model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:profileName,makeSession:{changed in transport.makeSession(scope:entry.scope,changed:changed)})
+        let installer=ChromiumExtensionInstallation(runtime:runtime);entry.installer=installer
+        let available:@MainActor()->Bool = {[weak self,weak entry] in
+            guard let self,let entry,!self.stopped,self.entries[entry.key]===entry else{return false}
+            return entry.scope.isCurrent()
+        }
+        let actions=BrowserNativeExtensionInstallationActions(isCurrent:available,browse:{destination in
+            guard available() else{return false};return browse(destination)
+        },loadUnpacked:{[weak entry,weak installer] window,complete in
+            guard let entry,let installer,entry.controller?.window === window,available() else{complete(.failure(.unavailable));return {}}
+            return installer.chooseLocalPackage(kind:.unpacked,from:window,profileName:profileName,scope:entry.scope,
+                cachedCurrent:{[weak self,weak entry] in
+                    guard let self,let entry else{return false}
+                    return !self.stopped && self.entries[entry.key]===entry && cachedCurrent()
+                },observe:observe,complete:complete)
+        })
+        let model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:profileName,installationActions:actions,makeSession:{changed in transport.makeSession(scope:entry.scope,changed:changed)})
         let controller=BrowserNativeExtensionManagerWindow(model:model,sourceWindow:source,closed:{[weak self,weak entry] in guard let self,let entry else{return};self.remove(entry)})
         entry.controller=controller;entries[key]=entry
         let cancel=observe{[weak self,weak entry] in
@@ -102,6 +118,7 @@ import AppKit
     private func remove(_ entry:Entry){
         guard entries[entry.key]===entry else{return};entry.lifetime.invalidate();entries.removeValue(forKey:entry.key)
         let cancel=entry.cancel;entry.cancel=nil;cancel?()
+        entry.installer?.stop();entry.installer=nil
         let controller=entry.controller;entry.controller=nil;controller?.model.close();controller?.close()
     }
     func retire(window:NSWindow){for entry in Array(entries.values) where entry.key.window==ObjectIdentifier(window){remove(entry)}}

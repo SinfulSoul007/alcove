@@ -3,6 +3,18 @@ import BrowserCore
 
 enum BrowserPageEngine: Equatable { case webKit, chromium }
 
+/// The native URL bridge does not dispatch files, scripts or external protocols.
+/// Extension destinations still pass through Chromium's extension policy.
+enum BrowserNativeURLPolicy {
+    static func permits(_ url: URL) -> Bool {
+        guard let parts = URLComponents(url:url,resolvingAgainstBaseURL:false),
+              let scheme = parts.scheme?.lowercased(),let host = parts.host,!host.isEmpty else { return false }
+        if scheme == "http" || scheme == "https" { return true }
+        return scheme == "chrome-extension" && parts.user == nil && parts.password == nil && parts.port == nil &&
+            host.utf8.count == 32 && host.utf8.allSatisfy { (97...112).contains($0) }
+    }
+}
+
 @MainActor protocol BrowserPageBackend: PageNavigationBackend {
     var engine: BrowserPageEngine { get }
     var nativeView: NSView? { get }
@@ -65,6 +77,10 @@ struct BrowserPageFields: OptionSet, Sendable {
     func removeObserver(_ token: UUID)
     func refresh()
     func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding
+    /// Validate the caller's model after native ownership queries and immediately
+    /// before loading. A repeated initial request succeeds without reloading.
+    func loadPageURL(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,onlyIfInitial:Bool,
+                     validating:@MainActor () -> Bool) -> Bool
     func selectPage(_ binding:StoredPageBinding) -> Bool
     func retirePage(tabID:UUID,profileID:UUID,ownerID:UUID,
                     completion:@escaping @MainActor (PageRetirementResult) -> Void) -> Bool
@@ -74,6 +90,8 @@ extension BrowserPageSource {
     func canTransferPage(_ binding: StoredPageBinding, to ownerID: UUID) -> Bool { false }
     func transferPage(_ binding: StoredPageBinding, to ownerID: UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }
     func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }
+    func loadPageURL(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,onlyIfInitial:Bool,
+                     validating:@MainActor () -> Bool) -> Bool { false }
     func selectPage(_ binding:StoredPageBinding) -> Bool { false }
     func retirePage(tabID:UUID,profileID:UUID,ownerID:UUID,
                     completion:@escaping @MainActor (PageRetirementResult) -> Void) -> Bool { false }

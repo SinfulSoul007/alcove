@@ -44,6 +44,11 @@ run_chromium_extension_installation_core_checks() {
     "$MANUAL/chromium-extension-installation-checks"
 }
 if [[ "${1:-}" == "chromium-extension-installation-core-test" ]]; then run_chromium_extension_installation_core_checks; exit; fi
+run_chromium_preview_configuration_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/ChromiumPreviewConfiguration.swift diagnostics/chromium-delivery/PreviewConfigurationChecks.swift -o "$MANUAL/chromium-preview-configuration-checks"
+    "$MANUAL/chromium-preview-configuration-checks"
+}
+if [[ "${1:-}" == "chromium-preview-configuration-test" ]]; then run_chromium_preview_configuration_checks; exit; fi
 if [[ "${1:-}" == "extension-management-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineExtensionManagementChecks.swift -o "$MANUAL/extension-management-checks"
     "$MANUAL/extension-management-checks"
@@ -954,6 +959,7 @@ fi
 if [[ "${1:-}" == "test" ]]; then
     run_connection_information_core_checks
     run_chromium_extension_installation_core_checks
+    run_chromium_preview_configuration_checks
     run_page_retirement_checks
     run_presentation_checks
     run_stored_page_checks

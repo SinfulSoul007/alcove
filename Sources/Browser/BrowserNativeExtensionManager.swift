@@ -25,6 +25,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     typealias Cancel=@MainActor()->Void
     typealias Confirm=@MainActor(EngineExtensionCatalogEntry,@escaping @MainActor(Bool)->Void)->Cancel
     private final class Confirmation {var cancel:Cancel?}
+    private final class Installation {let id=UUID();var cancel:Cancel?}
     let profileID:UUID,profileName:String
     @Published var query=""
     @Published private(set) var catalog:EngineExtensionCatalog?
@@ -34,6 +35,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     @Published private(set) var installationError:EngineExtensionCatalogFailure?
     private var session:(any BrowserNativeExtensionManaging)?
     private var confirmation:Confirmation?
+    private var installation:Installation?,latestInstallationID:UUID?
     private let installationActions:BrowserNativeExtensionInstallationActions?
     init(profileID:UUID,profileName:String,installationActions:BrowserNativeExtensionInstallationActions?=nil,makeSession:(@escaping @MainActor()->Void)->any BrowserNativeExtensionManaging){
         self.profileID=profileID;self.profileName=profileName
@@ -41,12 +43,41 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         session=makeSession{[weak self] in self?.synchronize()}
         synchronize()
     }
-    var hasInstallationActions:Bool{false}
-    func browse(_ destination:EngineExtensionInstallationDestination){}
-    func loadUnpacked(from window:NSWindow){
-        _ = installationActions?.loadUnpacked(window){_ in}
+    deinit{let cancel=installation?.cancel;Task{@MainActor in cancel?()}}
+    var hasInstallationActions:Bool{installationActions != nil}
+    func browse(_ destination:EngineExtensionInstallationDestination){
+        guard let actions=installationActions,!isClosed,!busy else{return}
+        clearConfirmation();installationError=nil
+        guard actions.isCurrent(),actions.browse(destination) else{installationError = .unavailable;return}
     }
-    @discardableResult func cancelInstallation()->Bool{false}
+    func loadUnpacked(from window:NSWindow){
+        guard let actions=installationActions,!isClosed,!busy else{return}
+        clearConfirmation();installationError=nil
+        guard actions.isCurrent() else{installationError = .unavailable;return}
+        let request=Installation();installation=request;latestInstallationID=request.id;busy=true
+        let cancel=actions.loadUnpacked(window){[weak self,weak request] result in
+            guard let self,let request,self.installation===request else{return}
+            self.installation=nil;self.busy=self.session?.busy==true
+            let cancel=request.cancel;request.cancel=nil;cancel?()
+            guard self.latestInstallationID==request.id else{return}
+            guard !self.isClosed,actions.isCurrent(),!self.isClosed,self.latestInstallationID==request.id else{
+                if self.latestInstallationID==request.id{self.latestInstallationID=nil;self.installationError = .cancelled};return
+            }
+            self.latestInstallationID=nil
+            switch result {
+            case .success(let id):
+                guard id.utf8.count==32,id.utf8.allSatisfy({(97...112).contains($0)}) else{self.installationError = .invalidReply;return}
+                self.installationError=nil;self.session?.refresh()
+            case .failure(let error):self.installationError=error
+            }
+        }
+        if installation===request{request.cancel=cancel}else{cancel()}
+    }
+    @discardableResult func cancelInstallation()->Bool{
+        guard let request=installation else{return false}
+        installation=nil;latestInstallationID=nil;busy=session?.busy==true
+        let cancel=request.cancel;request.cancel=nil;cancel?();return true
+    }
     var filteredEntries:[EngineExtensionCatalogEntry] {
         let term=query.trimmingCharacters(in:.whitespacesAndNewlines)
         return (catalog?.entries ?? []).filter{term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) || $0.description.localizedCaseInsensitiveContains(term) || $0.id.localizedCaseInsensitiveContains(term)}
@@ -59,10 +90,10 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         !isClosed && !busy && !entry.blockedByPolicy && catalog?.entries.contains(entry)==true
     }
     @discardableResult func cancelRemoval()->Bool{guard confirmation != nil else{return false};clearConfirmation();return true}
-    func refresh(){session?.refresh()}
+    func refresh(){guard installation==nil else{return};installationError=nil;session?.refresh()}
     func perform(_ command:EngineExtensionManagementCommand){
         // Removal has exactly one UI entry point: the named confirmation below.
-        if case .uninstall=command{return};session?.perform(command)
+        if case .uninstall=command{return};guard installation==nil else{return};session?.perform(command)
     }
     func requestRemoval(_ id:String,confirm:Confirm){
         guard let entry=catalog?.entries.first(where:{$0.id==id}),canModify(entry) else{return}
@@ -80,10 +111,20 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     private func synchronize(){
         clearConfirmation()
         guard let session else{return}
-        catalog=session.catalog;busy=session.busy;error=session.error;isClosed=session.isClosed
+        catalog=session.catalog;busy=session.busy || installation != nil;error=session.error;isClosed=session.isClosed
+        if isClosed{_ = cancelInstallation()}
     }
-    func close(){clearConfirmation();session?.close()}
+    func close(){clearConfirmation();latestInstallationID=nil;_ = cancelInstallation();session?.close()}
     var errorMessage:String? {
+        if let error=installationError {
+            switch error {
+            case .engine(let message):return message
+            case .cancelled:return "Extension installation was canceled."
+            case .timedOut:return "Installation took too long. Refresh to check whether the extension was installed."
+            case .busy:return "An extension action is already in progress."
+            default:return "This extension action is unavailable. Try again when the profile is ready."
+            }
+        }
         guard let error else{return nil}
         switch error {
         case .engine(let message):return message
@@ -113,7 +154,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         super.init(window:window)
         window.title="Extensions · "+model.profileName+" · Alcove";window.minSize=NSSize(width:560,height:400);window.isReleasedWhenClosed=false
         window.delegate=self;Self.registry[ObjectIdentifier(window)]=Weak(self)
-        window.contentView=NSHostingView(rootView:NativeExtensionManagerView(model:model,remove:{[weak self] id in self?.remove(id)}))
+        window.contentView=NSHostingView(rootView:NativeExtensionManagerView(model:model,remove:{[weak self] id in self?.remove(id)},load:{[weak self] in guard let self,let window=self.window else{return};self.model.loadUnpacked(from:window)}))
         sourceObservation=NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:sourceWindow,queue:.main){[weak self] _ in
             MainActor.assumeIsolated{self?.close()}
         }
@@ -132,7 +173,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         guard let window else{return}
         if let sheet=window.attachedSheet {
             guard closingSheet !== sheet else{return};closingSheet=sheet
-            if !model.cancelRemoval(){window.endSheet(sheet,returnCode:.abort)}
+            if !model.cancelInstallation() && !model.cancelRemoval(){window.endSheet(sheet,returnCode:.abort)}
         }else{close()}
     }
     func escape(){closeFrontmost()}
@@ -154,6 +195,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
 private struct NativeExtensionManagerView:View {
     @ObservedObject var model:BrowserNativeExtensionManagerModel
     let remove:(String)->Void
+    let load:()->Void
     var body:some View {
         VStack(alignment:.leading,spacing:16){
             HStack{
@@ -161,6 +203,17 @@ private struct NativeExtensionManagerView:View {
                 Spacer()
                 if model.busy{ProgressView().controlSize(.small)}
                 Button("Refresh",systemImage:"arrow.clockwise"){model.refresh()}.disabled(model.busy || model.isClosed).keyboardShortcut("r",modifiers:.command)
+            }
+            if model.hasInstallationActions {
+                VStack(alignment:.leading,spacing:8){
+                    HStack{
+                        Button("Chrome Web Store",systemImage:"storefront"){model.browse(.webStore)}
+                        Button("Original uBlock Releases",systemImage:"arrow.up.right.square"){model.browse(.originalUBlockReleases)}
+                        Spacer(minLength:0)
+                    }
+                    Button("Load Unpacked Extension…",systemImage:"folder.badge.plus",action:load)
+                    Text("CRX file installation isn’t available in this preview. Use an unpacked extension folder.").font(.caption).foregroundStyle(.secondary)
+                }.disabled(model.busy || model.isClosed)
             }
             TextField("Search installed extensions",text:$model.query).textFieldStyle(.roundedBorder)
             if let message=model.errorMessage{Label(message,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)}

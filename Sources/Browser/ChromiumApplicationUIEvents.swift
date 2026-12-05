@@ -14,12 +14,13 @@ import BrowserCore
     init(runtime: ChromiumApplicationRuntime,
          makeServices: @MainActor (BrowserApplicationUI) throws -> any ArdiaCoreEngineDelegate,
          openURLs: @escaping @MainActor ([URL], AppDelegate) -> Void,
-         openArguments: @escaping @MainActor ([String], AppDelegate) -> Void) throws {
+         openArguments: @escaping @MainActor ([String], AppDelegate) -> Void,
+         makeStore: (@MainActor (Bool, BrowserPageEngine) -> BrowserStore)? = nil) throws {
         let ui = BrowserApplicationUI(role: runtime.launch.role,
             isReady: { [weak runtime] in runtime?.application.engineIsReady == true },
             makeHost: { [weak runtime] in
                 guard let runtime, runtime.application.engineIsReady else { throw ChromiumApplicationError.unavailable }
-                return AppDelegate(primaryWindows: ChromiumPrimaryWindows(runtime: runtime))
+                return AppDelegate(primaryWindows: ChromiumPrimaryWindows(runtime: runtime), makeStore: makeStore)
             }, consideringQuit: { [weak runtime] in runtime?.hostConsideringTermination() },
             failed: { [weak runtime] error in runtime?.reportUIStartupFailure(error) },
             openURLs: openURLs, launchArguments: runtime.launch.deferredArguments,
