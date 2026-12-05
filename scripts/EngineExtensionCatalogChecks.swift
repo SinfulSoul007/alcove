@@ -118,7 +118,7 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
         catch {check(error as? EngineExtensionCatalogFailure == .engine("profile not loaded"),"Native service failures remain errors")}
         for path in ["","relative","/has\u{0}nul",String(repeating:"/",count:32769)] {check(EngineExtensionCatalogScope(profile:CatalogProfile(),directory:path,isCurrent:{true}) == nil,"Invalid service scope directories never reach a native function")}
         do {
-            let f=CatalogFixture();f.load();check(f.calls.isEmpty && f.lookups == 0 && f.outputs.isEmpty,"Receiving a query performs no synchronous native lookup/invoke/result")
+            let f=CatalogFixture();_ = f.load();check(f.calls.isEmpty && f.lookups == 0 && f.outputs.isEmpty,"Receiving a query performs no synchronous native lookup/invoke/result")
             f.drain();check(f.calls.count == 1 && f.calls[0].0.profile === f.profile && f.observers.count == 1,"A deferred query uses the exact profile object and observes its original scope")
             f.calls[0].1(.data(data));f.calls[0].1(.failure(.unavailable));check(f.outputs.isEmpty,"Even a synchronous native result leaves its callback stack")
             f.drain();check(f.outputs.count == 1 && (try? f.outputs[0].get())?.entries.first?.id == catalogID(1),"The first current native result completes exactly once")
@@ -126,8 +126,8 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.isPrivate=true;f.load();f.drain();check(f.calls.isEmpty && f.outputs == [.failure(.cancelled)],"Private sources cannot query a normal-profile extension registry")
-            f.requests.load(locate:{nil},complete:{f.outputs.append($0)});f.drain();check(f.calls.isEmpty && f.outputs.count == 2,"An unbound source cannot borrow a default profile")
+            let f=CatalogFixture();f.isPrivate=true;_ = f.load();f.drain();check(f.calls.isEmpty && f.outputs == [.failure(.cancelled)],"Private sources cannot query a normal-profile extension registry")
+            _ = f.requests.load(locate:{nil},complete:{f.outputs.append($0)});f.drain();check(f.calls.isEmpty && f.outputs.count == 2,"An unbound source cannot borrow a default profile")
             f.requests.stop();f.drain()
         }
         do {
@@ -141,32 +141,32 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.load();f.drain();f.valid=false;f.changed();f.drain();f.calls[0].1(.data(data));f.drain()
+            let f=CatalogFixture();_ = f.load();f.drain();f.valid=false;f.changed();f.drain();f.calls[0].1(.data(data));f.drain()
             check(f.outputs == [.failure(.cancelled)] && f.cleanups == 1,"Source replacement/window close/profile revocation cancels an outstanding query")
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.load();f.drain();f.onCleanup={f.valid=false};f.calls[0].1(.data(data));f.drain()
+            let f=CatalogFixture();_ = f.load();f.drain();f.onCleanup={f.valid=false};f.calls[0].1(.data(data));f.drain()
             check(f.outputs == [.failure(.cancelled)],"Native cleanup cannot publish metadata after revoking the original source")
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.load();f.drain();f.deadlines[0]();f.drain();f.calls[0].1(.data(data));f.drain()
+            let f=CatalogFixture();_ = f.load();f.drain();f.deadlines[0]();f.drain();f.calls[0].1(.data(data));f.drain()
             check(f.outputs == [.failure(.timedOut)] && f.cleanups == 1 && f.observers.isEmpty,"A deadline retires native work and rejects a later reply")
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.onInvoke={f.requests.stop()};f.load();f.drain()
+            let f=CatalogFixture();f.onInvoke={f.requests.stop()};_ = f.load();f.drain()
             check(f.outputs == [.failure(.cancelled)] && f.cleanups == 1 && f.observers.isEmpty,"Reentrant shutdown during native invocation cleans its returned cancellation handle")
         }
         do {
-            let f=CatalogFixture();for _ in 0..<65{f.load()};f.drain()
+            let f=CatalogFixture();for _ in 0..<65{_ = f.load()};f.drain()
             check(f.outputs == [.failure(.busy)] && f.requests.pendingCount == 64,"The query budget rejects excess before retaining an unbounded completion table")
             f.ready=false;f.requests.stop();f.drain();check(f.outputs.count == 65 && f.outputs.filter{$0 == .failure(.cancelled)}.count == 64 && f.observers.isEmpty,"Engine shutdown still completes host UI cancellations and releases all64 requests")
-            f.load();f.drain();check(f.outputs.last == .failure(.unavailable) && f.calls.count == 64,"A stopped catalog service performs no new native call")
+            _ = f.load();f.drain();check(f.outputs.last == .failure(.unavailable) && f.calls.count == 64,"A stopped catalog service performs no new native call")
         }
         do {
-            let f=CatalogFixture();f.load();f.drain();f.calls[0].1(.data(Data("{}".utf8)));f.drain()
+            let f=CatalogFixture();_ = f.load();f.drain();f.calls[0].1(.data(Data("{}".utf8)));f.drain()
             check(f.outputs == [.failure(.invalidReply)],"A malformed native result cannot appear as successful empty metadata")
             f.requests.stop();f.drain()
         }
@@ -175,18 +175,18 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
             let scope=EngineExtensionCatalogScope(profile:CatalogProfile(),directory:"/exact",isCurrent:{true})!
             var client:EngineExtensionCatalogRequests<CatalogProfile>?=EngineExtensionCatalogRequests(isReady:{true},schedule:{queue.append($0)},startTimeout:{_ in {}},invoke:{_,answer in calls.append(answer);return{cleaned += 1}},decode:decodeCatalogNow)
             weak var observed=client
-            client?.load(locate:{EnginePermissionTarget(surface:scope,isPrivate:false,isCurrent:{true},observe:{_ in {}})},complete:{results.append($0)})
+            _ = client?.load(locate:{EnginePermissionTarget(surface:scope,isPrivate:false,isCurrent:{true},observe:{_ in {}})},complete:{results.append($0)})
             while !queue.isEmpty{queue.removeFirst()()};client=nil
             for _ in 0..<100 {await Task.yield();while !queue.isEmpty{queue.removeFirst()()};if !results.isEmpty{break}}
             check(observed == nil && cleaned == 1 && results == [.failure(.cancelled)],"Dropping the client schedules independent terminal cleanup and UI cancellation");observed=nil
         }
         do {
-            let f=CatalogFixture();f.ready=false;f.load();f.drain()
+            let f=CatalogFixture();f.ready=false;_ = f.load();f.drain()
             check(f.calls.isEmpty && f.outputs == [.failure(.cancelled)],"A not-ready engine never receives a catalog call")
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.onInvoke={f.calls.last?.1(.data(data))};f.load();f.drain()
+            let f=CatalogFixture();f.onInvoke={f.calls.last?.1(.data(data))};_ = f.load();f.drain()
             check(f.outputs.count == 1 && f.cleanups == 1 && f.deadlinesCancelled == 1,"A synchronous native reply is safe before its cancellation handle returns")
             f.requests.stop();f.drain()
         }
@@ -196,14 +196,14 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.load();f.drain();f.onCleanup={f.onCleanup=nil;f.load()};f.calls[0].1(.data(data));f.drain()
+            let f=CatalogFixture();_ = f.load();f.drain();f.onCleanup={f.onCleanup=nil;_ = f.load()};f.calls[0].1(.data(data));f.drain()
             check(f.outputs.count == 1 && f.calls.count == 2 && f.requests.pendingCount == 1,"Native teardown can submit a new query without replacing the retiring completion")
             f.calls[1].1(.failure(.unavailable));f.drain()
             check(f.outputs.count == 2 && f.outputs.last == .failure(.unavailable),"The reentrant query retains its independent exact result")
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.scopeValid=false;f.load();f.drain()
+            let f=CatalogFixture();f.scopeValid=false;_ = f.load();f.drain()
             check(f.calls.isEmpty && f.outputs == [.failure(.cancelled)],"A revoked native profile capability cannot borrow a still-current window target")
             f.requests.stop();f.drain()
         }
@@ -214,22 +214,22 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.load();f.drain();f.scopeValid=false;f.calls[0].1(.data(data));f.drain()
+            let f=CatalogFixture();_ = f.load();f.drain();f.scopeValid=false;f.calls[0].1(.data(data));f.drain()
             check(f.outputs == [.failure(.cancelled)],"A revoked native profile capability cannot publish data through an otherwise-current target")
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.canPresent=false;f.load();f.drain()
+            let f=CatalogFixture();f.canPresent=false;_ = f.load();f.drain()
             check(f.calls.count == 1 && f.deadlines.count == 1,"A metadata read starts its own deadline without waiting for a window sheet")
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.transportMissing=true;f.load();f.drain()
+            let f=CatalogFixture();f.transportMissing=true;_ = f.load();f.drain()
             check(f.calls.isEmpty && f.outputs == [.failure(.unavailable)] && f.deadlines.isEmpty && f.observers.isEmpty,"A missing native service export fails once without retaining a token or deadline")
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.load();f.drain();f.calls[0].1(.data(Data("{\"error\":\"profile not loaded\"}".utf8)));f.drain()
+            let f=CatalogFixture();_ = f.load();f.drain();f.calls[0].1(.data(Data("{\"error\":\"profile not loaded\"}".utf8)));f.drain()
             check(f.outputs == [.failure(.engine("profile not loaded"))],"A scoped native registry error reaches its own UI request without becoming an empty success")
             f.requests.stop();f.drain()
         }
@@ -248,7 +248,7 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
             let scope=EngineExtensionCatalogScope(profile:CatalogProfile(),directory:"/exact",isCurrent:{true})!
             var owner:EngineExtensionCatalogRequests<CatalogProfile>?=EngineExtensionCatalogRequests(isReady:{true},schedule:{actions.append($0)},startTimeout:{_ in {}},invoke:{_,reply in answer=reply;return {}},decode:decodeCatalogNow)
             weak var observed=owner
-            owner?.load(locate:{EnginePermissionTarget(surface:scope,isPrivate:false,isCurrent:{true},observe:{_ in {}})},complete:{results.append($0)})
+            _ = owner?.load(locate:{EnginePermissionTarget(surface:scope,isPrivate:false,isCurrent:{true},observe:{_ in {}})},complete:{results.append($0)})
             while !actions.isEmpty{actions.removeFirst()()}
             answer?(.data(data));owner=nil
             check(observed == nil,"The queued-result regression actually releases its last client reference");observed=nil
@@ -256,7 +256,7 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
             check(results == [.failure(.cancelled)],"A result queued before client deinit cannot publish success after its owner is gone")
         }
         do {
-            let f=CatalogFixture();f.load();f.drain();var finalReads=0
+            let f=CatalogFixture();_ = f.load();f.drain();var finalReads=0
             f.onCleanup={f.onReady={finalReads += 1;if finalReads == 4{f.requests.stop()}}}
             f.calls[0].1(.data(data));f.drain()
             check(f.outputs == [.failure(.cancelled)],"Stop reentering the last readiness read revokes the catalog handoff")
@@ -280,19 +280,19 @@ private func deliverCatalogOffThread(_ tokens:EngineServiceReplyTokens,_ token:U
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.pauseDecode=true;f.load();f.drain();f.calls[0].1(.data(data));f.drain()
+            let f=CatalogFixture();f.pauseDecode=true;_ = f.load();f.drain();f.calls[0].1(.data(data));f.drain()
             f.valid=false;f.changed();f.drain();f.decoding[0](.success(try! EngineExtensionCatalog(data:data)));f.drain()
             check(f.outputs == [.failure(.cancelled)] && f.decodeCancels == 1,"Page/profile replacement during decoding cannot publish to the old browser target")
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.pauseDecode=true;f.load();f.drain();f.calls[0].1(.data(data));f.drain();f.deadlines[0]();f.drain()
+            let f=CatalogFixture();f.pauseDecode=true;_ = f.load();f.drain();f.calls[0].1(.data(data));f.drain();f.deadlines[0]();f.drain()
             f.decoding[0](.success(try! EngineExtensionCatalog(data:data)));f.drain()
             check(f.outputs == [.failure(.timedOut)] && f.decodeCancels == 1,"The native query deadline remains effective throughout decoding")
             f.requests.stop();f.drain()
         }
         do {
-            let f=CatalogFixture();f.pauseDecode=true;f.load();f.drain();f.calls[0].1(.data(data));f.drain();f.decoding[0](.success(try! EngineExtensionCatalog(data:data)));f.valid=false;f.drain()
+            let f=CatalogFixture();f.pauseDecode=true;_ = f.load();f.drain();f.calls[0].1(.data(data));f.drain();f.decoding[0](.success(try! EngineExtensionCatalog(data:data)));f.valid=false;f.drain()
             check(f.outputs == [.failure(.cancelled)],"Scope is rechecked after parsing and before queued UI publication")
             f.requests.stop();f.drain()
         }
