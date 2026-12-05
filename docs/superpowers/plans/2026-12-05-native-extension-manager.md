@@ -1,6 +1,6 @@
 # Native Extension Manager Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Manage the actual Chromium normal-profile extension registry through a named native window.
 
@@ -40,11 +40,11 @@
 - Consumes: EngineWindowSession's original bindings/EngineProfileLease, EngineExtensionCatalogScope, EngineExtensionCatalog.
 - Produces: `EngineWindowSession.extensionManagementScope(profileID:UUID) -> EngineExtensionCatalogScope<Profile>?`; `EngineExtensionManagementCommand` cases setEnabled(String,Bool), setPinned(String,Bool), reload(String), uninstall(String), with validated fixed service/arguments; `EngineExtensionManagementSession<Profile>` init(scope:isReady:schedule:startTimeout:load:mutate:changed:), refresh(), perform(_:), close(), catalog/busy/error/isClosed. Transports receive a per-operation isCurrent closure and return cancellation handles.
 
-- [ ] Step1: Write Foundation checks for exact scope with zero pages, unrelated selection, private/absent profiles, revoked storage, close, destroyed profile; command IDs/JSON/ack errors; serial mutation then real reload, policy refusal, delayed dispatch/cancellation, synchronous/duplicate replies, timeout without replay, close and stale late delivery.
-- [ ] Step2: Run `bash scripts/build.sh extension-management-test`; expected missing APIs (RED), then behavioral RED if a compile-only baseline is necessary.
-- [ ] Step3: Implement exact scope and coordinator with one work token,15-second transport deadline, no automatic retries, current checks before/after external boundaries, maximum1 outstanding operation per session.
-- [ ] Step4: Run `bash scripts/build.sh extension-management-test` and `bash scripts/build.sh engine-window-test`; expected all assertions pass, exit0.
-- [ ] Step5: Commit the Task1 deliverable and record task-done evidence.
+- [x] Step1: Write Foundation checks for exact scope with zero pages, unrelated selection, private/absent profiles, revoked storage, close, destroyed profile; command IDs/JSON/ack errors; serial mutation then real reload, policy refusal, delayed dispatch/cancellation, synchronous/duplicate replies, timeout without replay, close and stale late delivery.
+- [x] Step2: Run `bash scripts/build.sh extension-management-test`; expected missing APIs (RED), then behavioral RED if a compile-only baseline is necessary.
+- [x] Step3: Implement exact scope and coordinator with one work token,15-second transport deadline, no automatic retries, current checks before/after external boundaries, maximum1 outstanding operation per session.
+- [x] Step4: Run `bash scripts/build.sh extension-management-test` and `bash scripts/build.sh engine-window-test`; expected all assertions pass, exit0.
+- [x] Step5: Commit the Task1 deliverable and record task-done evidence.
 
 ### Task 2: Actual native transport and manager window
 
@@ -65,8 +65,8 @@
 - Consumes: Task1 fixed commands/session/scope and actual catalog transport; original source window/store/writer identity, profile metadata and lifecycle observations.
 - Produces: native manager model/window lifecycle; provider `manage(from:store:profileID:) -> Bool`; optional Manage Extensions menu item; actual four fixed C mutation functions and exact registry refresh.
 
-- [ ] Step1: Write failing actual menu/model/window checks: manager row with empty registry, stale/consumed invocation refusal, profile title and original scope, pending controls, search/empty/error states, remove cancel/confirm, source teardown. Compile-only host, runtime VM.
-- [ ] Step2: Observe expected RED from native checks before implementing UI routes.
-- [ ] Step3: Implement fixed C accessors, native transport with bounded copied replies and per-operation final capability checks, original-profile manager source, one window per source/profile and maximum8. Route menu and App-menu Extensions to it.
-- [ ] Step4: Run native manager/menu checks in dedicated VM; production pinned SDK compile/link; Task1 and affected original control/request/shortcut/catalog/consent/WK regressions. Add both supported hosted OS tests. All exits0; record actual scope and remaining runtime limitations.
-- [ ] Step5: Commit, push authorized branch, one fresh whole-component review, one material fix pass if needed with RED→GREEN; record final verification and sync VM.
+- [x] Step1: Write failing actual menu/model/window checks: manager row with empty registry, stale/consumed invocation refusal, profile title and original scope, pending controls, search/empty/error states, remove cancel/confirm, source teardown. Compile-only host, runtime VM.
+- [x] Step2: Observe expected RED from native checks before implementing UI routes.
+- [x] Step3: Implement fixed C accessors, native transport with bounded copied replies and per-operation final capability checks, original-profile manager source, one window per source/profile and maximum8. Route menu and App-menu Extensions to it.
+- [x] Step4: Run native manager/menu checks in dedicated VM; production pinned SDK compile/link; Task1 and affected original control/request/shortcut/catalog/consent/WK regressions. Add both supported hosted OS tests. All exits0; record actual scope and remaining runtime limitations.
+- [x] Step5: Commit, push authorized branch, one fresh whole-component review, one material fix pass if needed with RED→GREEN; record final verification and sync VM.
