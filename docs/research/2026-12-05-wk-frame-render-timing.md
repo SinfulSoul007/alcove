@@ -18,3 +18,31 @@ without constituting performance qualification. A slow stage must overlap the
 actual placement/stream gap before attributing it as the cause. If no traced
 stage spans the pause, do not claim that optimizing that stage fixes the pause.
 Restore normal CI after retaining results. No product or release changes.
+
+## Verified result
+
+Source `4b53e145197b014b300564383ea3d844266ad55c`, actual run
+[47534991658](https://github.com/SinfulSoul007/alcove/actions/runs/47534991658).
+Four original archives,780 tracked worker files before/after, generated fixture
+and controller, binary/Info, all450 PNG hashes, and446 independently decoded
+stream frames authenticated. Generated fixture reverses exactly to the original
+three provider substitutions; generated controller reverses exactly to the four
+timing insertions. No original assertion, geometry, opacity or scheduler change.
+
+| Candidate | Result | Hide/show visible intermediate positions | Largest hide placement gap | Max drawing | Max actual size setter | Max received callback |
+| --- | --- | --- | --- | --- | --- | --- |
+| Flat |35/41, invalid |1/1 |243.809ms |0.169ms |0.801ms |3.492ms |
+| Pattern |42/44, invalid |1/3 |274.709ms |0.309ms |0.642ms |0.932ms |
+
+Both controls reproduced pixel failures (flat33/39, pattern35/42). Candidate
+preparation remained below50ms in all four requests. No slow placement above8ms
+was logged. A drawing call of0.100ms occurred inside the flat243.809ms gap; a
+0.309ms drawing call occurred inside the pattern274.709ms gap. Therefore the
+measured synchronous image drawing and size setters do not account for those
+pauses. They do not establish which untraced run-loop/commit work caused them.
+
+The first timing run,47534483034 atd1b46c2, omitted GeneratedCompositor.swift
+from the uploaded archive. Its exact independent original-source audit stopped
+at that missing evidence. Adding the artifact path was the only change for the
+verified run. Do not substitute that earlier flat passing sample for this result.
+No browser UI integration or release qualification follows from these measurements.
