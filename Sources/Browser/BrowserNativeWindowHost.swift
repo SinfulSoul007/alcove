@@ -14,8 +14,7 @@ import Combine
     private weak var window: NSWindow?
     private weak var container: NSView?
     private var mountingView: NativeRootMountView?
-    // API baseline: intentionally unattached until the window producer tests reproduce the missing behavior.
-    private(set) var extensionShortcutAnchor:NSView?=NSView(frame:.zero)
+    private(set) var extensionShortcutAnchor:NSView?
     private(set) var hostingView: NSHostingView<AnyView>?
     private var closeObservation: (any NSObjectProtocol)?
     private var subscription: AnyCancellable?
@@ -23,6 +22,9 @@ import Combine
     private var layingOut = false
     private let chrome = NativeWindowChrome()
 
+    private final class ExtensionShortcutAnchor:NSView {
+        override func hitTest(_ point:NSPoint)->NSView?{nil}
+    }
     private final class NativeRootMountView: NSView {
         var changed: (@MainActor () -> Void)?
         override func layout() { super.layout(); changed?() }
@@ -38,7 +40,7 @@ import Combine
     }
     var isMounted: Bool {
         guard reservationIsLive, store.acceptsNewRuntimeWork, let container, let window, container.window === window,
-              let mountingView, mountingView.superview === container, hostingView?.superview === mountingView else { return false }
+              let mountingView, mountingView.superview === container, hostingView?.superview === mountingView, extensionShortcutAnchor?.superview === mountingView else { return false }
         return Self.containers[ObjectIdentifier(container)]?.root === self && Self.stores[ObjectIdentifier(store)]?.root === self
     }
     init(window:NSWindow,container:NSView,ownerID:UUID,store:BrowserStore,updates:UpdateController) throws {
@@ -58,11 +60,14 @@ import Combine
         subscription = store.objectWillChange.sink { [weak self] _ in Task { @MainActor [weak self] in self?.layout() } }
         let mounting = NativeRootMountView(frame:container.bounds)
         let hosting = NSHostingView(rootView:AnyView(BrowserUI(store:store,windowChrome:chrome).environmentObject(updates)))
-        mountingView = mounting; hostingView = hosting
+        let anchor=ExtensionShortcutAnchor(frame:NSRect(x:max(0,mounting.bounds.maxX-24),y:max(0,mounting.bounds.maxY-24),width:1,height:1))
+        anchor.setAccessibilityElement(false);anchor.autoresizingMask=[.minXMargin,.minYMargin]
+        mountingView = mounting; hostingView = hosting;extensionShortcutAnchor=anchor
         mounting.autoresizingMask = [.width,.height]; mounting.translatesAutoresizingMaskIntoConstraints = true
         hosting.frame = mounting.bounds; hosting.autoresizingMask = [.width,.height]
         hosting.safeAreaRegions = []; hosting.sizingOptions = []
         mounting.addSubview(hosting)
+        mounting.addSubview(anchor,positioned:.above,relativeTo:hosting)
         mounting.changed = { [weak self] in self?.layout() }
         guard store.acceptsNewRuntimeWork, !invalidated, container.window === window,
               store.pageSourceOwnerID.map({ $0 == ownerID }) ?? true else { unmount(); throw BrowserNativeRootError.unavailable }
@@ -77,9 +82,16 @@ import Combine
               store.pageSourceOwnerID.map({ $0 == ownerID }) ?? true else { unmount(); return }
         if mountingView.frame != container.bounds { mountingView.frame = container.bounds }
         if hostingView.frame != mountingView.bounds { hostingView.frame = mountingView.bounds }
+        if let anchor=extensionShortcutAnchor {
+            let frame=NSRect(x:max(0,mountingView.bounds.maxX-24),y:max(0,mountingView.bounds.maxY-24),width:1,height:1)
+            if anchor.frame != frame{anchor.frame=frame}
+        }
     }
     func unmount() {
         guard !invalidated else { return }; invalidated = true
+        let anchor=extensionShortcutAnchor;extensionShortcutAnchor=nil
+        if let anchor{store.nativeExtensionControls?.cancel(from:anchor)}
+        anchor?.removeFromSuperview()
         subscription?.cancel(); subscription = nil
         if let closeObservation { NotificationCenter.default.removeObserver(closeObservation) }; closeObservation = nil
         if let container, Self.containers[ObjectIdentifier(container)]?.root === self { Self.containers.removeValue(forKey:ObjectIdentifier(container)) }
@@ -91,7 +103,7 @@ import Combine
     deinit {
         subscription?.cancel()
         if let closeObservation { NotificationCenter.default.removeObserver(closeObservation) }
-        let view = mountingView, hosting = hostingView, chrome = chrome
-        Task { @MainActor in hosting?.removeFromSuperview(); view?.removeFromSuperview(); chrome.detach() }
+        let view = mountingView, hosting = hostingView, chrome = chrome,anchor=extensionShortcutAnchor,store=store
+        Task { @MainActor in if let anchor{store.nativeExtensionControls?.cancel(from:anchor);anchor.removeFromSuperview()};hosting?.removeFromSuperview(); view?.removeFromSuperview(); chrome.detach() }
     }
 }

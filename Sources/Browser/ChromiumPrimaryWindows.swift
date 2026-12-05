@@ -66,6 +66,9 @@ import BrowserCore
     @discardableResult func loadExtensionCatalog(target:ChromiumExtensionCatalog.Requests.Target,isCurrent:@escaping @MainActor()->Bool,complete:@escaping ChromiumExtensionCatalog.Requests.Completion)->ChromiumExtensionCatalog.Cancel {
         extensionCatalog.load(target:target,isCurrent:isCurrent,complete:complete)
     }
+    func receiveExtensionShortcut(_ payload:[String:Any],page:ArdiaCoreTab)->Bool {
+        guard !stopped else{return false};return extensionControls.receiveShortcut(payload,page:page)
+    }
     func receiveExtensionPopup(_ payload:[String:Any],page:ArdiaCoreTab)->Bool {
         guard !stopped else{return false};return extensionControls.receivePopup(payload,page:page)
     }
@@ -215,6 +218,7 @@ import BrowserCore
             try callbacks.register(window)
             entry.presentation = try ChromiumWindowPresentation(runtime: native, store: store, updates: updates)
             guard owns(window, store: store), entry.presentation?.host.isMounted == true else { throw BrowserPrimaryWindowError.unavailable }
+            if let anchor=entry.presentation?.host.extensionShortcutAnchor{extensionControls.registerShortcut(anchor:anchor,store:store)}
             try profiles.register(store: store, ownerID: native.session.pageBackendOwnerID)
             return window
         } catch {

@@ -30,11 +30,13 @@ import BrowserCore
         })
     init(runtime:ChromiumApplicationRuntime,windows:ChromiumPrimaryWindows){self.runtime=runtime;self.windows=windows}
     func register(anchor:NSView,store:BrowserStore){requests.register(anchor:anchor,store:store)}
+    func registerShortcut(anchor:NSView,store:BrowserStore){requests.registerShortcut(anchor:anchor,store:store)}
     func open(from anchor:NSView,store:BrowserStore){requests.open(from:anchor,store:store)}
     func cancel(from anchor:NSView){requests.cancel(from:anchor)}
     func retire(window:NSWindow){requests.retire(window:window)}
     func stop(){requests.stop()}
     func receivePopup(_ payload:[String:Any],page:ArdiaCoreTab)->Bool{requests.receivePopup(payload,page:page)}
+    func receiveShortcut(_ payload:[String:Any],page:ArdiaCoreTab)->Bool{requests.receiveShortcut(payload,page:page)}
     private func wrap(_ source:ChromiumExtensionControlSource?)->BrowserNativeExtensionSource? {
         guard let source,let window=source.window,let anchor=source.anchor,let store=source.store else{return nil}
         return BrowserNativeExtensionSource(window:window,anchor:anchor,store:store,locate:{[weak self] in

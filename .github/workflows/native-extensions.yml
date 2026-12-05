@@ -48,7 +48,7 @@ jobs:
           set -o pipefail
           case "$CHECK_GROUP" in
             core) modes="engine-extension-control-test engine-extension-action-test extension-catalog-test extension-consent-test permission-test" ;;
-            popup) modes="native-extension-menu-test extension-popup-test native-extension-control-test native-extension-request-test" ;;
+            popup) modes="native-extension-menu-test extension-popup-test native-extension-control-test native-extension-request-test native-extension-shortcut-test" ;;
             application) modes="extension-action-test stored-page-source-test" ;;
             *) exit 2 ;;
           esac

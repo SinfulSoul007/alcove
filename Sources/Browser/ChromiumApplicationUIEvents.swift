@@ -61,7 +61,8 @@ import BrowserCore
         return services.engine(engine, extensionActionPopup: popup, tab: tab)
     }
     func engine(_ engine: ArdiaCoreEngine, extensionActionShortcut shortcut: [String:Any], tab: ArdiaCoreTab) -> Bool {
-        services.engine(engine, extensionActionShortcut: shortcut, tab: tab)
+        if (ui.host?.primaryWindows as? ChromiumPrimaryWindows)?.receiveExtensionShortcut(shortcut,page:tab)==true{return true}
+        return services.engine(engine, extensionActionShortcut: shortcut, tab: tab)
     }
     func engineIsReservedKeyEvent(_ event: NSEvent) -> Bool {
         ui.isReservedKeyEvent(event) || services.engineIsReservedKeyEvent(event)
