@@ -9,6 +9,11 @@ _original=importlib.util.module_from_spec(_spec);_spec.loader.exec_module(_origi
 runtime_allowed=_original.runtime_allowed
 validate_images=_original.validate_images
 
+def select_sdk(compile_only,override,selected,pinned_default):
+    # Runtime compiles with the selected, independently qualified developer tree.
+    # The CLT fallback is exclusively for compile-only work on the host.
+    return override or (pinned_default if compile_only and pinned_default else selected)
+
 def finite(value):return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
 
 def classify(code,timed_out,passes,failures,motion,provenance):

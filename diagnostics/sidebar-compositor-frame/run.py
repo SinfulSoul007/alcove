@@ -9,7 +9,7 @@ import plistlib
 import re
 import subprocess
 import sys
-from contract import runtime_allowed, classify, validate_images
+from contract import runtime_allowed, classify, validate_images, select_sdk
 
 
 def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -34,8 +34,8 @@ def main():
         xcode=subprocess.check_output(['xcodebuild','-version'],text=True)
         if not xcode.startswith('Xcode 26.5\n'): raise SystemExit('Refusing native execution without Xcode26.5')
     default_sdk=Path('/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk')
-    sdk=args.sdk or (str(default_sdk) if default_sdk.is_dir() else subprocess.check_output(['xcrun','--show-sdk-path'],text=True).strip())
     selected_sdk=subprocess.check_output(['xcrun','--show-sdk-path'],text=True).strip()
+    sdk=select_sdk(args.compile_only,args.sdk,selected_sdk,str(default_sdk) if default_sdk.is_dir() else None)
     if not args.compile_only and Path(sdk).resolve()!=Path(selected_sdk).resolve():
         raise SystemExit('Refusing native execution with a different selected SDK')
     paths=[source_root/'diagnostics/sidebar-compositor-frame'/name for name in ['Checks.swift','Compositor.swift','TransitionState.swift','NativeChecks.swift','StateChecks.swift','check-state.sh','run.py','contract.py','test_contract.py']]

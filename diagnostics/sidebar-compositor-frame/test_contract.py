@@ -46,6 +46,12 @@ class ContractChecks(unittest.TestCase):
         control={**self.motion,'driver':'per-tick','checks':39,
             'driverCompletions':{'hiding':'per-tick','showing':'per-tick'}}
         self.assertEqual(classify(0,False,39,[],control,True),'aligned')
+    def test_runtime_uses_selected_xcode_sdk_while_host_compile_can_pin_clt(self):
+        from contract import select_sdk
+        self.assertEqual(select_sdk(False,None,'/Xcode/SDK26.5','/CLT/SDK26.5'),'/Xcode/SDK26.5')
+        self.assertEqual(select_sdk(True,None,'/Xcode/SDK26.5','/CLT/SDK26.5'),'/CLT/SDK26.5')
+        self.assertEqual(select_sdk(True,None,'/Xcode/SDK26.5',None),'/Xcode/SDK26.5')
+        self.assertEqual(select_sdk(False,'/explicit','/Xcode/SDK26.5','/CLT/SDK26.5'),'/explicit')
     def test_wrapper_refuses_host_before_creating_any_output(self):
         import os
         env=dict(os.environ);env.pop('GITHUB_ACTIONS',None)
