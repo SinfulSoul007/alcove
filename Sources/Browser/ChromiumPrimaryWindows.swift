@@ -97,14 +97,16 @@ import BrowserCore
               let attachment=store.pageSourceAttachmentID,let tabID=store.focusedID,
               let ticket=source.permissionTicket(for:page,ownerID:entry.runtime.session.pageBackendOwnerID),ticket.binding.tabID==tabID,
               let locate=extensionCatalogLocator(for:page) else{return nil}
+        let identity=BrowserPagePresentationIdentity(source:ObjectIdentifier(source),attachment:attachment,binding:ticket.binding)
+        guard let originalMount=NativePageHost.cachedPermissionLease(identity:identity,window:window) else{return nil}
         let current:@MainActor()->Bool = {[weak self,weak entry,weak source,weak store,weak page,weak window,weak anchor] in
             guard let self,let entry,let source,let store,let page,let window,anchor != nil,
                   !self.stopped,self.runtime.application.engineIsReady,self.entries[window] === entry,!entry.confirmedClosed,
                   entry.runtime.session.phase == .open,entry.store === store,!store.isPrivate,store.acceptsNewRuntimeWork,
                   store.focusedID==tabID,store.pageSource === source,store.pageSourceAttachmentID==attachment,
-                  source.permissionTicketIsCurrent(ticket,page:page) else{return false}
+                  source.permissionTicketIsCurrent(ticket,page:page),originalMount.isCurrent() else{return false}
             return !self.stopped && self.runtime.application.engineIsReady && self.entries[window] === entry &&
-                !entry.confirmedClosed && store.focusedID==tabID && store.pageSource === source && store.pageSourceAttachmentID==attachment
+                !entry.confirmedClosed && store.focusedID==tabID && store.pageSource === source && store.pageSourceAttachmentID==attachment && originalMount.isCurrent()
         }
         guard current() else{return nil}
         return ChromiumExtensionControlSource(window:window,anchor:anchor,page:page,nativeWindow:entry.runtime.session.surface.owner,

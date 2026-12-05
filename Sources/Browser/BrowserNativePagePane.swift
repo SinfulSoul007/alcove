@@ -24,14 +24,27 @@ import SwiftUI
         let isCurrent:@MainActor()->Bool
         init(isCurrent:@escaping @MainActor()->Bool){self.isCurrent=isCurrent}
     }
-    // API baseline: the original callback path has no receipt-time mount epoch.
-    // Replace this baseline only after the real remount regressions run RED.
+    /// Safe during engine delivery: inspect only the Swift-owned mount registry.
+    /// A deferred lookup must never replace the generation captured here.
     static func cachedPermissionLease(identity:BrowserPagePresentationIdentity,window:NSWindow)->PermissionLease? {
-        PermissionLease(isCurrent:{true})
+        var original:(NativePageHost,NSView)?
+        for mount in mounts.values {
+            guard let host=mount.host,let view=mount.view,!host.updating,
+                  host.mountedView === view,host.cachedIdentity==identity,
+                  host.presentation?.identity==identity,host.cachedWindow === window,
+                  host.requiresWindow,host.ownerID != nil else{continue}
+            guard case nil=original else{return nil}
+            original=(host,view)
+        }
+        guard let(host,view)=original else{return nil}
+        return permissionLease(view:view,host:host,identity:identity,window:window)
     }
     static func permissionLease(_ view:NSView,identity:BrowserPagePresentationIdentity,window:NSWindow)->PermissionLease? {
         guard isPresentedForPermission(view,identity:identity,window:window) else{return nil}
         guard let host=mounts[ObjectIdentifier(view)]?.host else{return nil}
+        return permissionLease(view:view,host:host,identity:identity,window:window)
+    }
+    private static func permissionLease(view:NSView,host:NativePageHost,identity:BrowserPagePresentationIdentity,window:NSWindow)->PermissionLease {
         let generation=host.permissionGeneration
         return PermissionLease(isCurrent:{[weak host,weak view,weak window] in
             guard let host,let view,let window else{return false}
