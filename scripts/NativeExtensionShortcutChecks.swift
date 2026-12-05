@@ -24,8 +24,13 @@ import BrowserCore
         print("Window departure probe: resign notifications=\(departures), actions=\(f.executes)")
         check(accepted && departures>0 && f.executes==0 && f.creates==0,"Real window departure and return cannot revive a waiting keyboard action")
     }
-    @MainActor static func main() async throws {
-        _=NSApplication.shared;NSApp.setActivationPolicy(.regular)
+    @MainActor static func main() {
+        setbuf(stdout,nil)
+        NSApplication.shared.setActivationPolicy(.regular)
+        Task{@MainActor in do{try await run()}catch{print("FAIL: \(error)");exit(1)}}
+        NSApp.run()
+    }
+    @MainActor static func run() async throws {
         try await runNativeExtensionWindowAnchorChecks(check:check)
         run{f in let a=f.addWindow();f.delivering=true;let accepted=f.shortcut(a)
             check(accepted && f.nativeChecks==0 && f.waits.isEmpty && f.executes==0,"Shortcut receipt captures cached source without native work on callback stack")
