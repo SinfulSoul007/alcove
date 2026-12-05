@@ -30,7 +30,7 @@ jobs:
           defaults write com.apple.universalaccess reduceMotion -bool false
           defaults read com.apple.universalaccess reduceMotion > .build/wk-frame-evidence/motion-environment.log
       - name: Measure actual same-frame pixels with the unchanged oracle
-        run: python3 diagnostics/wk-frame-research/run.py --driver compositor-frame --opacity-style opaque --pattern pattern --placement-transaction '${{ matrix.placement_transaction }}' --sample-child --output .build/wk-frame-pixels
+        run: python3 diagnostics/wk-frame-research/run.py --driver compositor-frame --opacity-style opaque --pattern pattern --placement-transaction '${{ matrix.placement_transaction }}' --output .build/wk-frame-pixels
       - name: Verify tracked inputs stayed unchanged
         if: always()
         run: |

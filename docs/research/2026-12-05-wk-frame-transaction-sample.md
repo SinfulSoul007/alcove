@@ -26,3 +26,26 @@ stays behind the same actual disposable-runner guard.
 Retain every original screen frame and both generated sources. Apply the same
 stricter independent left-boundary measurement to both cases, alongside all
 original gates. Normal CI must be restored after evidence retention.
+
+## Profiled result and unsampled follow-up
+
+The profiled run at source `bd144c41e7af8aadd5c59357ad6ce85982893385`,
+[47539045367](https://github.com/SinfulSoul007/alcove/actions/runs/47539045367),
+authenticated both original archives, 786 tracked worker files before/after,
+generated sources, runtime/binary/Info, 137 PNG hashes and 135 independently
+decoded stream frames. Split was 43/44 with an 8 px showing header mismatch in
+one frame; atomic was 32/44, with hiding capture timeout and only one showing
+update. Atomic's zero left mismatches cannot qualify a non-smooth animation.
+
+Both sample invocations exited 0 and were reaped. Target PID and the authenticated
+Mach-O LC_UUID match their reports; home paths are redacted by the tool. However,
+both Call graph sections are empty. They provide binary metadata, not usable
+call-stack profiles. The requested 8 s sampling window also began roughly 10–12 s
+before hiding. The wrapper's completedAt records when it reaped the sampler,
+not the time of the last collected sample. Do not use it to claim phase coverage
+or infer a slow internal function. No profiling permissions are changed.
+
+The next run keeps both generated rendering variants and removes only the
+--sample-child invocation from the workflow. This separates the visual
+transaction test from profiling overhead. Two declared opaque/pattern cases
+remain; all original and stricter left-boundary checks remain unchanged.
