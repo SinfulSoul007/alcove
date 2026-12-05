@@ -6,10 +6,6 @@ enum LocalTitleAvailability: Equatable, Sendable { case available, unavailable(S
     var availability: LocalTitleAvailability { get }
     func title(for input: PinnedTitleTidy.Input) async throws -> String
 }
-@MainActor final class UnavailableLocalTitleGenerator: LocalTitleGenerating {
-    var availability: LocalTitleAvailability { .unavailable("On-device title cleanup is not available.") }
-    func title(for input: PinnedTitleTidy.Input) async throws -> String { throw CancellationError() }
-}
 private enum LocalTitleTidyError: LocalizedError {
     case stale, unavailable
     var errorDescription: String? {

@@ -553,6 +553,7 @@ struct SidebarTabRow: View {
         .contextMenu {
             PinnedAddressMenu(store: store, tabID: tab.id, actions: actions)
             Button("Rename Tab") { startRename() }.disabled(!store.canModifyLocalMetadata || tab.url.isEmpty)
+            LocalTitleRestoreAction(store: store, tabID: tab.id)
             if tab.customTitle != nil {
                 Button("Restore Tab Name") { store.restoreSidebarTabName(tab.id) }.disabled(!store.canModifyLocalMetadata)
             }

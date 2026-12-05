@@ -68,6 +68,10 @@ import CryptoKit
         }
         let settings = mount(SettingsPanel(store: store), size: NSSize(width: 600, height: 620))
         await settle()
+        guard element("link-routing-settings", in: settings) != nil else {
+            print("FAIL: Local title UI fixture: existing Settings accessibility control is missing")
+            return 2
+        }
         let toggleID = "local-title-tidy-toggle"
         check(element(toggleID, in: settings) != nil && !store.localTitleTidyEnabled, "Settings exposes an initially off title-cleanup opt-in")
         check(element(toggleID, in: settings)?.isAccessibilityEnabled() == true, "An available local model permits enabling the actual checkbox")
@@ -125,6 +129,32 @@ import CryptoKit
         check(!normal.localTitleTidyEnabled && normal.message != nil, "A Settings write error leaves opt-in off and reports the failure")
         check(try Data(contentsOf: saved) == original, "A failed Settings save preserves the existing encrypted document")
         print("Local title UI checks: \(checks) checked, \(failures) failed")
+        if failures == 0, ProcessInfo.processInfo.environment["ALCOVE_PROBE_REAL_LOCAL_MODEL"] == "1" {
+            let real = BrowserStore(isPrivate: true)
+            defer { real.shutdown() }
+            var record: [String: Any] = ["controlledProvider": false, "realModelAttempted": false]
+            switch real.localTitleGenerator.availability {
+            case .unavailable(let reason):
+                record["availability"] = "unavailable"; record["reason"] = reason
+            case .available:
+                record["availability"] = "available"; record["realModelAttempted"] = true
+                try real.setLocalTitleTidyEnabled(true)
+                let id = real.newTab(activate: false)
+                real.update(id) { $0.title = "A complete guide to Swift concurrency and structured tasks"; $0.url = "https://docs.example/swift?ignored=query" }
+                real.togglePin(id)
+                let deadline = ContinuousClock.now.advanced(by: .seconds(20))
+                while real.tab(id)?.originalPinnedTitle == nil, ContinuousClock.now < deadline {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                record["acceptedShorterLabel"] = real.tab(id)?.originalPinnedTitle != nil
+                record["scope"] = "One synthetic pin; not broad model quality or performance qualification"
+            }
+            let data = try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
+            print("REAL_LOCAL_MODEL_OBSERVATION", String(data: data, encoding: .utf8)!)
+            if let path = ProcessInfo.processInfo.environment["ALCOVE_TITLE_UI_RENDER_DIR"] {
+                try data.write(to: URL(fileURLWithPath: path).appendingPathComponent("real-model.json"), options: .atomic)
+            }
+        }
         return failures == 0 ? 0 : 1
     }
 }

@@ -11,6 +11,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       ALCOVE_TITLE_UI_RENDER_DIR: .build/title-ui-evidence/renders
+      ALCOVE_PROBE_REAL_LOCAL_MODEL: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
