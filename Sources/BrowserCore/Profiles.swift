@@ -159,7 +159,7 @@ extension BrowserDocument {
                 originals.append(original); var page = original
                 if !occupied.insert(page.id).inserted { page.tab.id = UUID(); occupied.insert(page.id) }
                 page.tab.pinned = false; page.tab.favorite = nil; page.tab.folder = nil
-                page.tab.homeURL = nil; page.tab.pinnedTitle = nil
+                page.tab.homeURL = nil; page.tab.pinnedTitle = nil; page.tab.originalPinnedTitle = nil
                 if !session.spaces.contains(where: { $0.id == page.intendedSpaceID && $0.effectiveProfileID == owner }) { page.intendedSpaceID = nil }
                 normalized.append(page)
             }

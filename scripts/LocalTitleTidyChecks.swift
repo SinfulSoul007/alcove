@@ -21,7 +21,7 @@ import CryptoKit
     }
     func resolve(_ text: String) { if !pending.isEmpty { pending.removeFirst().resume(returning: text) } }
     func fail() { if !pending.isEmpty { pending.removeFirst().resume(throwing: CancellationError()) } }
-    func finishAll() { let old = pending; pending = []; for item in old { item.resume(throwing: CancellationError()) } }
+    func finishAll() { availabilityHook = nil; let old = pending; pending = []; for item in old { item.resume(throwing: CancellationError()) } }
 }
 
 @MainActor private final class WeakTitleStore {

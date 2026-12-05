@@ -14,6 +14,17 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     private var miniPlayerController: SidebarMiniPlayerController?
     let localTitleGenerator: any LocalTitleGenerating
     let localTitleScheduler: LocalTitleTidyScheduler
+    private var retainedLocalTitleTidy: LocalTitleTidyController?
+    var localTitleTidyController: LocalTitleTidyController {
+        if let retainedLocalTitleTidy { return retainedLocalTitleTidy }
+        let controller = LocalTitleTidyController(store: self)
+        retainedLocalTitleTidy = controller; return controller
+    }
+    func reconcileLocalTitleTidy() {
+        retainedLocalTitleTidy?.reconcile()
+        let writer = metadataWriter
+        if writer !== self { writer.retainedLocalTitleTidy?.reconcile() }
+    }
     var sidebarMiniPlayer: SidebarMiniPlayerController {
         if let miniPlayerController { return miniPlayerController }
         let controller = SidebarMiniPlayerController(store: self)
@@ -123,7 +134,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         didSet { windowGroup?.sharedFieldDidChange(.profiles, from: self); profileStateDidChange() }
     }
     @Published var profileLibraries: [ProfileLibrary] = [ProfileLibrary(profileID: BrowserProfile.defaultID)] {
-        didSet { windowGroup?.sharedFieldDidChange(.libraries, from: self) }
+        didSet { windowGroup?.sharedFieldDidChange(.libraries, from: self); reconcileLocalTitleTidy() }
     }
     var library: BrowserLibrary {
         get { library(for: activeProfileID) }
@@ -134,6 +145,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             siteSearchCatalogCache = nil
             linkRuleCatalogCache = nil
             windowGroup?.sharedFieldDidChange(.preferences, from: self)
+            reconcileLocalTitleTidy()
         }
     }
     var siteSearchCatalogCache: SiteSearchCatalog?
@@ -474,6 +486,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         objectWillChange.send()
         detachPageSource()
         miniPlayerController?.invalidate()
+        retainedLocalTitleTidy?.invalidate()
         retainedEaselDrafts?.invalidate(); retainedEaselDrafts = nil
         closeEaselAssets()
         tabSelectionGeneration = UUID(); fullscreenSelectionRequests.removeAll()
@@ -614,14 +627,14 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         if removingFromSidebar {
             if !session.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) }) {
                 guard let profile = profileID(for:id),var closed = favorites(for:profile).first(where: { $0.id == id }) else { return }
-                closed.pinned = false; closed.favorite = nil
+                closed.pinned = false; closed.favorite = nil; closed.originalPinnedTitle = nil
                 mutateLibrary(for:profile) { value in
                     value.favoriteTabs?.removeAll(where: { $0.id == id })
                     if !closed.url.isEmpty { value.closedTabs.insert(closed,at:0); value.closedTabs = Array(value.closedTabs.prefix(30)) }
                 }
                 save(); afterClosing?(); return
             }
-            update(id) { $0.pinned = false; $0.favorite = nil }
+            update(id) { $0.pinned = false; $0.favorite = nil; $0.originalPinnedTitle = nil }
         }
         if !session.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) }), let favorite = tab(id), favorite.favorite == true {
             update(id) { $0.url = $0.homeURL ?? $0.url; $0.title = $0.pinnedTitle ?? $0.title }; discardSharedView(id); afterClosing?(); return
@@ -654,8 +667,9 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         update(id) {
             $0.pinned.toggle()
             if $0.pinned { $0.homeURL = $0.url; $0.pinnedTitle = $0.title }
-            else { $0.favorite = nil; $0.folder = nil; $0.homeURL = nil; $0.pinnedTitle = nil }
+            else { $0.favorite = nil; $0.folder = nil; $0.homeURL = nil; $0.pinnedTitle = nil; $0.originalPinnedTitle = nil }
         }
+        if tab(id)?.pinned == true { requestLocalTitleTidy(id) }
     }
     func favorites(for profile: UUID) -> [BrowserCore.Tab] {
         library(for: profile).favoriteTabs ?? session.spaces.filter { isPrivate || $0.effectiveProfileID == profile }.flatMap(\.tabs).filter { $0.favorite == true }
@@ -690,11 +704,13 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
     }
     func toggleFavorite(_ id: UUID) {
+        let wasPinned = tab(id)?.pinned == true
         if favorites.contains(where: { $0.id == id }) { _ = materializeFavorite(id) }
         update(id) {
             $0.favorite = !($0.favorite ?? false)
             if $0.favorite == true { $0.pinned = true; $0.homeURL = $0.homeURL ?? $0.url; $0.pinnedTitle = $0.pinnedTitle ?? $0.title }
         }
+        if !wasPinned, tab(id)?.pinned == true { requestLocalTitleTidy(id) }
     }
     func removeFromSidebar(_ id: UUID) {
         if pageEngine == .chromium {
@@ -707,7 +723,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             closeNativeTab(id,removingFromSidebar:true); return
         }
         if favorites.contains(where: { $0.id == id }) { _ = materializeFavorite(id) }
-        update(id) { $0.pinned = false; $0.favorite = nil }; close(id)
+        update(id) { $0.pinned = false; $0.favorite = nil; $0.originalPinnedTitle = nil }; close(id)
     }
     @discardableResult func move(_ id: UUID, to destination: UUID, allowProfileChange: Bool = false) -> Bool {
         guard let source = tab(id) else { return false }

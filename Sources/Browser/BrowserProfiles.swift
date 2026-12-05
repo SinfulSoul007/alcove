@@ -388,6 +388,7 @@ extension BrowserStore {
             if changingProfile {try commitProfileDocument(candidate,discarding:[id],resetting:source?.id)}
             else {try commitQuickDocument(candidate)}
         } catch {message = error.localizedDescription;return false}
+        if !original.pinned, placed.pinned { requestLocalTitleTidy(id) }
         return true
     }
     func websiteDataStore(forProfile id: UUID) -> WKWebsiteDataStore {
