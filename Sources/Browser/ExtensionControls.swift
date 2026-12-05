@@ -9,6 +9,10 @@ import BrowserCore
     func register(anchor:NSView,store:BrowserStore)
     func open(from anchor:NSView,store:BrowserStore)
     func cancel(from anchor:NSView)
+    func manage(from window:NSWindow,store:BrowserStore,profileID:UUID)->Bool
+}
+extension BrowserNativeExtensionControlling {
+    func manage(from window:NSWindow,store:BrowserStore,profileID:UUID)->Bool{false}
 }
 
 @MainActor private enum ExtensionNativeMenus {

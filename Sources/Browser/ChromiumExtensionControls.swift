@@ -24,6 +24,7 @@ import BrowserCore
         isProvider:{[weak self] store in store.nativeExtensionControls === self},
         source:{[weak self] store,anchor in self?.wrap(self?.windows?.extensionControlSource(store:store,anchor:anchor))},
         popupSource:{[weak self] page,anchor in guard let page=page as? ArdiaCoreTab else{return nil};return self?.wrap(self?.windows?.extensionPopupSource(page:page,anchorForStore:anchor))},
+        manage:{[weak self] window,store in _ = self?.manage(from:window,store:store,profileID:store.activeProfileID)},
         schedule:EngineNativeEvents.scheduleAfterDelivery,startTimeout:{expiry,expired in
             let task=Task{@MainActor in do{try await Task.sleep(until:expiry,clock:ContinuousClock());expired()}catch{}}
             return{task.cancel()}
@@ -31,7 +32,11 @@ import BrowserCore
     init(runtime:ChromiumApplicationRuntime,windows:ChromiumPrimaryWindows){self.runtime=runtime;self.windows=windows}
     func register(anchor:NSView,store:BrowserStore){requests.register(anchor:anchor,store:store)}
     func registerShortcut(anchor:NSView,store:BrowserStore){requests.registerShortcut(anchor:anchor,store:store)}
-    func open(from anchor:NSView,store:BrowserStore){requests.open(from:anchor,store:store)}
+    func open(from anchor:NSView,store:BrowserStore){
+        if store.focusedID==nil,let window=anchor.window{_ = manage(from:window,store:store,profileID:store.activeProfileID)}
+        else{requests.open(from:anchor,store:store)}
+    }
+    func manage(from window:NSWindow,store:BrowserStore,profileID:UUID)->Bool{windows?.manageExtensions(from:window,store:store,profileID:profileID)==true}
     func cancel(from anchor:NSView){requests.cancel(from:anchor)}
     func retire(window:NSWindow){requests.retire(window:window)}
     func stop(){requests.stop()}

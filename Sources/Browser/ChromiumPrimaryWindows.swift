@@ -24,6 +24,7 @@ import BrowserCore
     private lazy var extensionCatalog=ChromiumExtensionCatalog(runtime:runtime,locate:{[weak self] page in
         self?.extensionCatalogLocator(for:page)
     })
+    private lazy var extensionManagers=ChromiumExtensionManagers(runtime:runtime)
     private lazy var extensionControls=ChromiumExtensionControls(runtime:runtime,windows:self)
     init(runtime: ChromiumApplicationRuntime) {
         self.runtime = runtime
@@ -65,6 +66,39 @@ import BrowserCore
     }
     @discardableResult func loadExtensionCatalog(target:ChromiumExtensionCatalog.Requests.Target,isCurrent:@escaping @MainActor()->Bool,complete:@escaping ChromiumExtensionCatalog.Requests.Completion)->ChromiumExtensionCatalog.Cancel {
         extensionCatalog.load(target:target,isCurrent:isCurrent,complete:complete)
+    }
+    func manageExtensions(from window:NSWindow,store:BrowserStore,profileID:UUID)->Bool {
+        guard !stopped,!EngineNativeEvents.isDelivering,!store.isPrivate,
+              let entry=entries[window],entry.store === store,!entry.confirmedClosed,
+              let nativeScope=entry.runtime.session.extensionManagementScope(profileID:profileID),
+              let metadata=store.metadataWriter.profiles.first(where:{$0.id==profileID}),
+              let lease=store.metadataWriter.metadataOwnership else{return false}
+        let writer=store.metadataWriter,owner=entry.runtime.session.pageBackendOwnerID
+        let current:@MainActor()->Bool = {[weak self,weak entry,weak store,weak writer,weak lease,weak window] in
+            guard let self,let entry,let store,let writer,let lease,let window else{return false}
+            func model()->Bool {
+                !self.stopped && self.runtime.application.engineIsReady && self.entries[window] === entry && !entry.confirmedClosed &&
+                    entry.runtime.session.phase == .open && entry.store === store && !store.isPrivate && store.acceptsNewRuntimeWork && writer.acceptsNewRuntimeWork &&
+                    store.metadataWriter === writer && writer.metadataOwnership === lease && writer.savingEnabled && !writer.awaitingInitialMetadata &&
+                    !writer.profileInUse && writer.vault != nil && store.savingEnabled && !store.awaitingInitialMetadata && !store.profileInUse &&
+                    !store.profileUnavailable(profileID) && BrowserNativeWindowHost.currentOwner(for:store)==owner &&
+                    writer.profiles.contains(where:{$0.id==profileID && $0.name==metadata.name})
+            }
+            guard !EngineNativeEvents.isDelivering,model() else{return false}
+            do{try lease.validate()}catch{return false}
+            guard nativeScope.isCurrent() else{return false}
+            return model()
+        }
+        guard current(),let scope=EngineExtensionCatalogScope(profile:nativeScope.profile,directory:nativeScope.directory,isCurrent:current) else{return false}
+        return extensionManagers.open(source:window,profileID:profileID,profileName:metadata.name,scope:scope,observe:{[weak store,weak writer,weak session=entry.runtime.session,weak application=runtime.application] changed in
+            guard let store,let writer,let session,let application else{changed();return {}}
+            let storeToken=store.observeProfileState(changed),writerToken=writer === store ? nil:writer.observeProfileState(changed)
+            let sessionToken=session.observe(changed),applicationToken=application.observe(changed),operationToken=ProfileDataOperations.shared.observe(changed)
+            return{[weak store,weak writer,weak session,weak application] in
+                store?.removeProfileStateObserver(storeToken);if let writerToken{writer?.removeProfileStateObserver(writerToken)}
+                session?.removeObserver(sessionToken);application?.removeObserver(applicationToken);ProfileDataOperations.shared.removeObserver(operationToken)
+            }
+        })
     }
     func receiveExtensionShortcut(_ payload:[String:Any],page:ArdiaCoreTab)->Bool {
         guard !stopped else{return false};return extensionControls.receiveShortcut(payload,page:page)
@@ -243,6 +277,7 @@ import BrowserCore
         guard let entry = entries.removeValue(forKey: window) else { return }
         if entry.store.nativeExtensionControls === extensionControls{entry.store.nativeExtensionControls=nil}
         extensionControls.retire(window:window)
+        extensionManagers.retire(window:window)
         profiles.retire(store: entry.store, ownerID: entry.runtime.session.pageBackendOwnerID)
         entry.observations.forEach(NotificationCenter.default.removeObserver); entry.observations.removeAll()
         entry.runtime.session.surface.shouldClose = nil
@@ -251,6 +286,7 @@ import BrowserCore
     func shutdown() {
         guard !stopped else { return }; stopped = true
         extensionControls.stop()
+        extensionManagers.stop()
         extensionCatalog.stop()
         profiles.stop()
         for window in Array(entries.keys) { retireWindow(window) }

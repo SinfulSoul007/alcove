@@ -294,7 +294,12 @@ extension BrowserStore {
     }
 
     func requestExtensionManager(from window: NSWindow? = nil, profileID: UUID? = nil, listing: ExtensionStoreLocation? = nil) {
-        guard pageEngine == .webKit else { message = "Extensions aren’t available in this preview yet."; return }
+        if pageEngine == .chromium {
+            let source=window ?? NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow
+            guard listing==nil,let source,nativeExtensionControls?.manage(from:source,store:self,profileID:profileID ?? activeProfileID)==true else{message="Extensions aren’t available for this profile right now.";return}
+            return
+        }
+        guard pageEngine == .webKit else{return}
         let source=window ?? NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow
         guard let source,let reference=extensionWindows.values.first(where:{$0.window === source}) else {message=ExtensionHostError.closed.localizedDescription;return}
         let profile = profileID ?? activeProfileID

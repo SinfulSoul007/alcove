@@ -68,6 +68,7 @@ import BrowserCore
     private let isProvider:@MainActor(BrowserStore)->Bool
     private let source:@MainActor(BrowserStore,NSView)->BrowserNativeExtensionSource?
     private let popupSource:@MainActor(AnyObject,@MainActor(BrowserStore)->NSView?)->BrowserNativeExtensionSource?
+    private let manage:(@MainActor(NSWindow,BrowserStore)->Void)?
     private let schedule:@MainActor(@escaping @MainActor()->Void)->Void
     private let startTimeout:@MainActor(ContinuousClock.Instant,@escaping @MainActor()->Void)->BrowserNativeExtensionAuthority.Cancel
     private let now:@MainActor()->ContinuousClock.Instant
@@ -82,13 +83,14 @@ import BrowserCore
          isProvider:@escaping @MainActor(BrowserStore)->Bool,
          source:@escaping @MainActor(BrowserStore,NSView)->BrowserNativeExtensionSource?,
          popupSource:@escaping @MainActor(AnyObject,@MainActor(BrowserStore)->NSView?)->BrowserNativeExtensionSource?,
+         manage:(@MainActor(NSWindow,BrowserStore)->Void)?=nil,
          schedule:@escaping @MainActor(@escaping @MainActor()->Void)->Void,
          startTimeout:@escaping @MainActor(ContinuousClock.Instant,@escaping @MainActor()->Void)->BrowserNativeExtensionAuthority.Cancel,
          now:@escaping @MainActor()->ContinuousClock.Instant={.now},
          isForeground:@escaping @MainActor(NSWindow)->Bool={NSApp.isActive && $0.isKeyWindow},
          present:@escaping @MainActor(NSMenu,NSView)->Void={menu,anchor in menu.popUp(positioning:nil,at:NSPoint(x:anchor.bounds.minX,y:anchor.bounds.maxY),in:anchor)}) {
         self.isReady=isReady;self.isDelivering=isDelivering;self.isProvider=isProvider;self.source=source;self.popupSource=popupSource
-        self.schedule=schedule;self.startTimeout=startTimeout;self.now=now;self.isForeground=isForeground;self.presentMenu=present
+        self.manage=manage;self.schedule=schedule;self.startTimeout=startTimeout;self.now=now;self.isForeground=isForeground;self.presentMenu=present
     }
     func register(anchor:NSView,store:BrowserStore){register(anchor:anchor,store:store,windowAnchor:false)}
     func registerShortcut(anchor:NSView,store:BrowserStore){register(anchor:anchor,store:store,windowAnchor:true)}
@@ -257,9 +259,13 @@ import BrowserCore
         switch entry.request {
         case .menu:
             guard let states=states(enabled,entry:entry) else{if current(entry){present(BrowserNativeExtensionMenu.unavailable(),entry:entry)};return}
+            let openManager:(@MainActor()->Void)?=manage.map{manage in {[weak self,weak entry] in
+                guard let self,let entry,self.foreground(entry),let window=entry.source.window,let store=entry.source.store else{return}
+                manage(window,store)
+            }}
             let menu=BrowserNativeExtensionMenu.make(catalog:catalog,states:states,isCurrent:{[weak self,weak entry] in
                 guard let self,let entry else{return false};return self.current(entry)
-            },perform:{[weak self,weak entry] id in guard let self,let entry else{return};self.perform(id,entry:entry)})
+            },perform:{[weak self,weak entry] id in guard let self,let entry else{return};self.perform(id,entry:entry)},manage:openManager)
             present(menu,entry:entry)
         case .shortcut(let id,_):
             guard enabled.contains(id) else{invalidate(entry);return}

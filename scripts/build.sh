@@ -34,6 +34,11 @@ if [[ "${1:-}" == "extension-management-test" ]]; then
     "$MANUAL/extension-management-checks"
     exit
 fi
+if [[ "${1:-}" == "native-extension-manager-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionMenu.swift Sources/Browser/BrowserNativeExtensionManager.swift scripts/NativeExtensionManagerChecks.swift -o "$MANUAL/native-extension-manager-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-manager-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "native-extension-menu-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionMenu.swift scripts/NativeExtensionMenuChecks.swift -o "$MANUAL/native-extension-menu-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-menu-checks"; fi

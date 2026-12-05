@@ -47,6 +47,8 @@ def main():
     assert sha(service_inputs[0]) == SERVICE_HEADER_SHA256, 'Public C ABI header differs from authenticated pin'
     exports = set(subprocess.check_output(['nm', '-gjU', str(image)], text=True).splitlines())
     assert '_ac_extensions_list' in exports, 'Pinned native catalog service is absent'
+    mutation_exports = ['ac_extensions_set_enabled', 'ac_extensions_configure', 'ac_extensions_reload', 'ac_extensions_uninstall']
+    assert all('_'+name in exports for name in mutation_exports), 'Pinned native management services are absent'
     dispatcher_exported = '_ac_engine_call' in exports
     out = root/'.build/chromium-page-backend'
     include = out/'include'; include.mkdir(parents=True, exist_ok=True)
@@ -99,6 +101,7 @@ def main():
     assert b'engine:extensionActionShortcut:tab:' in (out/'AlcoveCompileOnly').read_bytes(), 'Actual native shortcut delegate selector was not linked'
     assert all(selector in (out/'AlcoveCompileOnly').read_bytes() for selector in [b'actionStatesForExtensions:', b'executeExtensionAction:', b'openExtensionView:profile:kind:', b'preferredSize', b'closeNow']), 'Actual SDK action and hosted-popup selectors were not linked'
     assert b'ac_extensions_list\0' in (out/'AlcoveCompileOnly').read_bytes(), 'Complete consumer lost fixed service export'
+    assert all((name+'\0').encode() in (out/'AlcoveCompileOnly').read_bytes() for name in mutation_exports), 'Complete consumer lost fixed manager services'
     undefined = set(subprocess.check_output(['nm', '-uj', str(out/'AlcoveCompileOnly')], text=True).splitlines())
     assert '_ac_engine_call' not in undefined, 'Consumer references the absent generic dispatcher'
     assert b'resolveExtensionInstallPrompt:accepted:' in (out/'AlcoveCompileOnly').read_bytes(), 'Actual SDK extension consent resolver was not linked'
@@ -107,7 +110,7 @@ def main():
     assert compiler_inputs_unchanged(inputs)
     assert sha(include/'ArdiaCore.h') == HEADER_SHA256
     receipt = dict(engineSource=ENGINE_SOURCE, headerSHA256=HEADER_SHA256,
-        frameworkSHA256=FRAMEWORK_SHA256, serviceHeaderSHA256=SERVICE_HEADER_SHA256, nativeCatalogExportPresent=True, genericServiceDispatcherExported=dispatcher_exported, nativeCatalogCompositionPresent=True, nativeExtensionControlsSymbolsPresent=True, nativeExtensionRequestCoordinatorPresent=True, nativeExtensionShortcutSymbolsPresent=True, nativeExtensionMountSnapshotPresent=True, actualExtensionActionSelectorsPresent=True, nativeExtensionPopupSymbolsPresent=True, commands=commands, compilerExits=[0, 0, 0], inputsSHA256=inputs,
+        frameworkSHA256=FRAMEWORK_SHA256, serviceHeaderSHA256=SERVICE_HEADER_SHA256, nativeCatalogExportPresent=True, nativeManagementExportsPresent=True, genericServiceDispatcherExported=dispatcher_exported, nativeCatalogCompositionPresent=True, nativeExtensionControlsSymbolsPresent=True, nativeExtensionRequestCoordinatorPresent=True, nativeExtensionShortcutSymbolsPresent=True, nativeExtensionMountSnapshotPresent=True, actualExtensionActionSelectorsPresent=True, nativeExtensionPopupSymbolsPresent=True, commands=commands, compilerExits=[0, 0, 0], inputsSHA256=inputs,
         inputsUnchanged=True, generatedIncludesSHA256={name: inputs[str((include/name).absolute())] for name in ['ArdiaCore.h', 'module.modulemap']}, importedHeaderMatchesPin=True, adapterSymbolPresent=True, profileProviderSymbolPresent=True, windowRuntimeSymbolPresent=True,
         windowSurfaceSymbolPresent=True, startupRuntimeSymbolPresent=True, nativeWindowRequestSymbolPresent=True, storedPagesSymbolPresent=True, presentationSymbolPresent=True, actualFrameworkLinked=True,
         librarySHA256=sha(library), dependencies=dependencies, completeConsumerCompiledAndLinked=True,
