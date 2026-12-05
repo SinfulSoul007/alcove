@@ -172,6 +172,7 @@ struct SettingsPanel: View {
                 Button("Welcome Tour") { store.presentedPanel = nil; store.onboardingVisible = true }.disabled(store.isPrivate || !store.savingEnabled)
                 Button("Updates…") { store.updatesVisible = true }
             }
+            PinnedTitleSettings(store: store)
             GroupBox("Privacy") {
                 VStack(alignment: .leading, spacing: 12) {
                     if !store.savingEnabled && !store.isPrivate {
