@@ -24,6 +24,7 @@ def main():
     parser.add_argument('--pattern',choices=['flat','pattern'],required=True)
     parser.add_argument('--output',type=Path)
     parser.add_argument('--sdk')
+    parser.add_argument('--opacity-style',choices=['fading','opaque'],default='fading')
     args=parser.parse_args()
     args.axis="coupled"
     args.native_checks=False
@@ -44,6 +45,7 @@ def main():
     paths += [source_root/'diagnostics/sidebar-display-clock'/name for name in ['DisplayClock.swift','CaptureRuntime.swift','contract.py','Checks.swift']]
     paths += [source_root/'.github/workflows/ci.yml',source_root/'.github/workflows/sidebar-compositor-frame.yml']
     paths += [source_root/'diagnostics/wk-frame-research'/name for name in ['WKCapture.swift','generate.py','run.py','RunLoopTrace.swift']]
+    paths += [source_root/'diagnostics/wk-frame-research/left_boundary.py']
     source=subprocess.check_output(['git','rev-parse','HEAD'],cwd=source_root,text=True).strip()
     inputs={str(path.relative_to(source_root)):sha(path) for path in paths}
     committed=True
@@ -57,7 +59,7 @@ def main():
     generated.write_text(generate((source_root/'diagnostics/sidebar-compositor-frame/Checks.swift').read_text()))
     generated_digest=sha(generated)
     generated_compositor=output/'GeneratedCompositor.swift'
-    generated_compositor.write_text(generate_compositor(paths[1].read_text()))
+    generated_compositor.write_text(generate_compositor(paths[1].read_text(),args.opacity_style))
     generated_compositor_digest=sha(generated_compositor)
     app=output/'WK Frame Research QA.app';mac=app/'Contents/MacOS';mac.mkdir(parents=True)
     info=app/'Contents/Info.plist'
@@ -67,7 +69,7 @@ def main():
     command=['xcrun','swiftc','-parse-as-library','-O','-warnings-as-errors','-sdk',sdk,'-target','arm64-apple-macosx14.0',
              '-module-cache-path',str(output/'cache'),str(generated),str(source_root/'diagnostics/wk-frame-research/WKCapture.swift'),str(source_root/'diagnostics/wk-frame-research/RunLoopTrace.swift'),str(generated_compositor),str(paths[2]),str(source_root/'diagnostics/sidebar-display-clock/DisplayClock.swift'),str(source_root/'diagnostics/sidebar-display-clock/CaptureRuntime.swift'),'-o',str(mac/'ClockMotion')]
     with (output/'compile.log').open('w') as log:result=subprocess.run(command,cwd=source_root,stdout=log,stderr=subprocess.STDOUT,timeout=180)
-    receipt=dict(source=source,inputsSHA256=inputs,inputsCommitted=committed,driver=args.driver,mode=args.axis,pattern=args.pattern,nativeChecks=args.native_checks,command=command,
+    receipt=dict(source=source,inputsSHA256=inputs,inputsCommitted=committed,driver=args.driver,mode=args.axis,pattern=args.pattern,nativeChecks=args.native_checks,opacityStyle=args.opacity_style,command=command,
                  sdk=sdk,generatedSourceSHA256=generated_digest,generatedCompositorSHA256=generated_compositor_digest,compilerExit=result.returncode,compileOnly=args.compile_only,hostGUIExecuted=False)
     if result.returncode:
         (output/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')

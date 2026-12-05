@@ -14,7 +14,7 @@ def generate(source):
     return '// THROWAWAY GENERATED RESEARCH: original pixel/motion predicates unchanged.\n'+source
 
 
-def generate_compositor(source):
+def generate_compositor(source, opacity_style="fading"):
     """Timing only; no geometry, ownership, opacity or scheduling changes."""
     replacements=[
         ('        guard let image else { return }\n        NSImage(cgImage:',
@@ -28,7 +28,13 @@ def generate_compositor(source):
     ]
     replacements.append(('        super.init()\n        clip.wantsLayer', '        super.init()\n        FrameRunLoopTrace.install()\n        clip.wantsLayer'))
     replacements.append(('        placement(rect)\n', '        placement(rect)\n        FrameRunLoopTrace.recordGeometry(clip, web, oldView)\n'))
+    if opacity_style=='opaque':
+        replacements.append(('        oldView.alphaValue = sample.oldOpacity\n','        oldView.alphaValue = 1\n'))
+    elif opacity_style!='fading':raise ValueError('Unknown opacity style')
+    assignment='        oldView.alphaValue = '+('1' if opacity_style=='opaque' else 'sample.oldOpacity')+'\n'
+    replacements.append((assignment,'        let opacityBegan = CACurrentMediaTime()\n'+assignment+'        let opacityEnded = CACurrentMediaTime()\n        print("RENDER_TRACE alpha", opacityBegan, opacityEnded, (opacityEnded-opacityBegan)*1000)\n'))
     for old,new in replacements:
         if source.count(old)!=1:raise ValueError('Original compositor changed; refusing ambiguous instrumentation')
         source=source.replace(old,new,1)
-    return '// THROWAWAY GENERATED TIMING: native behavior and motion predicates unchanged.\n'+source
+    header=('// THROWAWAY GENERATED OPACITY: old-frame opacity assignment changed; original oracle unchanged.\n' if opacity_style=='opaque' else '// THROWAWAY GENERATED TIMING: native behavior and motion predicates unchanged.\n')
+    return header+source
