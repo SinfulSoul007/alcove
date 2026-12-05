@@ -27,6 +27,7 @@ def generate_compositor(source):
          '        let renderBegan = CACurrentMediaTime()\n        defer { let renderEnded = CACurrentMediaTime(); if renderEnded-renderBegan > 0.008 { print("RENDER_TRACE slow-place", renderBegan, renderEnded, (renderEnded-renderBegan)*1000) } }\n        let operation = revision\n        let scope = requiredScope ?? activeScope'),
     ]
     replacements.append(('        super.init()\n        clip.wantsLayer', '        super.init()\n        FrameRunLoopTrace.install()\n        clip.wantsLayer'))
+    replacements.append(('        placement(rect)\n', '        placement(rect)\n        FrameRunLoopTrace.recordGeometry(clip, web, oldView)\n'))
     for old,new in replacements:
         if source.count(old)!=1:raise ValueError('Original compositor changed; refusing ambiguous instrumentation')
         source=source.replace(old,new,1)
