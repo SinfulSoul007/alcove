@@ -32,15 +32,18 @@ final class UpdateController: ObservableObject {
     @Published private(set) var checkedChannel: UpdateChannel?
     private let transport: Transport
     private let signingTrust: SigningTrust
+    var updatesEnabled: Bool { if case .disabled = signingTrust { return false }; return true }
+    let unavailableReason = "Updates are unavailable for the Chromium preview until it has a separate authenticated Chromium release channel."
 
-    var offer: UpdateOffer? { if case .available(let offer) = result { return offer }; return nil }
-    var installerAsset: UpdateAsset? { authenticatedUpdate?.asset ?? offer?.asset }
+    var offer: UpdateOffer? { guard updatesEnabled else { return nil }; if case .available(let offer) = result { return offer }; return nil }
+    var installerAsset: UpdateAsset? { updatesEnabled ? (authenticatedUpdate?.asset ?? offer?.asset) : nil }
     var releasePage: URL { UpdateCatalog.releasesURL }
 
     private enum SigningTrust {
-        case catalogOnly, required(Curve25519.Signing.PublicKey), invalid
+        case catalogOnly, required(Curve25519.Signing.PublicKey), invalid, disabled
 
         static func from(bundle: Bundle) -> Self {
+            if bundle.bundleIdentifier == "dev.openbrowser.chromium-preview" || bundle.object(forInfoDictionaryKey: "AlcoveChromiumEngineSource") != nil { return .disabled }
             guard let value = bundle.object(forInfoDictionaryKey: "AlcoveUpdateSigningPublicKey") else {
                 return .catalogOnly
             }
@@ -56,13 +59,14 @@ final class UpdateController: ObservableObject {
         self.transport = transport
     }
     convenience init(installedTag: String, trustedSigningKey: Curve25519.Signing.PublicKey? = nil,
+                     updatesEnabled: Bool = true,
                      transport: @escaping Transport) {
-        self.init(installedTag: installedTag, signingTrust: trustedSigningKey.map(SigningTrust.required) ?? .catalogOnly,
+        self.init(installedTag: installedTag, signingTrust: updatesEnabled ? (trustedSigningKey.map(SigningTrust.required) ?? .catalogOnly) : .disabled,
                   transport: transport)
     }
-    convenience init(installedTag: String, session: URLSession? = nil) {
+    convenience init(installedTag: String, session: URLSession? = nil, updatesEnabled: Bool = true) {
         let session = session ?? Self.makeSession()
-        self.init(installedTag: installedTag, signingTrust: .from(bundle: .main), transport: {
+        self.init(installedTag: installedTag, signingTrust: updatesEnabled ? .from(bundle: .main) : .disabled, transport: {
             try await UpdateHTTP.load($0, using: session)
         })
     }
@@ -78,6 +82,7 @@ final class UpdateController: ObservableObject {
     }
 
     func check(channel: UpdateChannel) async {
+        guard updatesEnabled else { return }
         guard !checking else { return }
         checking = true; result = nil; authenticatedUpdate = nil; installerReview = nil; error = nil; checkedChannel = channel
         defer { checking = false }
@@ -111,7 +116,7 @@ final class UpdateController: ObservableObject {
     }
 
     func verifyInstaller(at url: URL, for asset: UpdateAsset) async {
-        guard !checking, installerAsset == asset, asset.sha256 != nil,
+        guard updatesEnabled, !checking, installerAsset == asset, asset.sha256 != nil,
               installerReview?.outcome != .verifying else { return }
         var review = UpdateInstallerReview(filename: url.lastPathComponent)
         installerReview = review

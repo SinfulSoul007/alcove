@@ -743,13 +743,16 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
     func navigate(_ input: String) {
         let editing = commandVisible, new = commandOpensNewTab
+        let siteSearch = editing ? commandSiteSearch : nil
+        var nativeGeneration: UUID?
         do {
             if editing { guard let context = commandContext, matchesSearchInputContext(context) else { throw SearchInputError.contextChanged } }
             guard !profileUnavailable(activeProfileID), !isShuttingDown,
                   extensionPopupProfileID == nil || space.effectiveProfileID == extensionPopupProfileID else { throw ProfileError.pending }
-            let url = try resolveSearchInput(input, selection: editing ? commandSiteSearch : nil)
+            let url = try resolveSearchInput(input, selection: siteSearch)
             if pageEngine == .chromium {
                 let generation = UUID(); tabSelectionGeneration = generation
+                nativeGeneration = generation
                 let request = try nativeURLNavigationRequest()
                 let reusableBlank = selectedTab?.url.isEmpty == true
                 let existingID = new && !reusableBlank ? nil : focusedID
@@ -778,9 +781,11 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             update(id) { $0.url = url.absoluteString; $0.title = url.host ?? "Page" }
             loadWebsite(view(for: id), to: url)
         } catch {
+            if let nativeGeneration,tabSelectionGeneration != nativeGeneration { return }
             if editing {
                 if pageEngine == .chromium,!commandVisible {
                     commandVisible = true; command = input; commandContext = searchInputContext()
+                    commandOpensNewTab = new; commandSiteSearch = siteSearch
                 }
                 commandError = error.localizedDescription
             }

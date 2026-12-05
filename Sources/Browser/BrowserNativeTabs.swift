@@ -184,6 +184,21 @@ extension BrowserStore {
             favorites(for:profileID).contains(where: { $0.id == id }) &&
             !session.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) })
     }
+    /// Shared controller composition for the manager's fixed external links.
+    /// Kept outside the SDK adapter so its real profile-binding flow is testable.
+    func browseNativeExtensionURL(_ url:URL,profileID:UUID,source:any BrowserPageSource,attachmentID:UUID,
+                                  ownerID:UUID,isCurrent:@MainActor () -> Bool) -> Bool {
+        guard isCurrent(),pageEngine == .chromium,!isPrivate,activeProfileID == profileID,
+              nativeProfileBindingReady,nativeProfileAuthorityValid,pageSource === source,
+              pageSourceAttachmentID == attachmentID,pageSourceOwnerID == ownerID else { return false }
+        commandVisible = false; commandOpensNewTab = false
+        let tabID = newTab()
+        guard isCurrent(),focusedID == tabID,self.profileID(for:tabID) == profileID,
+              pageSource === source,pageSourceAttachmentID == attachmentID,pageSourceOwnerID == ownerID,
+              nativeProfileBindingReady else { return false }
+        navigate(url.absoluteString)
+        return isCurrent() && activeProfileID == profileID && tab(tabID)?.url == url.absoluteString
+    }
     func scheduleNativePages() {
         if let pending = pendingNativeURLNavigation,!matchesPendingNativeURL(pending,requiresReady:false) {
             pendingNativeURLNavigation = nil

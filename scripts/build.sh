@@ -49,6 +49,16 @@ run_chromium_preview_configuration_checks() {
     "$MANUAL/chromium-preview-configuration-checks"
 }
 if [[ "${1:-}" == "chromium-preview-configuration-test" ]]; then run_chromium_preview_configuration_checks; exit; fi
+run_chromium_initial_navigation_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/ChromiumInitialNavigationChecks.swift -o "$MANUAL/chromium-initial-navigation-checks"
+    "$MANUAL/chromium-initial-navigation-checks"
+}
+if [[ "${1:-}" == "chromium-initial-navigation-core-test" ]]; then run_chromium_initial_navigation_checks; exit; fi
+run_chromium_preview_update_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/UpdateController.swift scripts/ChromiumPreviewUpdateChecks.swift -o "$MANUAL/chromium-preview-update-checks"
+    "$MANUAL/chromium-preview-update-checks"
+}
+if [[ "${1:-}" == "chromium-preview-update-test" ]]; then run_chromium_preview_update_checks; exit; fi
 if [[ "${1:-}" == "extension-management-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineExtensionManagementChecks.swift -o "$MANUAL/extension-management-checks"
     "$MANUAL/extension-management-checks"
@@ -184,6 +194,11 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+if [[ "${1:-}" == "chromium-incoming-link-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/ChromiumIncomingLinkChecks.swift -o "$MANUAL/chromium-incoming-link-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/chromium-incoming-link-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "native-url-navigation-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeURLNavigationChecks.swift -o "$MANUAL/browser-native-url-navigation-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-url-navigation-checks"; fi
@@ -960,6 +975,8 @@ if [[ "${1:-}" == "test" ]]; then
     run_connection_information_core_checks
     run_chromium_extension_installation_core_checks
     run_chromium_preview_configuration_checks
+    run_chromium_initial_navigation_checks
+    run_chromium_preview_update_checks
     run_page_retirement_checks
     run_presentation_checks
     run_stored_page_checks

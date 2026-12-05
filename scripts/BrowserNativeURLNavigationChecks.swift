@@ -29,6 +29,7 @@ import Combine
     let isPrivate: Bool
     var presentationVersion: UInt64 = 0
     var acceptsLoad = true
+    var preparableProfileIDs: Set<UUID>?
     var onPrepare: (@MainActor () -> Void)?
     var onBeforeLoad: (@MainActor () -> Void)?
     var onLoad: (@MainActor () -> Void)?
@@ -52,7 +53,7 @@ import Combine
     func refresh() {}
     func preparePage(tabID: UUID, profileID: UUID, ownerID: UUID) throws -> StoredPageBinding {
         let action = onPrepare; onPrepare = nil; action?()
-        guard hasOwner(ownerID) else { throw StoredPageError.unavailable }
+        guard hasOwner(ownerID),preparableProfileIDs.map({ $0.contains(profileID) }) ?? true else { throw StoredPageError.unavailable }
         if records[tabID] == nil { records[tabID] = Record(tabID:tabID,profileID:profileID,ownerID:ownerID,isPrivate:isPrivate) }
         guard let record = records[tabID], record.binding.context.profileID == profileID else { throw StoredPageError.wrongScope }
         return record.binding
@@ -66,7 +67,9 @@ import Combine
         record.initialRequested = true
         loads.append(Load(binding:binding,url:url.absoluteString,userInitiated:userInitiated,onlyIfInitial:onlyIfInitial))
         let action = onLoad; onLoad = nil; action?()
-        return isCurrent(binding)
+        // Once recorded, the external SDK effect cannot be withdrawn by a
+        // reentrant authority callback. Model the actual source's issued contract.
+        return true
     }
     func selectPage(_ binding: StoredPageBinding) -> Bool {
         guard isCurrent(binding) else { return false }; selections.append(binding.tabID); return true
@@ -75,6 +78,38 @@ import Combine
         guard let record = records[id] else { return }; record.committedURL = url; record.title = title
         for callback in Array(callbacks.values) { callback(record.binding,[.title,.address,.state]) }
     }
+}
+
+/// The production BrowserProfileBindings coordinator runs unchanged; only the
+/// external profile/window services are controlled. No native profile exists
+/// until that coordinator explicitly binds the exact requested account.
+@MainActor private final class NativeURLBindingRuntime: BrowserProfileBindingRuntime {
+    let source: NativeURLBoundary
+    var isReady = true,isAlive = true
+    let reservedPrivateStorage: Set<UUID> = []
+    private var observers: [UUID:@MainActor () -> Void] = [:]
+    private(set) var binds: [EngineWindowBinding] = []
+    init(source:NativeURLBoundary) { self.source = source; source.preparableProfileIDs = [] }
+    func observe(_ callback:@escaping @MainActor () -> Void) -> UUID {
+        let id = UUID(); observers[id] = callback; return id
+    }
+    func removeObserver(_ id:UUID) { observers.removeValue(forKey:id) }
+    func publishStorage(_ ids:Set<UUID>) throws {}
+    func windowState(ownerID:UUID,isPrivate:Bool) -> BrowserProfileWindowState {
+        ownerID == source.ownerID && isPrivate == source.isPrivate && isAlive ? .open : .unavailable
+    }
+    func bind(_ binding:EngineWindowBinding,ownerID:UUID) async throws {
+        guard ownerID == source.ownerID,isReady,isAlive else { throw StoredPageError.unavailable }
+        binds.append(binding); source.preparableProfileIDs?.insert(binding.profileID)
+    }
+    func source(ownerID:UUID,modelID:ObjectIdentifier,isPrivate:Bool) throws -> any BrowserPageSource {
+        guard ownerID == source.ownerID,isPrivate == source.isPrivate,isReady,isAlive else { throw StoredPageError.unavailable }
+        return source
+    }
+    func releaseSource(ownerID:UUID) {}
+    func reservePrivateStorage(excluding:Set<UUID>) throws -> UUID { throw StoredPageError.unavailable }
+    func retirePrivateStorage(_ id:UUID) {}
+    func stop() { isAlive = false; isReady = false }
 }
 
 @main struct BrowserNativeURLNavigationChecks {
@@ -318,6 +353,94 @@ import Combine
                   source.loads.count == 1 && source.loads.first?.url == "https://newer.example/" &&
                   !store.commandVisible && store.commandError == nil,
                   "An older reentrant failure cannot reopen its command or overwrite the newer successful command")
+        }
+        for active in [true,false] {
+            let (store,source,originalID) = try setup("public-url-durable-"+String(active),isPrivate:false); defer { store.shutdown() }
+            var background = Space(name:"Background"); background.profileID = BrowserProfile.defaultID
+            if !active { store.session.spaces.append(background) }
+            store.flush()
+            let target = active ? "https://public-active.example/" : "https://public-background.example/"
+            var durableAtPublication = false
+            let subscription = store.$session.sink { proposed in
+                guard let tab = proposed.spaces.flatMap(\.tabs).first(where: { $0.url == target }) else { return }
+                let saved = try? MetadataStore(url:store.sessionURL,key:key).load(BrowserDocument.self)
+                durableAtPublication = saved?.session.spaces.flatMap(\.tabs).contains(where: { $0.id == tab.id && $0.url == target }) == true
+            }
+            defer { subscription.cancel() }
+            let id = store.newTab(url:URL(string:target),in:active ? nil : background.id,activate:active)
+            await settle()
+            check(durableAtPublication && store.tab(id)?.url == target &&
+                  (active ? (store.selectedID == id && source.loads.last?.url == target) : (store.selectedID == originalID && source.loads.isEmpty)),
+                  "Public \(active ? "active" : "background") native URL tabs are durable before publication and native allocation")
+        }
+        for active in [true,false] {
+            let (store,source,originalID) = try setup("public-url-failed-"+String(active),isPrivate:false); defer { store.shutdown() }
+            var background = Space(name:"Background"); background.profileID = BrowserProfile.defaultID
+            if !active { store.session.spaces.append(background) }
+            store.flush(); let oldBytes = try Data(contentsOf:store.sessionURL),oldIDs = store.session.spaces.flatMap(\.tabs).map(\.id)
+            let blocked = root.appendingPathComponent("public-url-write-destination-"+String(active),isDirectory:true)
+            try files.createDirectory(at:blocked,withIntermediateDirectories:true); store.vault = MetadataStore(url:blocked,key:key)
+            _ = store.newTab(url:URL(string:"https://must-not-publish.example/"),in:active ? nil : background.id,activate:active)
+            let unchanged = try Data(contentsOf:store.sessionURL)
+            check(store.session.spaces.flatMap(\.tabs).map(\.id) == oldIDs && store.selectedID == originalID &&
+                  source.preparedIDs.isEmpty && source.loads.isEmpty && store.message != nil && unchanged == oldBytes,
+                  "A failed public \(active ? "active" : "background") URL write preserves model, selection and disk without native allocation")
+        }
+        do {
+            let (store,source,id) = try setup("authority-publication-aba",isPrivate:false); defer { store.shutdown() }
+            store.flush(); var withdraw = true
+            let subscription = store.$session.sink { proposed in
+                if withdraw,proposed.spaces.flatMap(\.tabs).contains(where: { $0.id == id && $0.url == "https://revoked.example/" }) {
+                    withdraw = false; store.nativeProfileAuthorityValid = false; store.nativeProfileAuthorityValid = true
+                }
+            }
+            defer { subscription.cancel() }
+            store.showCommand(); store.navigate("https://revoked.example/"); await settle()
+            let saved = try MetadataStore(url:store.sessionURL,key:key).load(BrowserDocument.self)
+            check(source.loads.isEmpty && source.preparedIDs.isEmpty && store.tab(id)?.url == "" &&
+                  saved?.session.spaces.flatMap(\.tabs).first(where: { $0.id == id })?.url == "" && store.commandError != nil,
+                  "Authority withdrawn and restored during publication cannot revive the not-yet-stored URL intent")
+        }
+        do {
+            let (store,source,id) = try setup("authority-issued-aba"); defer { store.shutdown() }
+            source.onLoad = { store.nativeProfileAuthorityValid = false; store.nativeProfileAuthorityValid = true }
+            store.showCommand(); store.navigate("https://already-issued.example/")
+            store.scheduleNativePages(); await settle()
+            check(source.loads.count == 1 && store.tab(id)?.url == "https://already-issued.example/" && store.commandError != nil,
+                  "An irrevocably issued URL survives authority loss without rollback, replay or stale success UI")
+        }
+        do {
+            let (store,source,id) = try setup("failed-new-tab-recoverable",target:"https://original.example/"); defer { store.shutdown() }
+            source.acceptsLoad = false
+            store.showCommand(new:true); store.navigate("https://recoverable.example/")
+            let physical = source.preparedIDs
+            check(!physical.isEmpty && physical.allSatisfy({ store.tab($0) != nil }) && store.tab(id)?.url == "https://original.example/" &&
+                  store.commandVisible && store.commandError != nil,
+                  "A refused newly allocated native page keeps a recoverable model until physical retirement is confirmed")
+        }
+        do {
+            let store = BrowserStore(pageEngine:.chromium,dataRoot:root.appendingPathComponent("manager-real-binder"),keyProvider:{_ in key})
+            let id = store.selectedID!
+            store.update(id) { $0.url = "https://original.example/" }; store.flush()
+            let source = NativeURLBoundary(isPrivate:false),runtime = NativeURLBindingRuntime(source:source)
+            let coordinator = BrowserProfileBindings(runtime:runtime)
+            defer { coordinator.stop(); store.shutdown() }
+            try coordinator.register(store:store,ownerID:source.ownerID)
+            for _ in 0..<500 {
+                if store.nativeProfileBindingReady && store.pageSource != nil { break }
+                try? await Task.sleep(for:.milliseconds(2))
+            }
+            await settle()
+            let before = source.loads.count
+            let attachment = store.pageSourceAttachmentID!
+            let accepted = store.browseNativeExtensionURL(URL(string:"https://chromewebstore.google.com/")!,
+                profileID:BrowserProfile.defaultID,source:source,attachmentID:attachment,ownerID:source.ownerID,
+                isCurrent:{ store.nativeProfileAuthorityValid && store.savingEnabled })
+            await settle()
+            check(accepted && store.selectedID != id && store.tab(id)?.url == "https://original.example/" &&
+                  store.selectedTab?.url == "https://chromewebstore.google.com/" && source.loads.count == before+1 &&
+                  source.loads.last?.url == "https://chromewebstore.google.com/" && source.loads.last?.userInitiated == true && runtime.binds.count == 1,
+                  "Manager browsing uses one atomic URL transaction through the actual lazy profile coordinator")
         }
         print("\(checks) checks; \(failures) failures"); exit(failures == 0 ? 0 : 1)
     }

@@ -6,6 +6,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/prepare-chromium-preview.py'
@@ -101,6 +102,30 @@ class PreviewChecks(unittest.TestCase):
             path.write_bytes(b'modified')
             with self.assertRaises(ValueError):
                 self.builder.authenticate(path, 8, pinned)
+
+    def test_replacing_shared_archive_after_validation_cannot_escape_destination(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'original').mkdir(); (root / 'replacement').mkdir()
+            archive = self.archive(root / 'original', [
+                ('Chromium Framework.framework', 'directory', None, 0o755),
+                ('Chromium Framework.framework/file', 'file', b'original', 0o644),
+            ])
+            replacement = self.archive(root / 'replacement', [('Chromium Framework.framework/../../escaped', 'file', b'escaped', 0o644)])
+            expected = self.builder.archive_inventory(archive)
+            validate = self.builder.archive_inventory
+            def replace_after_validation(source):
+                result = validate(source)
+                replacement.replace(archive)
+                return result
+            with patch.object(self.builder, 'archive_inventory', replace_after_validation):
+                try:
+                    self.builder.stage_framework(archive, root / 'Frameworks', expected)
+                except ValueError:
+                    pass
+            self.assertFalse((root / 'escaped').exists(), 'A changed cache archive wrote outside the framework destination')
+            self.assertEqual((root / 'Frameworks/Chromium Framework.framework/file').read_bytes(), b'original',
+                             'Extraction did not retain its authenticated private snapshot')
 
 
 if __name__ == '__main__':

@@ -111,15 +111,9 @@ import BrowserCore
             do{if store.activeProfileID != profileID{try store.focusProfileSpace(profileID)}}catch{return false}
             guard current(),store.activeProfileID==profileID,store.nativeProfileBindingReady,store.nativeProfileAuthorityValid,
                   store.pageSource === browseSource,store.pageSourceAttachmentID==browseAttachment,store.pageSourceOwnerID==owner else{return false}
-            // This explicit manager action opens a new normal-profile tab. A
-            // previously visible command editor must not redirect that action.
-            store.commandVisible=false;store.commandOpensNewTab=false
-            let tabID=store.newTab()
-            guard current(),store.focusedID==tabID,store.profileID(for:tabID)==profileID,
-                  store.pageSource === browseSource,store.pageSourceAttachmentID==browseAttachment,
-                  store.pageSourceOwnerID==owner,store.nativeProfileBindingReady else{return false}
-            store.navigate(destination.url.absoluteString)
-            guard current(),store.activeProfileID==profileID,store.tab(tabID)?.url==destination.url.absoluteString else{return false}
+            guard let browseAttachment,
+                  store.browseNativeExtensionURL(destination.url,profileID:profileID,source:browseSource,
+                    attachmentID:browseAttachment,ownerID:owner,isCurrent:current) else{return false}
             window.makeKeyAndOrderFront(nil);return true
         }
         return BrowserNativeExtensionManagerAction(isCurrent:current,perform:{[weak self,weak window] in

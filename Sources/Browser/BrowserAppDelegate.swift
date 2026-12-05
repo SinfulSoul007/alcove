@@ -22,7 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     lazy var bookmarkExports = BookmarkExportController(output: pageOutput)
     lazy var easelExports = EaselExportController(output: pageOutput)
     let outputTermination: PageOutputTermination
-    let updates = UpdateController(installedTag: Bundle.main.object(forInfoDictionaryKey: "AlcoveReleaseTag") as? String ?? "unknown")
+    let updates: UpdateController
     var normalWindow: NSWindow?
     var spacesMenu: NSMenu?
     private(set) var builtMainMenu: NSMenu?, builtWindowsMenu: NSMenu?
@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let resolvedOutput = pageOutput ?? PageOutputCoordinator()
         self.pageOutput = resolvedOutput
         self.primaryWindows = primaryWindows; pageEngine = primaryWindows?.engine ?? .webKit
+        updates = UpdateController(installedTag: Bundle.main.object(forInfoDictionaryKey: "AlcoveReleaseTag") as? String ?? "unknown", updatesEnabled: pageEngine != .chromium)
         makePrimaryStore = makeStore ?? { BrowserStore(isPrivate: $0, pageEngine: $1) }
         outputTermination = PageOutputTermination(output: resolvedOutput, presenter: quitPresenter ?? PageOutputNative().quitPresenter)
         super.init()
@@ -179,10 +180,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         else if pageEngine == .chromium || owner.store.onboardingVisible || owner.store.savedWindowRestore != nil || owner.store.allQuickPages.isEmpty { openPrimary(owner) }
         else { syncQuickWindows(owner); quickWindows.values.first(where: { $0.windowOwner === owner })?.surface() }
         NSApp.activate(ignoringOtherApps: true)
-        updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.checkNormalWindowAutomatically() }
+        if updates.updatesEnabled {
+            updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.checkNormalWindowAutomatically() }
+            }
+            updateTimer?.tolerance = 60
         }
-        updateTimer?.tolerance = 60
         paneFocusMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             guard let self, let window = event.window, let store = self.windows[window],
                   store.primaryPeekView == nil, !store.commandVisible, store.visibleRecentTabSwitcher == nil else { return event }
@@ -476,7 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return member.store
     }
     func checkAutomaticallyIfNeeded(_ store: BrowserStore) {
-        guard !store.isPrivate, !store.onboardingVisible, store.savingEnabled, store.preferences.automaticUpdateChecks == true, !updates.checking else { return }
+        guard updates.updatesEnabled, !store.isPrivate, !store.onboardingVisible, store.savingEnabled, store.preferences.automaticUpdateChecks == true, !updates.checking else { return }
         let defaults = UserDefaults.standard; let now = Date()
         guard UpdateCheckSchedule.isDue(lastAttempt: defaults.object(forKey: "lastAutomaticUpdateAttempt") as? Date, now: now) else { return }
         defaults.set(now, forKey: "lastAutomaticUpdateAttempt")
@@ -717,6 +720,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.mainMenu = main
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(checkUpdates), !updates.updatesEnabled { return false }
         if pageEngine == .chromium, menuItem.action == #selector(newQuick) { return false }
         if ExtensionManagerWindowController.active != nil || BrowserNativeExtensionManagerWindow.active != nil {
             return [#selector(closeTab),#selector(quit),#selector(about),#selector(manageExtensions)].contains(menuItem.action)
@@ -791,7 +795,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         default: return true
         }
     }
-    @objc func about() { NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "Alcove", .applicationVersion: updates.installedTag + " · Unsigned Preview", .credits: NSAttributedString(string: "An independent, open-source WebKit browser for Mac. Not notarized by Apple.")]) }
+    @objc func about() {
+        let chromium = pageEngine == .chromium
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: chromium ? "Alcove Chromium Preview" : "Alcove", .applicationVersion: updates.installedTag + " · Unsigned Preview", .credits: NSAttributedString(string: chromium ? "An experimental, open-source Chromium browser for Mac. Runtime and distribution remain unqualified." : "An independent, open-source WebKit browser for Mac. Not notarized by Apple.")])
+    }
     @objc func quit() { if !resurfaceQuitChoices() { NSApp.terminate(nil) } }
     @objc func openMain() { openWindow(isPrivate: false) }
     @objc func newBrowserWindow() {
@@ -1011,6 +1018,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if !store.isPrivate && store.savingEnabled { store.presentedPanel = nil; store.onboardingVisible = true }
     }
     @objc func checkUpdates() {
+        guard updates.updatesEnabled else { return }
         let store = primaryForActive(); store.updatesVisible = true
         let channel = UpdateChannel(rawValue: store.preferences.updateChannel ?? "preview") ?? .preview
         Task { await updates.check(channel: channel) }

@@ -54,11 +54,11 @@ struct ChromiumPermissionPageTicket {
         weak var page: ArdiaCoreTab?
         var binding: StoredPageBinding
         var documentEpoch: UInt64 = 0
-        var initialNavigationRequested = false
+        let initialNavigation: ChromiumInitialNavigation
         var backend: ChromiumPageBackend
-        init(source:ChromiumStoredPages,page:ArdiaCoreTab,binding:StoredPageBinding,backend:ChromiumPageBackend,initialNavigationRequested:Bool) {
+        init(source:ChromiumStoredPages,page:ArdiaCoreTab,binding:StoredPageBinding,backend:ChromiumPageBackend,origin:ChromiumInitialNavigation.Origin) {
             self.source = source; self.page = page; self.binding = binding; self.backend = backend
-            self.initialNavigationRequested = initialNavigationRequested
+            self.initialNavigation = ChromiumInitialNavigation(origin:origin)
             super.init()
         }
         private func emit(_ tab:ArdiaCoreTab,_ fields:BrowserPageFields) {
@@ -74,7 +74,7 @@ struct ChromiumPermissionPageTicket {
         func tabDidChangeAudio(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tabDidChangeSecurity(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tabDidCommitDocument(_ tab:ArdiaCoreTab) {
-            guard tab === page else { return }; documentEpoch &+= 1; initialNavigationRequested = true
+            guard tab === page else { return }; documentEpoch &+= 1
             EngineNativeEvents.perform { source?.presentationChanged(); emit(tab,[.title,.address,.state]); source?.refreshRetirements() }
         }
         func tabWillClose(_ tab:ArdiaCoreTab) {
@@ -194,7 +194,8 @@ struct ChromiumPermissionPageTicket {
             presentationChanged(binding:rebound)
         } catch { /* Keep only the weak identity until the next authority change. */ }
     }
-    @discardableResult func bind(tabID:UUID,page:ArdiaCoreTab,in window:ChromiumWindowRuntime) throws -> StoredPageBinding {
+    @discardableResult func bind(tabID:UUID,page:ArdiaCoreTab,in window:ChromiumWindowRuntime,
+                                origin:ChromiumInitialNavigation.Origin = .existingPage) throws -> StoredPageBinding {
         guard hasOwner(window.session.pageBackendOwnerID), let context = window.session.context(for:page),
               let profile = page.profile,
               let backend = ChromiumPageBackend(tab:page,profile:profile,owner:window.session.surface.owner,
@@ -204,10 +205,10 @@ struct ChromiumPermissionPageTicket {
         guard existing == nil || (observation?.source === self && observation?.page === page) else { throw StoredPageError.busy }
         let binding = try table.bind(tabID:tabID,page:page,in:window.session)
         if let old = records[tabID], old !== observation { retire(old) }
-        // An adopted engine page can already have a provisional navigation.
-        // Only our made-ahead blank needs its saved destination loaded here.
+        // An adopted page owns its existing navigation. Only a blank created by
+        // preparePage needs restoration, even when that blank already committed.
         let record = observation ?? Observation(source:self,page:page,binding:binding,backend:backend,
-            initialNavigationRequested:!preparations.contains(tabID) || !page.committedInitial)
+            origin:origin)
         record.binding = binding; record.backend = backend; records[tabID] = record; page.delegate = record
         presentationChanged(binding:binding)
         var fields: BrowserPageFields = [.state,.presentation]
@@ -230,7 +231,7 @@ struct ChromiumPermissionPageTicket {
         // a private window's parent. Never derive that storage key here.
         preparations.insert(tabID); defer { preparations.remove(tabID) }
         guard let page = owner.createBlank(profileID:profileID,foreground:false) else { throw StoredPageError.unavailable }
-        do { return try bind(tabID:tabID,page:page,in:ChromiumWindowRuntime(owner)) }
+        do { return try bind(tabID:tabID,page:page,in:ChromiumWindowRuntime(owner),origin:.hostPlaceholder) }
         catch {
             if !invalidated,application?.engineIsReady == true,owner.phase == .open,
                table.knownTabID(for:page) == nil,owner.context(for:page)?.profileID == profileID {
@@ -260,14 +261,12 @@ struct ChromiumPermissionPageTicket {
               !invalidated,application.engineIsReady,application.authorityVersion == authority,
               records[binding.tabID] === record,record.binding == binding,
               !preparations.contains(binding.tabID),!moves.contains(binding.tabID),pendingMoves[binding.tabID] == nil,
-              retirements[binding.tabID] == nil,validating() else { return false }
+              retirements[binding.tabID] == nil else { return false }
         // No native ownership getter follows the caller's final model fence.
         // Mark before entering the SDK so callbacks cannot reload a restored URL.
-        if onlyIfInitial && record.initialNavigationRequested { return true }
-        record.initialNavigationRequested = true
-        resolved.page.loadURL(url.absoluteString,userInitiated:userInitiated)
-        return !invalidated && application.engineIsReady && application.authorityVersion == authority &&
-            records[binding.tabID] === record && record.binding == binding && isCurrent(binding)
+        return record.initialNavigation.load(onlyIfInitial:onlyIfInitial,validating:validating) {
+            resolved.page.loadURL(url.absoluteString,userInitiated:userInitiated)
+        }
     }
     private func retirementAuthority(_ id:UUID,binding:StoredPageBinding,epoch:UInt64) -> Bool {
         !invalidated && application?.engineIsReady == true && application?.authorityVersion == epoch &&
@@ -358,9 +357,10 @@ struct ChromiumPermissionPageTicket {
         // The public url property is GetVisibleURL, which can be provisional.
         // Persist only the explicitly committed navigation entry, and never let
         // a made-ahead blank erase the saved target before real navigation.
-        let committed = !page.committedInitial ? page.navigationEntries.first { ($0["committed"] as? Bool) == true } : nil
+        let committed = record.initialNavigation.metadata(title:page.title,committedInitial:page.committedInitial,
+                                                         navigationEntries:page.navigationEntries)
         let progress = page.progress
-        let metadata = BrowserPageMetadata(title:page.title,committedURL:committed?["url"] as? String,
+        let metadata = BrowserPageMetadata(title:committed.title,committedURL:committed.committedURL,
                                            favicon:page.favicon,progress:progress.isFinite ? min(1,max(0,progress)) : 0)
         guard isCurrent(resolved.binding), hasOwner(ownerID) else { return nil }
         return BrowserBoundPage(binding:resolved.binding,backend:record.backend,metadata:metadata)

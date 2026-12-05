@@ -88,7 +88,15 @@ def main():
                    verifyOnly=args.verify_only, upstreamCodeExecuted=False, nativeEngineExecuted=False,
                    vendorSignaturesChanged=False)
     if not args.verify_only:
-        (root / 'public-input-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', dir=root, prefix='.public-input-receipt-', delete=False) as stream:
+                temporary = Path(stream.name)
+                json.dump(receipt, stream, indent=2); stream.write('\n')
+            temporary.replace(root / 'public-input-receipt.json')
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
     print(json.dumps(receipt, indent=2))
 
 

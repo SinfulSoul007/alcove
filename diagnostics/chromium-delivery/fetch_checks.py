@@ -2,10 +2,14 @@
 import hashlib
 import http.server
 import importlib.util
+import contextlib
+import io
+import os
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/fetch-chromium-preview-inputs.py'
@@ -75,6 +79,30 @@ class FetchChecks(unittest.TestCase):
         self.assertEqual(len(records), 8)
         self.assertTrue(all(record['url'].startswith(('https://github.com/ardia-browser/ardia/releases/download/engine-659b17962c65/',
                           'https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/')) for record in records))
+
+    def receipt_preserves_link_target(self, symbolic):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cache = root / 'cache'; (cache / 'references').mkdir(parents=True)
+            (cache / 'references/input').write_bytes(b'original')
+            victim = root / 'unrelated'; victim.write_bytes(b'preserve-other-file')
+            receipt = cache / 'public-input-receipt.json'
+            if symbolic: receipt.symlink_to(victim)
+            else: os.link(victim, receipt)
+            record = self.record('http://127.0.0.1:1/unavailable')
+            with patch.object(self.fetcher, 'load_manifest', return_value=[record]), \
+                 patch('sys.argv', [str(SCRIPT), '--destination', str(cache)]), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                self.fetcher.main()
+            self.assertEqual(victim.read_bytes(), b'preserve-other-file', 'Receipt publication truncated an unrelated link target')
+            self.assertFalse(receipt.is_symlink())
+            self.assertNotEqual(receipt.stat().st_ino, victim.stat().st_ino)
+
+    def test_receipt_publication_does_not_follow_existing_symlink(self):
+        self.receipt_preserves_link_target(True)
+
+    def test_receipt_publication_does_not_truncate_existing_hardlink(self):
+        self.receipt_preserves_link_target(False)
 
 
 if __name__ == '__main__':

@@ -16,6 +16,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
+import tempfile
 
 
 FRAMEWORK = 'Chromium Framework.framework'
@@ -67,7 +68,12 @@ def authenticate(path, size, expected):
 
 def archive_inventory(path):
     result = {}
-    with tarfile.open(path, 'r:xz') as archive:
+    if hasattr(path, 'read'):
+        path.seek(0)
+        source = tarfile.open(fileobj=path, mode='r:xz')
+    else:
+        source = tarfile.open(path, 'r:xz')
+    with source as archive:
         for member in archive:
             name = PurePosixPath(member.name)
             require(name.parts and name.parts[0] == FRAMEWORK and not name.is_absolute()
@@ -122,22 +128,49 @@ def inventory(framework):
     return result
 
 
-def stage_framework(archive_path, destination, expected):
+def stage_framework(archive_path, destination, expected=None, pin=None):
     require(not destination.exists() and not destination.is_symlink(), 'Require a fresh framework destination')
-    # Validate all names/parents/links before creating any output. Re-read instead
-    # of trusting a caller-provided inventory or extracting tar paths verbatim.
-    require(archive_inventory(archive_path) == expected, 'Framework archive changed before extraction')
-    destination.mkdir(parents=True)
-    with tarfile.open(archive_path, 'r:xz') as archive:
-        for member in archive:
-            path = destination / member.name
-            if member.isdir():
-                path.mkdir(parents=True, exist_ok=True)
-            elif member.isfile():
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with archive.extractfile(member) as source, path.open('xb') as output:
-                    shutil.copyfileobj(source, output)
-                path.chmod(member.mode & 0o777)
+    size, checksum = pin or (archive_path.stat().st_size, digest(archive_path))
+    # Authenticate an anonymous, private fresh copy. Validation and extraction
+    # share its held descriptor, never reopen the mutable public cache path.
+    with tempfile.TemporaryFile(mode='w+b') as frozen:
+        count = 0; value = hashlib.sha256()
+        with archive_path.open('rb') as source:
+            for block in iter(lambda: source.read(1024 * 1024), b''):
+                count += len(block)
+                require(count <= size, 'Archive snapshot exceeds authenticated size')
+                value.update(block); frozen.write(block)
+        require(count == size and value.hexdigest() == checksum, 'Archive snapshot differs from authenticated pin')
+        frozen.flush()
+        approved = archive_inventory(frozen)
+        require(expected is None or approved == expected, 'Framework archive differs from approved inventory')
+        expected = approved
+        destination.mkdir(parents=True)
+        frozen.seek(0)
+        seen = set()
+        with tarfile.open(fileobj=frozen, mode='r:xz') as archive:
+            for member in archive:
+                require(member.name in approved and member.name not in seen, 'Unapproved/duplicate extraction member')
+                seen.add(member.name); entry = approved[member.name]
+                require(member.mode & 0o777 == entry['mode'], 'Extraction mode differs from approved member')
+                path = destination / member.name
+                if entry['type'] == 'directory':
+                    require(member.isdir(), 'Extraction type differs from approved directory')
+                    path.mkdir(parents=True, exist_ok=True)
+                elif entry['type'] == 'file':
+                    require(member.isfile() and member.size == entry['bytes'], 'Extraction type/size differs from approved file')
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    remaining = entry['bytes']
+                    with archive.extractfile(member) as source, path.open('xb') as output:
+                        while remaining:
+                            block = source.read(min(1024 * 1024, remaining))
+                            require(bool(block), 'Truncated approved archive member')
+                            output.write(block); remaining -= len(block)
+                        require(not source.read(1), 'Approved archive member exceeds size')
+                    path.chmod(entry['mode'])
+                else:
+                    require(member.issym() and member.linkname == entry['target'], 'Extraction link differs from approved member')
+        require(seen == set(approved), 'Extraction omitted approved members')
     for name, entry in expected.items():
         if entry['type'] == 'link':
             path = destination / name
@@ -147,6 +180,7 @@ def stage_framework(archive_path, destination, expected):
         if entry['type'] == 'directory':
             (destination / name).chmod(entry['mode'])
     require(inventory(destination / FRAMEWORK) == expected, 'Staged framework differs from archive')
+    return expected
 
 
 def inspect(command):
@@ -208,8 +242,6 @@ def main():
     for name, (size, expected) in INPUTS.items():
         authenticate(engine_inputs / name, size, expected)
     archive = engine_inputs / 'ArdiaCore-659b17962c65.tar.xz'
-    expected_framework = archive_inventory(archive)
-    require(len(expected_framework) == 531, 'Pinned engine inventory has changed')
     sdk = args.sdk.resolve(strict=True) if args.sdk else Path(subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip())
     require(sdk.is_dir(), 'Missing installed macOS SDK')
     entry = root / 'Sources/ChromiumPreview/main.swift'
@@ -235,7 +267,8 @@ def main():
     app = output / 'AlcoveChromiumPreview.app'
     macos = app / 'Contents/MacOS'; macos.mkdir(parents=True)
     framework_parent = app / 'Contents/Frameworks'
-    stage_framework(archive, framework_parent, expected_framework)
+    expected_framework = stage_framework(archive, framework_parent, pin=INPUTS['ArdiaCore-659b17962c65.tar.xz'])
+    require(len(expected_framework) == 531, 'Pinned engine inventory has changed')
     image = framework_parent / FRAMEWORK / 'Versions' / VERSION / 'Chromium Framework'
     require(digest(image) == IMAGE_SHA256, 'Staged native engine image differs from pin')
     flags = ['-sdk', str(sdk), '-module-cache-path', str(build / 'cache'), '-target', 'arm64-apple-macosx14.0']
