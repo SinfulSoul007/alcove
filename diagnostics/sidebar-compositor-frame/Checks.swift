@@ -162,6 +162,8 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
     private(set) var updates: Int { get { compositor?.updates ?? savedUpdates } set { savedUpdates = newValue } }
     private(set) var completionSource: String? { get { compositor?.completionSource ?? savedCompletionSource } set { savedCompletionSource = newValue } }
     private(set) var completionElapsed: Double? { get { compositor?.completionElapsed ?? savedCompletionElapsed } set { savedCompletionElapsed = newValue } }
+    private var controlPlacements: [[String:Any]] = []
+    var placements: [[String:Any]] { compositor?.placements ?? controlPlacements }
     var preparationMs: Double { compositor?.preparationMs ?? -1 }
     var liveSizeChanges: Int { compositor?.liveSizeChanges ?? 0 }
     var physicalRequests: Int { compositor?.physicalRequests ?? 0 }
@@ -215,6 +217,11 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
         let height = max(0, root.bounds.height - 40)
         web.frame = NSRect(x: x, y: 8, width: width, height: height)
         header.frame = NSRect(x: x, y: 8 + height, width: width, height: 24)
+        if controlPlacements.count < 128 {
+            controlPlacements.append(["time":CACurrentMediaTime(),"liveFrame":NSStringFromRect(web.frame),
+                "liveBounds":NSStringFromRect(web.bounds),"visibleRect":NSStringFromRect(web.visibleRect),
+                "windowRect":NSStringFromRect(web.convert(web.bounds,to:nil))])
+        }
     }
     func prewarm() async -> [String:Any] {
         guard driver == .compositorFrame, let scope = scopeProvider?(), let source = web.superview else { return ["applicable":false] }
@@ -233,7 +240,7 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
             return
         }
         let target: CGFloat = pinned ? 0 : 1
-        cancel(); updates = 0; completionSource = nil; completionElapsed = nil
+        cancel(); controlPlacements = []; updates = 0; completionSource = nil; completionElapsed = nil
         from = position; to = target; startedAt = CACurrentMediaTime()
         guard let ticket = clock.request(from: Double(from), to: Double(to), start: startedAt, duration: 0.28) else { return }
         clockTicket = ticket
@@ -309,9 +316,9 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
         <!doctype html><meta charset="utf-8"><title>Owned sidebar motion</title>
         <style>html,body{margin:0;min-height:3000px;background:#18cd78;font:18px system-ui}input{margin:24px}</style>
         <input id="draft" value="Initial"><canvas id="live" width="100" height="24"></canvas>
-        <script>window.motionToken=Date.now().toString(36)+Math.random().toString(36);window.ticks=0;
+        <script>window.motionToken=Date.now().toString(36)+Math.random().toString(36);window.ticks=0;window.viewportEvents=[];window.viewportOverflow=false;
         const ctx=document.getElementById('live').getContext('2d');
-        function tick(){ticks++;ctx.fillStyle=ticks%2?'black':'white';ctx.fillRect(0,0,100,24);requestAnimationFrame(tick)}tick();</script>
+        function tick(){ticks++;const last=viewportEvents.at(-1);if(!last||last.width!==innerWidth||last.height!==innerHeight){if(viewportEvents.length<256)viewportEvents.push({width:innerWidth,height:innerHeight,time:performance.now()});else viewportOverflow=true}ctx.fillStyle=ticks%2?'black':'white';ctx.fillRect(0,0,100,24);requestAnimationFrame(tick)}tick();</script>
         """, baseURL: nil)
         try await eventually("owned document") {
             guard !web.isLoading, web.window === window else { return false }
@@ -323,7 +330,7 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
         if pattern == "pattern" {
             _ = try await web.evaluateJavaScript("""
             (()=>{const band=document.createElement('div');band.id='responsivePattern';
-            band.style.cssText='position:fixed;top:96px;height:64px;left:0;right:0;background:repeating-linear-gradient(90deg,#eed844 0px,#eed844 12px,#5799dd 12px,#5799dd 24px);z-index:1;pointer-events:none';
+            band.style.cssText='position:fixed;top:96px;height:64px;left:0;right:0;background:repeating-linear-gradient(90deg,#c8c078 0px,#c8c078 12px,#78b0c8 12px,#78b0c8 24px);z-index:1;pointer-events:none';
             document.body.append(band);return true})()
             """)
         }
@@ -404,6 +411,8 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
         var driverUpdates: [String:Int] = [:]
         var driverCompletions: [String:String] = [:]
         var driverElapsed: [String:Double] = [:]
+        var documentObservations: [[String:Any]] = []
+        var placementRecords: [String:[[String:Any]]] = [:]
         var preparationMs: [String:Double] = [:], liveSizeChanges: [String:Int] = [:], physicalRequests: [String:Int] = [:], fallbacks: [String:Bool] = [:]
         let geometrySamplingEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_GEOMETRY"] != "off"
         let geometryTask = Task { @MainActor in
@@ -466,7 +475,8 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
             }
             check(abs(rect.minX - expected.x) <= 1 && abs(rect.width - expected.width) <= 1,
                   "\(name) reaches the literal native origin and width for \(mode.rawValue)")
-            let state = try await web.evaluateJavaScript("({token:motionToken,ticks,draft:document.querySelector('#draft').value,dirty:document.querySelector('#draft').value!==document.querySelector('#draft').defaultValue})") as? [String: Any]
+            let state = try await web.evaluateJavaScript("({token:motionToken,ticks,viewportEvents,viewportOverflow,draft:document.querySelector('#draft').value,dirty:document.querySelector('#draft').value!==document.querySelector('#draft').defaultValue})") as? [String: Any]
+            if let state { documentObservations.append(["phase":name,"state":state]); placementRecords[name] = nativeMotion.placements }
             check(state?["token"] as? String == token && state?["draft"] as? String == "Actual unsaved draft" && state?["dirty"] as? Bool == true && (state?["ticks"] as? Int ?? -1) > initialTicks, "\(name) retains the original live document and unsaved draft")
         }
         try await stream.stopCapture()
@@ -592,7 +602,7 @@ private enum MotionDriver: String { case perTick = "per-tick", displayClock = "d
             "width": $0.width, "height": $0.height] as [String: Any] }
         try JSONSerialization.data(withJSONObject: paintFrames, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("paint-frames.json"), options: .atomic)
-        let record: [String: Any] = ["checks": checks, "failures": failures, "allRecordedFramesRetained": true, "retainedStreamFrames": measured.count, "mode": mode.rawValue, "driver": driver.rawValue, "curve": "linear", "duration": 0.28, "webkitVersion": Bundle(for: WKWebView.self).infoDictionary?["CFBundleVersion"] as? String ?? "unknown", "geometrySamplingEnabled": geometrySamplingEnabled, "driverUpdates": driverUpdates, "driverCompletions": driverCompletions, "driverElapsed": driverElapsed, "preparationMs": preparationMs, "liveSizeChanges": liveSizeChanges, "physicalRequests": physicalRequests, "fallbacks": fallbacks, "warmup": warmup, "pattern": pattern, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Minimal public AppKit/WKWebView per-tick control versus one old rendered frame over the final-size live viewport. Fresh nonpersistent owned page; fixture scope IDs are not real BrowserStore authority. Both0.28s linear, same600px compositor stream and unchanged literal marker predicates; responsive pattern is additional. Warmup is separately timed and discarded. No production/private-profile/native-engine or performance qualification."]
+        let record: [String: Any] = ["checks": checks, "failures": failures, "allRecordedFramesRetained": true, "retainedStreamFrames": measured.count, "mode": mode.rawValue, "driver": driver.rawValue, "curve": "linear", "duration": 0.28, "webkitVersion": Bundle(for: WKWebView.self).infoDictionary?["CFBundleVersion"] as? String ?? "unknown", "geometrySamplingEnabled": geometrySamplingEnabled, "driverUpdates": driverUpdates, "driverCompletions": driverCompletions, "driverElapsed": driverElapsed, "preparationMs": preparationMs, "liveSizeChanges": liveSizeChanges, "physicalRequests": physicalRequests, "fallbacks": fallbacks, "warmup": warmup, "documentObservations":documentObservations,"placements":placementRecords,"pattern": pattern, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Minimal public AppKit/WKWebView per-tick control versus one old rendered frame over the final-size live viewport. Fresh nonpersistent owned page; fixture scope IDs are not real BrowserStore authority. Both0.28s linear, same600px compositor stream and unchanged literal marker predicates; responsive pattern is additional. Warmup is separately timed and discarded. No production/private-profile/native-engine or performance qualification."]
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("motion.json"), options: .atomic)
         print("SIDEBAR_MOTION_METRICS", String(data: try JSONSerialization.data(withJSONObject: metrics), encoding: .utf8)!)
         print("Sidebar compositor checks: \(checks) checked, \(failures) failed")

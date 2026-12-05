@@ -9,6 +9,7 @@ import ScreenCaptureKit
     static func capture(_ source: NSView, _ scope: FrameScope, _ rect: CGRect,
                         _ completion: @escaping @MainActor (CGImage?) -> Void) -> Bool {
         guard #available(macOS 14.4, *), let lease = gate.acquire() else { return false }
+        let began = CACurrentMediaTime()
         Task { @MainActor [weak source] in
             let image: CGImage?
             do {
@@ -17,6 +18,7 @@ import ScreenCaptureKit
             } catch { image = nil }
             // No shared state writes after calling external completion code.
             gate.release(lease)
+            print("OWN_FRAME_CAPTURE_MS",(CACurrentMediaTime()-began)*1000,"valid",image != nil)
             completion(image)
         }
         return true
@@ -90,6 +92,7 @@ import ScreenCaptureKit
     private var observers: [NSObjectProtocol] = []
     private var invalidated = false
     private var revision = UUID()
+    private(set) var placements: [[String:Any]] = []
     private(set) var updates = 0
     private(set) var liveSizeChanges = 0
     private(set) var physicalRequests = 0
@@ -139,7 +142,7 @@ import ScreenCaptureKit
     }
     func request(to destination: CGRect, reducedMotion: Bool? = nil) {
         cancel(settle: false)
-        updates = 0; liveSizeChanges = 0; physicalRequests = 0; preparationMs = -1
+        placements = []; updates = 0; liveSizeChanges = 0; physicalRequests = 0; preparationMs = -1
         completionSource = nil; completionElapsed = nil; fallback = false
         guard !invalidated, let scope = context(), root.window?.windowNumber == scope.windowID else { return }
         let from = viewportRect
@@ -250,6 +253,11 @@ import ScreenCaptureKit
             if let old { oldView.setFrameOrigin(clip.convert(old.origin, from: nil)) }
         }
         guard revision == operation else { return }
+        if placements.count < 128 {
+            placements.append(["time":now(),"clip":NSStringFromRect(rect),"liveFrame":NSStringFromRect(web.frame),
+                "liveBounds":NSStringFromRect(web.bounds),"visibleRect":NSStringFromRect(web.visibleRect),
+                "windowRect":NSStringFromRect(web.convert(web.bounds,to:nil))])
+        }
         placement(rect)
     }
     private func stopDisplay() { link?.invalidate(); link = nil }
