@@ -77,8 +77,10 @@ import BrowserCore
             if let managerIndex{menu?.performActionForItem(at:managerIndex);menu?.performActionForItem(at:managerIndex)}
             check(route.managerOpens==1 && route.managerProfiles==[route.stores[index].activeProfileID],"Toolbar fallback consumes one original-profile manager action")
         }
-        let policy=Fixture(try catalog(modifiable:false));policy.start();policy.model.perform(.setPinned(id,true));policy.flush()
-        check(policy.mutations==[.setPinned(id,true)] && policy.model.canPin(policy.catalog.entries[0]) && !policy.model.canModify(policy.catalog.entries[0]),"Policy-installed extension pinning stays separate from modify controls")
+        let policy=Fixture(try catalog(modifiable:false));policy.start()
+        let pinOnly=policy.model.canPin(policy.catalog.entries[0]) && !policy.model.canModify(policy.catalog.entries[0])
+        policy.model.perform(.setPinned(id,true));policy.flush()
+        check(pinOnly && policy.mutations==[.setPinned(id,true)] && !policy.model.canPin(policy.catalog.entries[0]),"Policy-installed extension pinning stays separate from modify controls")
         let transient=Fixture(try catalog());let authority=EngineExtensionManagementLifetime(cachedCurrent:{[weak transient] in transient?.valid==true});transient.lifetime=authority;transient.start()
         var pendingApproval:(@MainActor(Bool)->Void)?
         transient.model.requestRemoval(id,confirm:{_,answer in pendingApproval=answer;return {}})
