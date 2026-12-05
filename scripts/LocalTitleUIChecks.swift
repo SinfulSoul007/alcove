@@ -40,17 +40,17 @@ import CryptoKit
             window.isReleasedWhenClosed = false; window.contentView = host; windows.append(window)
             host.layoutSubtreeIfNeeded(); return host
         }
-        func elements(_ root: Any) -> [any NSAccessibilityProtocol] {
-            var result: [any NSAccessibilityProtocol] = [], visited: Set<ObjectIdentifier> = []
+        func elements(_ root: Any) -> [AnyObject] {
+            var result: [AnyObject] = [], visited: Set<ObjectIdentifier> = []
             func walk(_ value: Any) {
-                guard result.count < 3000, let ax = value as? any NSAccessibilityProtocol,
-                      visited.insert(ObjectIdentifier(ax as AnyObject)).inserted else { return }
-                result.append(ax); (ax.accessibilityChildren() ?? []).forEach(walk)
+                let ax = value as AnyObject
+                guard result.count < 3000, visited.insert(ObjectIdentifier(ax)).inserted else { return }
+                result.append(ax); (ax.accessibilityChildren?() ?? []).forEach(walk)
             }
             walk(root); return result
         }
-        func element(_ id: String, in host: NSView) -> (any NSAccessibilityProtocol)? {
-            elements(host).first { $0.accessibilityIdentifier() == id }
+        func element(_ id: String, in host: NSView) -> AnyObject? {
+            elements(host).first { $0.accessibilityIdentifier?() == id }
         }
         func snapshot(_ host: NSView, _ name: String) throws {
             guard let path = ProcessInfo.processInfo.environment["ALCOVE_TITLE_UI_RENDER_DIR"] else { return }
@@ -70,9 +70,10 @@ import CryptoKit
         await settle()
         func traceAccessibility(_ phase: String) {
             let rows = elements(settings)
+            print("AX_RAW_CHILDREN", (settings.accessibilityChildren() ?? []).map { String(describing: type(of: $0)) })
             print("AX_DIAGNOSTIC", phase, "root", String(describing: type(of: settings)), "windowVisible", settings.window?.isVisible == true, "rows", rows.count)
             for row in rows.prefix(80) {
-                print("AX_ROW", String(describing: type(of: row)), "role", row.accessibilityRole()?.rawValue ?? "nil", "id", row.accessibilityIdentifier() ?? "nil", "label", row.accessibilityLabel() ?? "nil")
+                print("AX_ROW", String(describing: type(of: row)), "role", row.accessibilityRole?()?.rawValue ?? "nil", "id", row.accessibilityIdentifier?() ?? "nil", "label", row.accessibilityLabel?() ?? "nil")
             }
         }
         traceAccessibility("offscreen-prohibited")
@@ -90,8 +91,8 @@ import CryptoKit
         }
         let toggleID = "local-title-tidy-toggle"
         check(element(toggleID, in: settings) != nil && !store.localTitleTidyEnabled, "Settings exposes an initially off title-cleanup opt-in")
-        check(element(toggleID, in: settings)?.isAccessibilityEnabled() == true, "An available local model permits enabling the actual checkbox")
-        _ = element(toggleID, in: settings)?.accessibilityPerformPress(); await settle()
+        check(element(toggleID, in: settings)?.isAccessibilityEnabled?() == true, "An available local model permits enabling the actual checkbox")
+        _ = element(toggleID, in: settings)?.accessibilityPerformPress?(); await settle()
         check(store.localTitleTidyEnabled, "Pressing the Settings checkbox changes the real stored preference")
         try snapshot(settings, "available-enabled")
         let id = add("pin"); store.togglePin(id)
@@ -103,7 +104,7 @@ import CryptoKit
         await settle()
         check(element("restore-original-pinned-title", in: undo) != nil, "A tidied pin exposes the same restore action used by sidebar menus")
         try snapshot(undo, "restore-action")
-        _ = element("restore-original-pinned-title", in: undo)?.accessibilityPerformPress(); await settle()
+        _ = element("restore-original-pinned-title", in: undo)?.accessibilityPerformPress?(); await settle()
         check(store.tab(id)?.pinnedTitle == "A complete guide to Swift concurrency pin" && store.tab(id)?.originalPinnedTitle == nil, "Pressing Restore Original Tab Title restores and consumes the saved name")
         check(element("restore-original-pinned-title", in: undo) == nil, "The restore action disappears once its saved name is consumed")
         store.update(id) { $0.pinnedTitle = "Swift Guide"; $0.originalPinnedTitle = "Original saved name"; $0.customTitle = "My work" }
@@ -115,19 +116,19 @@ import CryptoKit
         let favorite = add("favorite"); store.toggleFavorite(favorite)
         _ = await wait { store.tab(favorite)?.pinnedTitle == "Swift Guide" }
         let favoriteUndo = mount(LocalTitleRestoreAction(store: store, tabID: favorite), size: NSSize(width: 320, height: 50))
-        await settle(); _ = element("restore-original-pinned-title", in: favoriteUndo)?.accessibilityPerformPress(); await settle()
+        await settle(); _ = element("restore-original-pinned-title", in: favoriteUndo)?.accessibilityPerformPress?(); await settle()
         check(store.tab(favorite)?.pinnedTitle == "A complete guide to Swift concurrency favorite" && store.favorites.first(where: { $0.id == favorite })?.originalPinnedTitle == nil, "The Favorite restore control updates the tab and its saved shelf together")
         model.ready = false
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp); await settle()
-        check(element(toggleID, in: settings)?.isAccessibilityEnabled() == true, "A previously enabled setting can still be disabled when the model becomes unavailable")
-        _ = element(toggleID, in: settings)?.accessibilityPerformPress(); await settle()
+        check(element(toggleID, in: settings)?.isAccessibilityEnabled?() == true, "A previously enabled setting can still be disabled when the model becomes unavailable")
+        _ = element(toggleID, in: settings)?.accessibilityPerformPress?(); await settle()
         check(!store.localTitleTidyEnabled, "The unavailable-state checkbox still switches an enabled preference off")
-        check(element(toggleID, in: settings)?.isAccessibilityEnabled() == false, "An unavailable model prevents new opt-in attempts")
+        check(element(toggleID, in: settings)?.isAccessibilityEnabled?() == false, "An unavailable model prevents new opt-in attempts")
         check(element("local-title-tidy-status", in: settings) != nil, "Settings exposes an availability explanation for assistive technology")
         try snapshot(settings, "unavailable-disabled")
         model.ready = true
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp); await settle()
-        _ = element(toggleID, in: settings)?.accessibilityPerformPress(); await settle()
+        _ = element(toggleID, in: settings)?.accessibilityPerformPress?(); await settle()
         check(store.localTitleTidyEnabled, "Returning to Settings refreshes model availability and permits opting in")
         model.fails = true
         let failed = add("error"); store.togglePin(failed); await settle()
@@ -141,7 +142,7 @@ import CryptoKit
         let original = try Data(contentsOf: saved)
         try FileManager.default.createDirectory(at: normal.sessionURL, withIntermediateDirectories: false)
         let failedSettings = mount(SettingsPanel(store: normal), size: NSSize(width: 600, height: 620))
-        await settle(); _ = element(toggleID, in: failedSettings)?.accessibilityPerformPress(); await settle()
+        await settle(); _ = element(toggleID, in: failedSettings)?.accessibilityPerformPress?(); await settle()
         check(!normal.localTitleTidyEnabled && normal.message != nil, "A Settings write error leaves opt-in off and reports the failure")
         check(try Data(contentsOf: saved) == original, "A failed Settings save preserves the existing encrypted document")
         print("Local title UI checks: \(checks) checked, \(failures) failed")

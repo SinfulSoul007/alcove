@@ -116,7 +116,6 @@ struct BrowserSidebar: View {
                                 .onDrag { store.beginSidebarTabDrag(tab.id) }.contextMenu {
                                     PinnedAddressMenu(store: store, tabID: tab.id, actions: actions)
                                     Button("Rename Tab…") { store.requestRenameSidebarTab(tab.id) }.disabled(!store.canModifyLocalMetadata)
-                                    LocalTitleRestoreAction(store: store, tabID: tab.id)
                                     if tab.customTitle != nil {
                                         Button("Restore Tab Name") { store.restoreSidebarTabName(tab.id) }.disabled(!store.canModifyLocalMetadata)
                                     }

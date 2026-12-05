@@ -407,7 +407,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         self.pageEngine = inheritedEngine ?? pageEngine ?? .webKit
         self.windowGroup = windowGroup
         self.websiteProtection = websiteProtection ?? windowGroup?.root?.websiteProtection ?? .shared
-        self.localTitleGenerator = localTitleGenerator ?? windowGroup?.root?.localTitleGenerator ?? SystemLocalTitleGenerator()
+        self.localTitleGenerator = localTitleGenerator ?? windowGroup?.root?.localTitleGenerator ?? UnavailableLocalTitleGenerator()
         self.localTitleScheduler = localTitleScheduler ?? windowGroup?.root?.localTitleScheduler ?? .shared
         self.metadataKeyAccess = metadataKeyAccess ?? .shared
         privateDataStore = isPrivate && self.pageEngine == .webKit ? .nonPersistent() : nil
