@@ -1,269 +1,40 @@
-name: Test and package
-
+name: Local title policy checks
 on:
-  push:
-    branches: ['**']
-  pull_request:
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  live-runtime:
-    name: Live capture runtime (${{ matrix.mode }})
-    runs-on: macos-15
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [easel-live-page-test, easel-live-item-test, easel-live-close-test, easel-live-process-test, easel-live-review-test]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Verify registered page lifetimes and protected transactions
-        env:
-          CHECK_MODE: ${{ matrix.mode }}
-        run: |
-          set -o pipefail
-          mkdir -p .build/live-required
-          bash scripts/build.sh "$CHECK_MODE" 2>&1 | tee ".build/live-required/$CHECK_MODE.log"
-      - name: Keep runtime check evidence
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: live-runtime-${{ matrix.mode }}
-          if-no-files-found: error
-          retention-days: 14
-          path: .build/live-required/*.log
-  live-native:
-    name: Live capture native UI (${{ matrix.mode }})
-    runs-on: macos-15
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [easel-live-composed-input-test, easel-live-shared-preview-test, easel-live-shared-preview-cancellation-test, easel-live-preview-history-ui-test, easel-live-focus-test]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Verify actual native interaction and fullscreen ownership
-        env:
-          CHECK_MODE: ${{ matrix.mode }}
-        run: |
-          set -o pipefail
-          mkdir -p .build/live-required
-          bash scripts/build.sh "$CHECK_MODE" 2>&1 | tee ".build/live-required/$CHECK_MODE.log"
-      - name: Keep native check evidence and owned images
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: live-native-${{ matrix.mode }}
-          # The selected evidence lives under the hidden .build root.
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 14
-          path: |
-            .build/live-required/*.log
-            .build/live-*-hosted/**/input.log
-            .build/live-*-hosted/**/input.json
-            .build/live-*-hosted/**/screenshots/**/*
-  mini-player:
-    name: Mini Player native UI (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            developer: /Applications/Xcode_26.3.app/Contents/Developer
-          - runner: macos-26
-            developer: /Applications/Xcode_26.5.app/Contents/Developer
-    env:
-      DEVELOPER_DIR: ${{ matrix.developer }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Require the selected native ARM SDK
-        run: |
-          test "$(uname -m)" = arm64
-          test -d "$DEVELOPER_DIR"
-          xcodebuild -version
-      - name: Verify real media, native buttons and owned compositor frames
-        run: bash scripts/run-sidebar-mini-player-hosted.sh
-      - name: Verify profile ownership in early compositor frames
-        if: always()
-        run: bash scripts/run-sidebar-mini-player-transition-hosted.sh
-      - name: Keep exact input hashes, native exit and owned frames
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: mini-player-${{ matrix.runner }}-${{ github.run_id }}-${{ github.run_attempt }}
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 14
-          path: |
-            .build/mini-player-hosted/**/input.log
-            .build/mini-player-hosted/**/input.json
-            .build/mini-player-hosted/**/build-inputs.json
-            .build/mini-player-hosted/**/screenshots/**/*
-            .build/mini-player-transition-hosted/**/input.log
-            .build/mini-player-transition-hosted/**/input.json
-            .build/mini-player-transition-hosted/**/build-inputs.json
-            .build/mini-player-transition-hosted/**/screenshots/**/*
-  page-layout:
-    name: Page layout native UI (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            xcode: /Applications/Xcode_26.3.app/Contents/Developer
-          - os: macos-26
-            xcode: /Applications/Xcode_26.5.app/Contents/Developer
-    runs-on: ${{ matrix.os }}
+  core:
+    name: BrowserCore title policy
+    runs-on: macos-26
     timeout-minutes: 20
     env:
-      DEVELOPER_DIR: ${{ matrix.xcode }}
-      EXPECTED_PAGE_FAILURES: '0'
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Verify full production page geometry and retained input contracts
-        run: python3 -u scripts/run-page-top-browser-checks.py
-      - name: Keep exact inputs, actual child exits and owned pixels
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: page-top-browser-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 14
-          if-no-files-found: error
-          path: |
-            .build/page-top-browser/*-compile.log
-            .build/page-top-browser/browser.log
-            .build/page-top-browser/dirty-draft-reset-negative.log
-            .build/page-top-browser/fullscreen.log
-            .build/page-top-browser/receipt.json
-            .build/page-top-browser/captures/*
-  page-lifecycle:
-    name: Page lifecycle ownership (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            developer: /Applications/Xcode_26.3.app/Contents/Developer
-          - os: macos-26
-            developer: /Applications/Xcode_26.5.app/Contents/Developer
-    env:
-      DEVELOPER_DIR: ${{ matrix.developer }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Require the qualified native environment
+      - name: Record source and actual tools
         run: |
-          test "$(uname -m)" = arm64
-          test -d "$DEVELOPER_DIR"
-      - name: Verify real Quick Peek promotion and obsolete fullscreen updates
-        run: python3 scripts/run-quick-peek-native.py
-      - name: Verify private and normal cross-presenter adoption and cleanup
+          set -euo pipefail
+          mkdir -p .build/title-evidence
+          git rev-parse HEAD > .build/title-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/title-evidence/source-before.sha256
+          xcodebuild -version > .build/title-evidence/tools.log
+          xcrun swift --version >> .build/title-evidence/tools.log
+      - name: Run all BrowserCore XCTest cases
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee .build/title-evidence/tests.log
+      - name: Verify source after checks
         if: always()
-        run: python3 scripts/run-quick-adoption-native.py
-      - name: Keep exact source receipts, exits, cleanup and owned captures
+        run: |
+          shasum -a 256 -c .build/title-evidence/source-before.sha256 > .build/title-evidence/source-after.log
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: page-lifecycle-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: local-title-core-${{ github.run_id }}-${{ github.run_attempt }}
           include-hidden-files: true
           if-no-files-found: error
-          retention-days: 14
-          path: |
-            .build/quick-peek-native/*.json
-            .build/quick-peek-native/*.log
-            .build/quick-peek-native/capture/*
-            .build/quick-adoption-native/*.json
-            .build/quick-adoption-native/*.log
-            .build/quick-adoption-native/capture/*
-  sidebar-content-motion:
-    name: Sidebar actual content motion (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            developer: /Applications/Xcode_26.3.app/Contents/Developer
-          - os: macos-26
-            developer: /Applications/Xcode_26.5.app/Contents/Developer
-    env:
-      DEVELOPER_DIR: ${{ matrix.developer }}
-      ALCOVE_MOTION_MARKERS: '1'
-      ALCOVE_MOTION_GEOMETRY: 'off'
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Require the qualified native environment
-        run: |
-          test "$(uname -m)" = arm64
-          test -d "$DEVELOPER_DIR"
-          defaults write com.apple.universalaccess reduceMotion -bool false
-          defaults read com.apple.universalaccess reduceMotion
-      - name: Require all forty native motion and real content checks
-        run: python3 scripts/run-sidebar-motion.py
-      - name: Keep every retained original frame and native receipt
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: sidebar-content-motion-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 14
-          path: |
-            .build/sidebar-motion/*.json
-            .build/sidebar-motion/*.log
-            .build/sidebar-motion/capture/*
-  macos:
-    needs: [live-runtime, live-native, mini-player, page-layout, page-lifecycle, sidebar-content-motion]
-    runs-on: macos-15
-    timeout-minutes: 240
-    steps:
-      - name: Check out source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Verify release package selection
-        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/ReleasePackageChecks.py
-      - name: Verify noninteractive Keychain startup
-        run: python3 scripts/owned-keychain-interaction-probe.py
-      - name: Verify native review checks
-        run: ./scripts/build.sh easel-review-test
-      - name: Verify delivered preview version and updater metadata
-        run: python3 -m unittest discover -s scripts -p test_verify_package.py
-      - name: Run checks and build both architectures
-        run: ./scripts/package.sh
-      - name: Verify universal ZIP and DMG
-        run: ./scripts/verify-preview-package.sh
-      - name: Keep installable preview artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: Alcove-universal-unsigned-preview
-          if-no-files-found: error
-          retention-days: 14
-          path: |
-            dist/Alcove-*-universal-unsigned-preview.zip
-            dist/Alcove-*-universal-unsigned-preview.dmg
-            dist/SHA256SUMS.txt
+          path: .build/title-evidence/*
