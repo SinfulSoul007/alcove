@@ -1,9 +1,10 @@
 # Chromium preview entry and package route
 
-The retained app/package hashes below describe the earlier build. They predate
-the material review fixes to updater eligibility, incoming links, archive
-snapshot extraction and receipt publication. They are retained evidence of
-that source checkpoint, not proof that the current source has been packaged.
+The current package is retained at the task workspace's
+`work/chromium-review-fix-integration/final-package/AlcoveChromiumPreview.app`.
+It contains the material review fixes described below and is bound to source
+`cd1c71694fecf2dbdd84dbba7146738617a8ee75`. This is compile/link/package evidence;
+the actual Chromium app remains unexecuted and unsealed.
 
 The Chromium backend now has a dedicated executable entry and an offline app
 packaging route. `Sources/ChromiumPreview/main.swift` composes the existing
@@ -73,9 +74,54 @@ The experimental iteration defaults to `-Onone -whole-module-optimization`;
 `--optimize` selects `-O`. The receipt explicitly records the build as
 unqualified for performance and release.
 
-## Verification scope
+## Current package and qualified checks
 
-The four Python checks exercise real temporary tar archives and files. They
+Both current compiler/link commands exited 0 with empty logs. Independent
+binding matched all 285 frozen inputs and the complete membership of 259 Swift
+files to source `cd1c71694fecf2dbdd84dbba7146738617a8ee75`. The package preserves
+all 531 original framework members and the inventory for 16 native images.
+Its owner SHA256 is
+`64ed65e9591df88c72ff78c36fed64b928a82461a8bba39ae59864592821844f`.
+The local `receipt.json`, neighboring `delivery-check.json`,
+`final-source-git-binding.json` and `parent-independent-binding.json` retain
+the exact build/source linkage. The owner hash was independently rechecked
+against the actual executable.
+
+[Qualified CI run 47579189399](https://github.com/SinfulSoul007/alcove/actions/runs/47579189399)
+finished with all seven jobs successful. Its authenticated results are:
+
+| Verification | Result |
+| --- | --- |
+| Native URL navigation controller | 48 checks, 0 failures |
+| Incoming-link controller | 7 checks, 0 failures |
+| Native extension installation controls | 15 checks, 0 failures |
+| Native extension manager | 36 checks, 0 failures |
+| Stored-page/application integration | 361 checks, 0 failures |
+| Four Foundation policy modes | 65 assertions, 0 failures |
+| BrowserCore XCTest | 16 tests, 0 failures |
+| Required Linux packaging/bootstrap | 11 tests, 0 failures |
+
+The Foundation modes cover configuration 15, updater 5, installation 30 and
+initial navigation 15. Repeated policy jobs are not additional coverage, and no
+cumulative unique-coverage total is asserted. All five native fixtures matched
+source `cd1c71694fecf2dbdd84dbba7146738617a8ee75` and all 841 tracked inputs
+before and after execution. Their external boundaries are controlled; the
+vendor Chromium engine is absent from these runs.
+
+The incoming artifact 15956994811 was authenticated with ZIP SHA256
+`488cefc50f15db1b71f04ca62b08013612b3b4bece1a24002587b571e468723f`;
+URL navigation artifact 15956929176 has ZIP SHA256
+`ea9037b240bf1955527f3888f2753db19fe69c169da7dc9ca1c6eb2d46436e4a`.
+These fixture, source and packaging results do not close the remaining engine
+runtime, original-uBlock, signing or release gates below.
+
+Strict bundle verification still exits 1/unsealed as expected. The build uses
+`-Onone`, and no signatures, runtime protections or vendor bytes were changed.
+No Chromium executable was launched.
+
+## Earlier verification checkpoints
+
+The initial four Python checks exercise real temporary tar archives and files. They
 cover unchanged bytes/modes/internal links, traversal and escaping-link
 rejection, duplicate entries and non-directory parents, existing-destination
 protection, and equal-size input tampering. They first failed because the
@@ -120,7 +166,7 @@ The retained checkpoint lives under the task workspace's
 predating final native URL persistence and initial profile-readiness work;
 it must not be represented as that work's GREEN result or runtime evidence.
 
-The final package from frozen source is retained separately at
+The earlier package from frozen source is retained separately at
 `work/chromium-preview-delivery-final-20261205/AlcoveChromiumPreview.app`.
 Both compiler/link commands exited 0 with empty logs. Its 278 frozen source/resource
 inputs still matched the working checkout after compilation; independent
@@ -131,7 +177,7 @@ navigation and actual local extension installation, and the real SDK
 unchanged. These are compile/link/package results; qualified behavior checks
 and actual engine runtime evidence remain separate.
 
-The final owner's SHA256 is
+That earlier owner's SHA256 is
 `99ac9247f52675c47fa3c7e9b037beea4cc60a50c97a22b3f64f45e6fb70d060`.
 Its `receipt.json`, independent `delivery-check.json`, and the neighboring
 `chromium-preview-delivery-final-source-20261205/source-snapshot.json` retain
@@ -139,7 +185,7 @@ the exact source, output, dependency, role and signature evidence. Strict
 bundle verification still exits 1/unsealed as expected; no signature was
 changed and no Chromium executable was launched.
 
-## Material review fixes in progress
+## Material review fixes
 
 The updater regression produced four real failures in five Foundation checks:
 a supposedly disabled preview fetched the WebKit catalog and offered its
@@ -162,7 +208,19 @@ descriptor extraction, preserving all 531 members and its original image hash.
 The incoming-link controller fixture runs only in qualified disposable native
 CI. Its controlled boundary supplies windows/pages while production
 AppDelegate, owner, routing, persistence and startup queue execute normally.
-Its observed runtime RED/GREEN and final package refresh remain separate work.
+Its qualified RED had four failures in seven checks: the fresh default target
+and native load, unsupported saved Quick routing, and queued-link drain. The
+three controls passed. The unchanged fixture then passed all seven checks at
+the source/package revision above. Chromium's implicit external default now
+uses a normal Space, explicit named Space/profile rules keep their existing
+durable transaction, and unsupported saved Quick destinations fail visibly
+before creating any record. LaunchServices and deferred CLI URLs share the
+same receiver and existing metadata-startup queue.
+
+The first required Linux run exposed a synthetic test tar's Darwin-specific
+symlink mode. Only that fixture now selects the local platform's symlink mode;
+regular-file permissions, production extraction and vendor pins remain
+unchanged. The required Linux suite subsequently passed all eleven tests.
 
 ## Remaining runtime and release gates
 
