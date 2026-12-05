@@ -29,6 +29,11 @@ for resource in domains.txt source.json LICENSE.PhishDestroy.txt; do
     cp "Resources/WebsiteProtection/$resource" "$MANUAL/WebsiteProtection/$resource"
 done
 xcrun swiftc "${FLAGS[@]}" -emit-module -emit-library -enable-testing -module-name BrowserCore Sources/BrowserCore/*.swift -o "$MANUAL/libBrowserCore.dylib" -emit-module-path "$MANUAL/BrowserCore.swiftmodule"
+run_connection_information_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/ConnectionInformationCoreChecks.swift -o "$MANUAL/connection-information-core-checks"
+    "$MANUAL/connection-information-core-checks"
+}
+if [[ "${1:-}" == "connection-information-core-test" ]]; then run_connection_information_core_checks; exit; fi
 if [[ "${1:-}" == "extension-management-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineExtensionManagementChecks.swift -o "$MANUAL/extension-management-checks"
     "$MANUAL/extension-management-checks"
@@ -922,6 +927,7 @@ if [[ "${1:-}" == "profile-store-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "test" ]]; then
+    run_connection_information_core_checks
     run_page_retirement_checks
     run_presentation_checks
     run_stored_page_checks
