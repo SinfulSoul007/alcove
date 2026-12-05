@@ -43,7 +43,7 @@ def main():
     paths=[source_root/'diagnostics/sidebar-compositor-frame'/name for name in ['Checks.swift','Compositor.swift','TransitionState.swift','NativeChecks.swift','StateChecks.swift','check-state.sh','run.py','contract.py','test_contract.py']]
     paths += [source_root/'diagnostics/sidebar-display-clock'/name for name in ['DisplayClock.swift','CaptureRuntime.swift','contract.py','Checks.swift']]
     paths += [source_root/'.github/workflows/ci.yml',source_root/'.github/workflows/sidebar-compositor-frame.yml']
-    paths += [source_root/'diagnostics/wk-frame-research'/name for name in ['WKCapture.swift','generate.py','run.py']]
+    paths += [source_root/'diagnostics/wk-frame-research'/name for name in ['WKCapture.swift','generate.py','run.py','RunLoopTrace.swift']]
     source=subprocess.check_output(['git','rev-parse','HEAD'],cwd=source_root,text=True).strip()
     inputs={str(path.relative_to(source_root)):sha(path) for path in paths}
     committed=True
@@ -65,7 +65,7 @@ def main():
         CFBundleExecutable='ClockMotion',CFBundleName='WK Frame Research QA',CFBundlePackageType='APPL',CFBundleVersion='1',
         NSPrincipalClass='NSApplication',NSHighResolutionCapable=True,LSMinimumSystemVersion='14.0')))
     command=['xcrun','swiftc','-parse-as-library','-O','-warnings-as-errors','-sdk',sdk,'-target','arm64-apple-macosx14.0',
-             '-module-cache-path',str(output/'cache'),str(generated),str(source_root/'diagnostics/wk-frame-research/WKCapture.swift'),str(generated_compositor),str(paths[2]),str(source_root/'diagnostics/sidebar-display-clock/DisplayClock.swift'),str(source_root/'diagnostics/sidebar-display-clock/CaptureRuntime.swift'),'-o',str(mac/'ClockMotion')]
+             '-module-cache-path',str(output/'cache'),str(generated),str(source_root/'diagnostics/wk-frame-research/WKCapture.swift'),str(source_root/'diagnostics/wk-frame-research/RunLoopTrace.swift'),str(generated_compositor),str(paths[2]),str(source_root/'diagnostics/sidebar-display-clock/DisplayClock.swift'),str(source_root/'diagnostics/sidebar-display-clock/CaptureRuntime.swift'),'-o',str(mac/'ClockMotion')]
     with (output/'compile.log').open('w') as log:result=subprocess.run(command,cwd=source_root,stdout=log,stderr=subprocess.STDOUT,timeout=180)
     receipt=dict(source=source,inputsSHA256=inputs,inputsCommitted=committed,driver=args.driver,mode=args.axis,pattern=args.pattern,nativeChecks=args.native_checks,command=command,
                  sdk=sdk,generatedSourceSHA256=generated_digest,generatedCompositorSHA256=generated_compositor_digest,compilerExit=result.returncode,compileOnly=args.compile_only,hostGUIExecuted=False)
