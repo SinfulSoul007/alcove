@@ -209,6 +209,16 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+if [[ "${1:-}" == "browser-page-zoom-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserPageZoomChecks.swift -o "$MANUAL/browser-page-zoom-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-page-zoom-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "welcome-customization-native-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/WelcomeCustomizationNativeChecks.swift -o "$MANUAL/welcome-customization-native-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/welcome-customization-native-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "sidebar-native-rendering-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/SidebarNativeRenderingChecks.swift -o "$MANUAL/sidebar-native-rendering-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/sidebar-native-rendering-checks"; fi
