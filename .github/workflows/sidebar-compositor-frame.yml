@@ -1,0 +1,62 @@
+name: Sidebar frame experiment
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: State, contracts and actual native controller
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: bash diagnostics/sidebar-compositor-frame/check-state.sh
+      - run: python3 -m unittest discover -s diagnostics/sidebar-compositor-frame -p test_contract.py -v
+      - run: python3 diagnostics/sidebar-compositor-frame/run.py --driver compositor-frame --pattern flat --native-checks --output .build/sidebar-compositor-native
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: compositor-native-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          path: |
+            .build/sidebar-compositor-native/receipt.json
+            .build/sidebar-compositor-native/*.log
+            .build/sidebar-compositor-native/Sidebar Frame QA.app/Contents/Info.plist
+            .build/sidebar-compositor-native/Sidebar Frame QA.app/Contents/MacOS/ClockMotion
+  pixels:
+    name: Pixels ${{ matrix.driver }} ${{ matrix.pattern }}
+    needs: checks
+    runs-on: macos-26
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [per-tick, compositor-frame]
+        pattern: [flat, pattern]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - run: python3 diagnostics/sidebar-compositor-frame/run.py --driver '${{ matrix.driver }}' --pattern '${{ matrix.pattern }}' --output .build/sidebar-compositor-pixels
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: compositor-${{ matrix.driver }}-${{ matrix.pattern }}-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          path: |
+            .build/sidebar-compositor-pixels/receipt.json
+            .build/sidebar-compositor-pixels/*.log
+            .build/sidebar-compositor-pixels/Sidebar Frame QA.app/Contents/Info.plist
+            .build/sidebar-compositor-pixels/Sidebar Frame QA.app/Contents/MacOS/ClockMotion
+            .build/sidebar-compositor-pixels/capture/*

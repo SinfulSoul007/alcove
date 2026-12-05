@@ -1,0 +1,99 @@
+import AppKit
+import WebKit
+
+@MainActor private final class ReentrantWebView: WKWebView {
+    var whenResized: (() -> Void)?
+    override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); whenResized?() }
+}
+
+@main struct NativeChecks {
+    @MainActor static func main() {
+        guard CaptureRuntime.qualified() else { fputs("Refusing native execution outside the qualified disposable runner\n",stderr);exit(78) }
+        NSApplication.shared.setActivationPolicy(.regular);setbuf(stdout,nil)
+        Task { @MainActor in await run() }
+        NSApp.run()
+    }
+    @MainActor static func run() async {
+        var checks=0,failures=0
+        func check(_ value:Bool,_ name:String) { checks += 1;if !value { failures += 1 };print("\(value ? "PASS" : "FAIL"): \(name)") }
+        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:1000,height:650),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+        window.isReleasedWhenClosed=false
+        let root=NSView(frame:NSRect(x:0,y:0,width:1000,height:650));window.contentView=root
+        let config=WKWebViewConfiguration();config.websiteDataStore = .nonPersistent()
+        let web=WKWebView(frame:.zero,configuration:config)
+        window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
+        let old=CGRect(x:268,y:8,width:724,height:610),target=CGRect(x:8,y:8,width:984,height:610)
+        var time=10.0,document=UUID()
+        let source=UUID(),profile=UUID(),mount=UUID()
+        var callbacks:[(CGImage?)->Void]=[]
+        var requestedRects:[CGRect]=[]
+        let controller=FrameCompositor(root:root,web:web,initial:old,context:{
+            FrameScope(sourceID:source,documentID:document,profileID:profile,mountID:mount,
+                windowID:window.windowNumber,windowFrame:window.frame,scale:Double(window.backingScaleFactor),isPrivate:true)
+        },capture:{ _,_,rect,completion in requestedRects.append(rect);callbacks.append(completion);return true },now:{time})
+        func image(_ rect:CGRect)->CGImage {
+            let scale=window.backingScaleFactor
+            let context=CGContext(data:nil,width:Int(rect.width*scale),height:Int(rect.height*scale),bitsPerComponent:8,
+                bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.setFillColor(NSColor.systemGreen.cgColor);context.fill(CGRect(x:0,y:0,width:context.width,height:context.height))
+            return context.makeImage()!
+        }
+        let parent=web.superview
+        controller.request(to:target)
+        check(requestedRects == [old] && root.convert(web.bounds,from:web) == old,"Pending capture leaves the original viewport mounted and unchanged")
+        time=10.02;callbacks[0](image(old))
+        check(controller.hasOverlay && controller.liveSizeChanges == 1,"A current accurate frame creates one overlay and one live viewport resize")
+        controller.tick(at:10.16)
+        check(abs(controller.viewportRect.minX-138)<0.000001 && abs(controller.viewportRect.width-854)<0.000001,
+              "The actual native clipping view reaches literal halfway geometry")
+        check(root.convert(web.bounds,from:web) == target && web.superview === parent,
+              "The actual live web view stays at final window coordinates without reparenting")
+        check(controller.overlayRect == old && controller.overlayIgnoresInput,
+              "The unscaled old frame keeps its window coordinates and cannot intercept input")
+        let event=NSEvent.mouseEvent(with:.leftMouseDown,location:NSPoint(x:500,y:400),modifierFlags:[],timestamp:0,
+            windowNumber:window.windowNumber,context:nil,eventNumber:1,clickCount:1,pressure:1)!
+        check(controller.handle(event) === event && !controller.hasOverlay,"Input removes the frame before forwarding the original event unchanged")
+        controller.tick(at:11)
+        check(controller.viewportRect == target && !controller.hasOverlay,"An obsolete display callback cannot bring back the frame after input")
+        time=20;controller.request(to:old);time=20.051;controller.checkDeadline()
+        check(controller.viewportRect == old && !controller.hasOverlay && controller.fallback,
+              "Preparation timeout reaches the real target without an animated success")
+        controller.request(to:target)
+        check(callbacks.count == 2 && controller.viewportRect == target,
+              "A cancelled but outstanding physical capture prevents additional native work")
+        callbacks[1](image(target))
+        time=30;controller.request(to:old)
+        check(callbacks.count == 3,"The actual old callback restores capture availability")
+        callbacks[1](image(target))
+        check(!controller.hasOverlay,"A duplicate old callback cannot attach an image to the current request")
+        time=30.01;callbacks[2](image(target))
+        check(controller.hasOverlay,"The newer callback remains usable after rejecting an old duplicate")
+        document=UUID();controller.tick(at:30.1)
+        check(!controller.hasOverlay,"A changed document identity cancels the actual native overlay")
+        time=40;controller.request(to:target)
+        let count=callbacks.count
+        controller.invalidate()
+        callbacks.last?(image(old))
+        check(!controller.hasOverlay && web.superview === parent,"Teardown and a late native reply release image state while preserving live ownership")
+        controller.request(to:target)
+        check(callbacks.count == count && !controller.hasOverlay,"An invalidated controller cannot restart a native capture")
+
+        let nextRoot=NSView(frame:root.frame);window.contentView=nextRoot
+        let nextWeb=ReentrantWebView(frame:.zero,configuration:config)
+        var reentrantCalls:[(CGRect,(CGImage?)->Void)]=[]
+        let next=FrameCompositor(root:nextRoot,web:nextWeb,initial:old,context:{
+            FrameScope(sourceID:source,documentID:document,profileID:profile,mountID:mount,
+                windowID:window.windowNumber,windowFrame:window.frame,scale:Double(window.backingScaleFactor),isPrivate:true)
+        },capture:{_,_,rect,callback in reentrantCalls.append((rect,callback));return true},now:{time})
+        let alternate=CGRect(x:100,y:8,width:892,height:610)
+        nextWeb.whenResized={ [weak nextWeb,weak next] in nextWeb?.whenResized=nil;next?.request(to:alternate) }
+        time=50;next.request(to:target);time=50.01;reentrantCalls[0].1(image(old))
+        check(reentrantCalls.count == 2,"A real WKWebView size callback can synchronously request a replacement transition")
+        time=50.02;reentrantCalls[1].1(image(old))
+        check(next.hasOverlay && nextRoot.convert(nextWeb.bounds,from:nextWeb) == alternate,
+              "An older publication cannot cancel a successor requested reentrantly by native layout")
+        next.invalidate();nextWeb.stopLoading()
+        web.stopLoading();window.contentView=nil;window.close()
+        print("\(checks) native compositor checks, \(failures) failures");exit(failures == 0 ? 0:1)
+    }
+}
