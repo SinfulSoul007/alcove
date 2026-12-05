@@ -25,6 +25,10 @@ def classify(code,timed_out,passes,failures,motion,provenance):
         motion.get('checks')!=count or motion.get('failures')!=len(failures) or motion.get('mode')!='coupled' or
         motion.get('curve')!='linear' or motion.get('duration')!=.28 or motion.get('allRecordedFramesRetained') is not True or
         motion.get('permissionsRequested') is not False or motion.get('screenRecordingStateUnchanged') is not True):return 'invalid'
+    if candidate:
+        warmup=motion.get('warmup')
+        if (not isinstance(warmup,dict) or warmup.get('applicable') is not True or warmup.get('valid') is not True or
+            warmup.get('imageRetained') is not False or not finite(warmup.get('milliseconds')) or warmup['milliseconds']<0):return 'invalid'
     maps=['driverUpdates','driverElapsed','driverCompletions']+(['preparationMs','fallbacks','physicalRequests','liveSizeChanges'] if candidate else [])
     if any(not isinstance(motion.get(key),dict) for key in maps):return 'invalid'
     for phase in ('hiding','showing'):

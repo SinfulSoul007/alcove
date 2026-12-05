@@ -14,7 +14,8 @@ class ContractChecks(unittest.TestCase):
             driverElapsed={'hiding':.29,'showing':.29}, preparationMs={'hiding':20,'showing':30},
             liveSizeChanges={'hiding':1,'showing':1}, physicalRequests={'hiding':1,'showing':1},
             fallbacks={'hiding':False,'showing':False}, pattern='flat',
-            allRecordedFramesRetained=True, permissionsRequested=False, screenRecordingStateUnchanged=True)
+            allRecordedFramesRetained=True, permissionsRequested=False, screenRecordingStateUnchanged=True,
+            warmup=dict(applicable=True,valid=True,milliseconds=123.0,imageRetained=False))
     def verdict(self,motion=None,failures=None,code=0,proof=True):
         failures=failures or []
         return classify(code,False,41-len(failures),failures,motion or self.motion,proof)
@@ -46,6 +47,16 @@ class ContractChecks(unittest.TestCase):
         control={**self.motion,'driver':'per-tick','checks':39,
             'driverCompletions':{'hiding':'per-tick','showing':'per-tick'}}
         self.assertEqual(classify(0,False,39,[],control,True),'aligned')
+    def test_cold_failed_or_retained_warmup_cannot_qualify_candidate(self):
+        missing=copy.deepcopy(self.motion);missing.pop('warmup')
+        self.assertEqual(self.verdict(missing),'invalid')
+        for warmup in [None,{},dict(applicable=False,valid=True,milliseconds=1,imageRetained=False),
+                dict(applicable=True,valid=False,milliseconds=1,imageRetained=False),
+                dict(applicable=True,valid=True,milliseconds=float('nan'),imageRetained=False),
+                dict(applicable=True,valid=True,milliseconds=-1,imageRetained=False),
+                dict(applicable=True,valid=True,milliseconds=True,imageRetained=False),
+                dict(applicable=True,valid=True,milliseconds=1,imageRetained=True)]:
+            with self.subTest(warmup=warmup):self.assertEqual(self.verdict({**self.motion,'warmup':warmup}),'invalid')
     def test_runtime_uses_selected_xcode_sdk_while_host_compile_can_pin_clt(self):
         from contract import select_sdk
         self.assertEqual(select_sdk(False,None,'/Xcode/SDK26.5','/CLT/SDK26.5'),'/Xcode/SDK26.5')
