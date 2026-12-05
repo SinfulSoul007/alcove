@@ -47,12 +47,13 @@ import BrowserCore
         init(anchor:NSView,store:BrowserStore){self.anchor=anchor;self.store=store}
     }
     private enum Request {case menu,popup(String,ContinuousClock.Instant),shortcut(String,ContinuousClock.Instant)}
-    private final class Entry {
+    @MainActor private final class Entry {
         let source:BrowserNativeExtensionSource,request:Request
         var valid=true,reconciling=false
         var target:BrowserNativeExtensionAuthority?
         var cancel:BrowserNativeExtensionAuthority.Cancel?,observation:(@MainActor()->Void)?
         var deadline:EngineExtensionPopupDeadline?,timer:BrowserNativeExtensionAuthority.Cancel?
+        var departureObservations:[any NSObjectProtocol]=[]
         var loading:NSProgressIndicator?
         var menu:NSMenu?,session:EngineExtensionViewSession<BrowserNativeExtensionHostedView>?
         init(source:BrowserNativeExtensionSource,request:Request){self.source=source;self.request=request
@@ -143,6 +144,7 @@ import BrowserCore
         if let old=entries[source.windowID]{invalidate(old)}
         let entry=Entry(source:source,request:request),token=UUID()
         entries[source.windowID]=entry;queued.insert(token)
+        watchShortcutDeparture(entry)
         if case .popup=entry.request{pendingPopup=entry}
         if case .menu=entry.request,buttonCurrent(entry),let anchor=entry.source.anchor{
             let spinner=NSProgressIndicator(frame:NSRect(x:max(0,anchor.bounds.maxX-16),y:anchor.bounds.midY-6,width:12,height:12))
@@ -156,6 +158,29 @@ import BrowserCore
             guard self.cached(entry) else{self.invalidate(entry);return};self.begin(entry)
         }
         return true
+    }
+    /// Record departure while a key action is queued or waiting for its catalog.
+    /// Observing these notifications needs only the original stored window.
+    private func watchShortcutDeparture(_ entry:Entry){
+        guard case .shortcut=entry.request,let window=entry.source.window else{return}
+        let departed:@Sendable(Notification)->Void = {[weak self,weak entry] _ in
+            MainActor.assumeIsolated{guard let self,let entry else{return};self.invalidate(entry)}
+        }
+        entry.departureObservations=[
+            NotificationCenter.default.addObserver(forName:NSWindow.didResignKeyNotification,object:window,queue:.main,using:departed),
+            NotificationCenter.default.addObserver(forName:NSApplication.didResignActiveNotification,object:nil,queue:.main,using:departed)
+        ]
+    }
+    private static func finishDepartureWatch(_ entry:Entry){
+        let observations=entry.departureObservations;entry.departureObservations=[]
+        observations.forEach(NotificationCenter.default.removeObserver)
+    }
+    /// Stop watching only after the last live foreground check and immediately
+    /// before the native action. Its own popup may subsequently take key focus.
+    private func actionHandoff(_ entry:Entry)->Bool {
+        guard foreground(entry) else{return false}
+        Self.finishDepartureWatch(entry)
+        return cached(entry) && (entry.target?.cacheCurrent() ?? false) && cached(entry)
     }
     private func cached(_ entry:Entry)->Bool {
         guard !stopped,entry.valid,entries[entry.source.windowID] === entry,isReady(),
@@ -251,7 +276,7 @@ import BrowserCore
     }
     private func perform(_ id:String,entry:Entry){
         guard let state=states([id],entry:entry)?[id],state.enabled,foreground(entry),let target=entry.target else{invalidate(entry);return}
-        let outcome=target.execute(id,{[weak self,weak entry] in guard let self,let entry else{return false};return self.foreground(entry)})
+        let outcome=target.execute(id,{[weak self,weak entry] in guard let self,let entry else{return false};return self.actionHandoff(entry)})
         guard current(entry) else{return}
         switch outcome {
         case "popup":
@@ -298,6 +323,7 @@ import BrowserCore
         schedule{Self.cleanup(entry)}
     }
     private static func cleanup(_ entry:Entry){
+        finishDepartureWatch(entry)
         finishLoading(entry)
         let cancel=entry.cancel,observation=entry.observation,menu=entry.menu
         entry.cancel=nil;entry.observation=nil;entry.menu=nil;entry.timer?();entry.timer=nil
