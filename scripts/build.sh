@@ -59,6 +59,16 @@ run_chromium_preview_update_checks() {
     "$MANUAL/chromium-preview-update-checks"
 }
 if [[ "${1:-}" == "chromium-preview-update-test" ]]; then run_chromium_preview_update_checks; exit; fi
+run_extension_profile_consent_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionProfileConsentChecks.swift -o "$MANUAL/extension-profile-consent-checks"
+    "$MANUAL/extension-profile-consent-checks"
+}
+if [[ "${1:-}" == "extension-profile-consent-core-test" ]]; then run_extension_profile_consent_checks; exit; fi
+if [[ "${1:-}" == "native-extension-crx-ui-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionCRXActionsChecks.swift -o "$MANUAL/native-extension-crx-ui-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-crx-ui-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "extension-management-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineExtensionManagementChecks.swift -o "$MANUAL/extension-management-checks"
     "$MANUAL/extension-management-checks"
@@ -977,6 +987,7 @@ if [[ "${1:-}" == "test" ]]; then
     run_chromium_preview_configuration_checks
     run_chromium_initial_navigation_checks
     run_chromium_preview_update_checks
+    run_extension_profile_consent_checks
     run_page_retirement_checks
     run_presentation_checks
     run_stored_page_checks

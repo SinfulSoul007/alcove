@@ -4,8 +4,14 @@ import BrowserCore
 
 @MainActor private final class NativeFocusFixture: NSView {
     var moves = 0
+    var resizes = 0
+    var whenResized: (() -> Void)?
     override var acceptsFirstResponder: Bool { true }
     override func viewDidMoveToSuperview() { super.viewDidMoveToSuperview(); moves += 1 }
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize); resizes += 1
+        let callback = whenResized; whenResized = nil; callback?()
+    }
 }
 @MainActor func runNativePageHostChecks(root:URL,key:SymmetricKey,check:(Bool,String) -> Void) throws {
     let store = BrowserStore(isPrivate:true,pageEngine:.chromium,dataRoot:root,keyProvider:{_ in key})
@@ -106,6 +112,40 @@ import BrowserCore
     let beforeMove=NativePageHost.permissionLease(replacement,identity:renewed.identity,window:window)
     host.removeFromSuperview();rootView.addSubview(host)
     check(beforeMove?.isCurrent()==false,"Moving a host out and back cannot restore its original mount lease")
+    do {
+        let resizing = BrowserStore(isPrivate:true,pageEngine:.chromium,dataRoot:root.appendingPathComponent("resize-revocation"),keyProvider:{_ in key})
+        defer { resizing.shutdown() }
+        let resizeSource = SourceFixture(tabID:resizing.selectedID!,profileID:BrowserProfile.defaultID,isPrivate:true)
+        let surface = NativeFocusFixture(); resizeSource.page.view = surface
+        try resizing.attachPageSource(resizeSource,ownerID:resizeSource.ownerID)
+        let resizeHost = NativePageHost(frame:NSRect(x:0,y:0,width:372,height:211))
+        surface.whenResized = { resizeSource.presentable = false }
+        let accepted = resizeHost.bind(resizing.pagePresentation(forTabID:resizing.selectedID!)!,ownerID:UUID())
+        check(!accepted && surface.resizes > 0 && surface.superview == nil,
+              "A native viewport resize that revokes display authority removes the retired surface before returning")
+    }
+    do {
+        let swapping = BrowserStore(isPrivate:true,pageEngine:.chromium,dataRoot:root.appendingPathComponent("resize-successor"),keyProvider:{_ in key})
+        defer { swapping.shutdown() }
+        let swapSource = SourceFixture(tabID:swapping.selectedID!,profileID:BrowserProfile.defaultID,isPrivate:true)
+        let retired = NativeFocusFixture(), current = NativeFocusFixture(); swapSource.page.view = retired
+        try swapping.attachPageSource(swapSource,ownerID:swapSource.ownerID)
+        let swapPresentation = swapping.pagePresentation(forTabID:swapping.selectedID!)!
+        let swapHost = NativePageHost(frame:NSRect(x:0,y:0,width:372,height:211)), successorOwner = UUID()
+        var replaced = false
+        let observation = NotificationCenter.default.addObserver(forName:NativePageHost.permissionPresentationChanged,object:swapHost,queue:.main) { _ in
+            MainActor.assumeIsolated {
+                guard !replaced, retired.superview === swapHost else { return }
+                replaced = true; swapSource.page.view = current
+                _ = swapHost.bind(swapPresentation,ownerID:successorOwner)
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observation); swapHost.unbind(ownerID:successorOwner) }
+        let accepted = swapHost.bind(swapPresentation,ownerID:UUID())
+        check(!accepted && replaced && retired.resizes == 0 && retired.superview == nil &&
+              current.superview === swapHost && current.frame == swapHost.bounds,
+              "A replacement mount published during layout fits only its successor's native surface")
+    }
     store.shutdown(); host.layout()
     check(replacement.superview == nil && window.contentView === rootView,"Model shutdown clears only the native pane without replacing the engine window root")
 }

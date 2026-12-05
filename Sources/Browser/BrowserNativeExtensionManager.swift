@@ -19,6 +19,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     let isCurrent:@MainActor()->Bool
     let browse:@MainActor(EngineExtensionInstallationDestination)->Bool
     let loadUnpacked:@MainActor(NSWindow,@escaping Completion)->Cancel
+    var installCRX:(@MainActor(NSWindow,@escaping Completion)->Cancel)?=nil
 }
 
 @MainActor final class BrowserNativeExtensionManagerModel:ObservableObject {
@@ -50,6 +51,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         clearConfirmation();installationError=nil
         guard actions.isCurrent(),actions.browse(destination) else{installationError = .unavailable;return}
     }
+    func installCRX(from window:NSWindow){}
     func loadUnpacked(from window:NSWindow){
         guard let actions=installationActions,!isClosed,!busy else{return}
         clearConfirmation();installationError=nil

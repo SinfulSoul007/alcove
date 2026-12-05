@@ -4,7 +4,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: chromium-sprint-${{ github.ref }}
+  group: chromium-sprint-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
   chromium-package-inputs:
@@ -26,11 +26,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [link-routing-website-test]
+        mode: [native-extension-crx-ui-test, stored-page-source-test]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
-      ALCOVE_LINK_ROUTING_PRIVATE_PIN_HOST_ALIASES: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
