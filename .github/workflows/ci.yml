@@ -7,66 +7,113 @@ concurrency:
   group: chromium-sprint-${{ github.run_id }}
   cancel-in-progress: false
 jobs:
-  chromium-package-inputs:
-    name: Chromium package and bootstrap integrity
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      PYTHONDONTWRITEBYTECODE: "1"
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Verify bounded extraction and atomic input publication
-        run: python3 -m unittest discover -s diagnostics/chromium-delivery -p '*checks.py' -v
-  native:
-    name: Chromium route and install controls (${{ matrix.mode }})
+  fixture-modules:
+    name: Native fixture module equivalence
     runs-on: macos-26
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [native-window-adoption-ui-test, stored-page-source-test]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
-      ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
-      ALCOVE_WELCOME_RENDER_DIR: ${{ github.workspace }}/.build/welcome-customization/capture
-      ALCOVE_SIDEBAR_RENDER_DIR: ${{ github.workspace }}/.build/sidebar-native-rendering/capture
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Freeze inputs and qualify native runtime
+      - name: Qualify disposable native runner and freeze input
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -m)" = arm64
           test "$(sw_vers -productVersion | cut -d. -f1)" = 26
           test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
-          mkdir -p .build/chromium-sprint-evidence
-          git rev-parse HEAD > .build/chromium-sprint-evidence/source.txt
-          git ls-files -z | xargs -0 shasum -a 256 > .build/chromium-sprint-evidence/source-before.sha256
-          xcodebuild -version > .build/chromium-sprint-evidence/tools.log
-      - name: Verify all Chromium update and install policies
-        env:
-          ALCOVE_POLICY_EVIDENCE_DIR: ${{ github.workspace }}/.build/chromium-sprint-evidence
-        run: bash scripts/build.sh chromium-policy-test
-      - name: Verify actual native model and routing
+          mkdir -p .build/fixture-module-evidence
+          git rev-parse HEAD > .build/fixture-module-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/fixture-module-evidence/source-before.sha256
+          xcodebuild -version > .build/fixture-module-evidence/tools.log
+      - name: Compare original and modular native fixtures
         run: |
-          set -o pipefail
-          bash scripts/build.sh "${{ matrix.mode }}" 2>&1 | tee .build/chromium-sprint-evidence/native.log
-      - name: Verify inputs stayed unchanged
+          python3 - <<'PYCODE'
+          import json, os, re, shutil, subprocess, time
+          from pathlib import Path
+          root=Path('.build/fixture-module-evidence'); results={}
+          modes=['browser-sheet-quit-test','browser-page-find-test','native-window-adoption-ui-test']
+          for variant in ['baseline','modular']:
+              results[variant]={}
+              for mode in modes:
+                  print('BEGIN',variant,mode,flush=True)
+                  env=dict(os.environ,ALCOVE_MODULAR_FIXTURE_TESTS='1' if variant=='modular' else '0')
+                  log=root/(variant+'-'+mode+'.log'); start=time.monotonic()
+                  with log.open('w') as out:
+                      result=subprocess.run(['bash','scripts/build.sh',mode],env=env,stdout=out,stderr=subprocess.STDOUT,timeout=600)
+                  text=log.read_text(); rows=re.findall(r'^(?:PASS|FAIL):.*$',text,re.M)
+                  results[variant][mode]={'exit':result.returncode,'seconds':time.monotonic()-start,'assertions':rows}
+                  (root/'results.json').write_text(json.dumps(results,indent=2)+'\n')
+                  print('END',variant,mode,'exit',result.returncode,'assertions',len(rows),flush=True)
+                  if result.returncode: print(text[-12000:],flush=True)
+                  assert result.returncode==0 and rows and all(row.startswith('PASS:') for row in rows)
+                  if variant=='modular':
+                      assert '[browser-fixture-compile] support ' in text
+                      assert 'modular fixture compilation failed' not in text and 'support module compilation failed' not in text
+                      assert rows==results['baseline'][mode]['assertions'],mode
+          receipts=root/'cache-receipts';receipts.mkdir(exist_ok=True)
+          for receipt in Path('.build/browser-fixture-support').glob('*/receipt.json'):
+              shutil.copyfile(receipt,receipts/(receipt.parent.name+'.json'))
+          print('All three native baseline/modular assertion sets match',flush=True)
+          PYCODE
+      - name: Verify unchanged source
         if: always()
         run: |
-          shasum -a 256 -c .build/chromium-sprint-evidence/source-before.sha256 > .build/chromium-sprint-evidence/source-after.log
+          shasum -a 256 -c .build/fixture-module-evidence/source-before.sha256 > .build/fixture-module-evidence/source-after.log
           git diff --exit-code
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: chromium-sprint-${{ matrix.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: fixture-modules-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: .build/fixture-module-evidence/
+
+  compatibility:
+
+    name: Native compatibility (${{ matrix.os }}, ${{ matrix.mode }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26]
+        mode: [easel-live-media-test]
+    env:
+      ALCOVE_LIVE_MEDIA_TRACE: "1"
+      ALCOVE_FIXTURE_STARTUP_TRACE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify disposable runner and record exact input
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          mkdir -p .build/live-media-evidence
+          git rev-parse HEAD > .build/live-media-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/live-media-evidence/source-before.sha256
+          xcodebuild -version > .build/live-media-evidence/tools.log
+          sw_vers > .build/live-media-evidence/os.log
+      - name: Trace real private to normal media transition
+        run: |
+          set -o pipefail
+          bash scripts/build.sh "${{ matrix.mode }}" 2>&1 | tee .build/live-media-evidence/native.log
+      - name: Verify unchanged source
+        if: always()
+        run: |
+          shasum -a 256 -c .build/live-media-evidence/source-before.sha256 > .build/live-media-evidence/source-after.log
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: compatibility-${{ matrix.os }}-${{ matrix.mode }}-${{ github.run_id }}
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
           path: |
-            .build/chromium-sprint-evidence/
-            .build/welcome-customization/capture/
-            .build/sidebar-native-rendering/capture/
+            .build/live-media-evidence/
+            .build/manual/arm64/capture-fixture*
+            .build/manual/arm64/live-media-fixture.log

@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Enable only for a qualified test run; every existing compile call stays intact.
+xcrun() { if [[ "${1:-}" == swiftc && "${ALCOVE_MODULAR_FIXTURE_TESTS:-0}" == 1 ]]; then python3 scripts/swift-browser-fixture-compile.py -- xcrun "$@"; else command xcrun "$@"; fi; }
 if [[ "${1:-}" == "easel-live-input-test" ]]; then exec bash scripts/run-easel-live-input.sh; fi
 if [[ "${1:-}" == "easel-live-fullscreen-test" ]]; then exec bash scripts/run-easel-live-fullscreen-lifecycle.sh; fi
 if [[ "${1:-}" == "easel-live-item-fullscreen-test" ]]; then exec bash scripts/run-easel-live-item-fullscreen.sh; fi
@@ -420,13 +422,28 @@ run_easel_capture_website_checks() {
     run_easel_capture_website_binary "$MANUAL/easel-capture-website-checks"
 }
 run_easel_capture_website_binary() {
-    local capture_port capture_pid capture_result
+    local capture_port capture_pid capture_result capture_alive capture_log
+    local capture_case="${2:-$(basename "$1")}"
     capture_port="$(mktemp "$MANUAL/capture-port.XXXXXX")"
-    python3 scripts/ReaderFixture.py "$capture_port" > "$MANUAL/capture-fixture.log" 2>&1 &
+    capture_log="$(mktemp "$MANUAL/capture-fixture.XXXXXX")"
+    python3 scripts/ReaderFixture.py "$capture_port" > "$capture_log" 2>&1 &
     capture_pid=$!
     trap 'kill "$capture_pid" 2>/dev/null || true; wait "$capture_pid" 2>/dev/null || true; rm -f "$capture_port"' EXIT
     for attempt in {1..500}; do [[ -s "$capture_port" ]] && break; kill -0 "$capture_pid" 2>/dev/null || break; sleep 0.02; done
-    [[ -s "$capture_port" ]] || { cat "$MANUAL/capture-fixture.log"; return 1; }
+    if [[ ! -s "$capture_port" ]]; then
+        capture_alive=0
+        if kill -0 "$capture_pid" 2>/dev/null; then capture_alive=1; fi
+        printf 'FAIL: Owned ReaderFixture startup: fixture=%s attempts=%s python_alive=%s port_file=%s log=%s\n' "$capture_case" "$attempt" "$capture_alive" "$capture_port" "$capture_log"
+        if [[ "${ALCOVE_FIXTURE_STARTUP_TRACE:-0}" == 1 && "$capture_alive" == 1 && "$(<"$capture_log")" == *"TRACE ReaderFixture diagnostics ready"* ]]; then
+            kill -USR1 "$capture_pid" 2>/dev/null || true
+            sleep 0.05
+        fi
+        cat "$capture_log"
+        kill "$capture_pid" 2>/dev/null || true; wait "$capture_pid" 2>/dev/null || true
+        rm -f "$capture_port"; trap - EXIT
+        return 1
+    fi
+    printf 'TRACE owned ReaderFixture ready: fixture=%s attempt=%s pid=%s\n' "$capture_case" "$attempt" "$capture_pid"
     capture_result=0
     ALCOVE_CAPTURE_FIXTURE_URL="http://127.0.0.1:$(cat "$capture_port")/" ALCOVE_LIVE_FIXTURE_URL="http://127.0.0.1:$(cat "$capture_port")/" "$@" || capture_result=$?
     kill "$capture_pid" 2>/dev/null || true; wait "$capture_pid" 2>/dev/null || true
@@ -582,18 +599,22 @@ if [[ "${1:-}" == "connection-information-native-test" ]]; then
     exit
 fi
 run_easel_live_media_checks() {
-    local generated fixture result=0
+    local generated fixture fixture_result result=0
     local fixtures=(EaselLiveMediaChecks QuickBrowseLifecycleChecks EaselLivePageChecks EaselLiveHandoffChecks
         BrowserWindowHandoffChecks EaselLivePolicyChecks EaselLiveControlsChecks)
     generated="$(mktemp -d "$MANUAL/live-media-sources.XXXXXX")"
     python3 scripts/prepare-easel-live-checks.py "$generated" "${fixtures[@]}"
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/PageOutputFixtures.swift scripts/OwnedWebsiteStores.swift scripts/OwnedExtensionControllers.swift "$generated/"*.swift -o "$MANUAL/easel-live-media-checks"
     for fixture in "${fixtures[@]}"; do
+        fixture_result=0
+        printf 'BEGIN easel-live-media fixture=%s\n' "$fixture"
         case "$fixture" in
-            EaselLiveMediaChecks) run_easel_live_media_binary "$MANUAL/easel-live-media-checks" "$fixture" || result=1 ;;
-            QuickBrowseLifecycleChecks) "$MANUAL/easel-live-media-checks" "$fixture" || result=1 ;;
-            *) run_easel_capture_website_binary "$MANUAL/easel-live-media-checks" "$fixture" || result=1 ;;
+            EaselLiveMediaChecks) run_easel_live_media_binary "$MANUAL/easel-live-media-checks" "$fixture" || fixture_result=$? ;;
+            QuickBrowseLifecycleChecks) "$MANUAL/easel-live-media-checks" "$fixture" || fixture_result=$? ;;
+            *) run_easel_capture_website_binary "$MANUAL/easel-live-media-checks" "$fixture" || fixture_result=$? ;;
         esac
+        printf 'END easel-live-media fixture=%s exit=%s\n' "$fixture" "$fixture_result"
+        if [[ "$fixture_result" != 0 ]]; then result=1; fi
     done
     rm -rf "$generated"
     return "$result"

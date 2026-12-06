@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 """Owned loopback-only articles; never contacts an external website."""
+import os
+if os.environ.get('ALCOVE_FIXTURE_STARTUP_TRACE') == '1':
+    import faulthandler, signal
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
+    print('TRACE ReaderFixture diagnostics ready', flush=True)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json, sys
