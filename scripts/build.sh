@@ -1,6 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# Enable only for a qualified test run; every existing compile call stays intact.
+xcrun() { if [[ "${1:-}" == swiftc && "${ALCOVE_MODULAR_FIXTURE_TESTS:-0}" == 1 ]]; then python3 scripts/swift-browser-fixture-compile.py -- xcrun "$@"; else command xcrun "$@"; fi; }
 if [[ "${1:-}" == "easel-live-input-test" ]]; then exec bash scripts/run-easel-live-input.sh; fi
 if [[ "${1:-}" == "easel-live-fullscreen-test" ]]; then exec bash scripts/run-easel-live-fullscreen-lifecycle.sh; fi
 if [[ "${1:-}" == "easel-live-item-fullscreen-test" ]]; then exec bash scripts/run-easel-live-item-fullscreen.sh; fi
@@ -20,6 +22,11 @@ ARCH="${BROWSER_ARCH:-$(uname -m)}"
 OUT="${BROWSER_OUTPUT:-build/Alcove.app}"
 MANUAL="$PWD/.build/manual/$ARCH"
 FLAGS=(-sdk "$SDK" -module-cache-path "$PWD/.build/cache" -target "$ARCH-apple-macosx14.0")
+# Native fixtures include the full browser. Share parsing across those source
+# files while keeping their existing unoptimized code and separate processes.
+if [[ "${1:-}" == "test" || "${1:-}" == *-test ]]; then
+    FLAGS+=(-whole-module-optimization -Onone)
+fi
 mkdir -p "$MANUAL" "$OUT/Contents/MacOS"
 python3 scripts/refresh-website-protection.py --verify Resources/WebsiteProtection
 mkdir -p "$MANUAL/ReaderAssets"
@@ -29,6 +36,297 @@ for resource in domains.txt source.json LICENSE.PhishDestroy.txt; do
     cp "Resources/WebsiteProtection/$resource" "$MANUAL/WebsiteProtection/$resource"
 done
 xcrun swiftc "${FLAGS[@]}" -emit-module -emit-library -enable-testing -module-name BrowserCore Sources/BrowserCore/*.swift -o "$MANUAL/libBrowserCore.dylib" -emit-module-path "$MANUAL/BrowserCore.swiftmodule"
+run_connection_information_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/ConnectionInformationCoreChecks.swift -o "$MANUAL/connection-information-core-checks"
+    "$MANUAL/connection-information-core-checks"
+}
+if [[ "${1:-}" == "connection-information-core-test" ]]; then run_connection_information_core_checks; exit; fi
+run_chromium_extension_installation_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/ChromiumExtensionInstallationChecks.swift -o "$MANUAL/chromium-extension-installation-checks"
+    "$MANUAL/chromium-extension-installation-checks"
+}
+if [[ "${1:-}" == "chromium-extension-installation-core-test" ]]; then run_chromium_extension_installation_core_checks; exit; fi
+run_chromium_preview_configuration_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/ChromiumPreviewConfiguration.swift diagnostics/chromium-delivery/PreviewConfigurationChecks.swift -o "$MANUAL/chromium-preview-configuration-checks"
+    "$MANUAL/chromium-preview-configuration-checks"
+}
+if [[ "${1:-}" == "chromium-preview-configuration-test" ]]; then run_chromium_preview_configuration_checks; exit; fi
+run_chromium_initial_navigation_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/ChromiumInitialNavigationChecks.swift -o "$MANUAL/chromium-initial-navigation-checks"
+    "$MANUAL/chromium-initial-navigation-checks"
+}
+if [[ "${1:-}" == "chromium-initial-navigation-core-test" ]]; then run_chromium_initial_navigation_checks; exit; fi
+run_chromium_preview_update_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/UpdateController.swift scripts/ChromiumPreviewUpdateChecks.swift -o "$MANUAL/chromium-preview-update-checks"
+    "$MANUAL/chromium-preview-update-checks"
+}
+if [[ "${1:-}" == "chromium-preview-update-test" ]]; then run_chromium_preview_update_checks; exit; fi
+run_extension_profile_consent_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionProfileConsentChecks.swift -o "$MANUAL/extension-profile-consent-checks"
+    "$MANUAL/extension-profile-consent-checks"
+}
+if [[ "${1:-}" == "extension-profile-consent-core-test" ]]; then run_extension_profile_consent_checks; exit; fi
+run_update_product_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/UpdateProductChecks.swift -o "$MANUAL/update-product-checks"
+    "$MANUAL/update-product-checks"
+}
+if [[ "${1:-}" == "update-product-core-test" ]]; then run_update_product_checks; exit; fi
+run_chromium_update_controller_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/UpdateController.swift scripts/ChromiumUpdateControllerChecks.swift -o "$MANUAL/chromium-update-controller-checks"
+    "$MANUAL/chromium-update-controller-checks"
+}
+if [[ "${1:-}" == "chromium-update-controller-test" ]]; then run_chromium_update_controller_checks; exit; fi
+run_update_publisher_product_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/BrowserCore/Updates.swift Sources/BrowserCore/UpdateReleaseManifest.swift Sources/BrowserCore/UpdateInstallerFile.swift scripts/SignUpdateManifest.swift -o "$MANUAL/update-product-publisher"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/UpdatePublisherProductChecks.swift -o "$MANUAL/update-publisher-product-checks"
+    "$MANUAL/update-publisher-product-checks" "$MANUAL/update-product-publisher"
+}
+if [[ "${1:-}" == "update-publisher-product-test" ]]; then run_update_publisher_product_checks; exit; fi
+run_legacy_update_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/UpdateController.swift scripts/UpdateChecks.swift -o "$MANUAL/legacy-update-checks"
+    "$MANUAL/legacy-update-checks"
+}
+if [[ "${1:-}" == "update-legacy-test" ]]; then run_legacy_update_checks; exit; fi
+run_live_media_deadline_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -D ALCOVE_LIVE_MEDIA_DEADLINE_CHECKS scripts/EaselLiveMediaChecks.swift -o "$MANUAL/live-media-deadline-checks"
+    "$MANUAL/live-media-deadline-checks"
+}
+if [[ "${1:-}" == "live-media-deadline-test" ]]; then run_live_media_deadline_checks; exit; fi
+run_chromium_downloads_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/ChromiumDownloadsChecks.swift -o "$MANUAL/chromium-downloads-checks"
+    "$MANUAL/chromium-downloads-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/PrivateDownloadsChecks.swift -o "$MANUAL/private-downloads-checks"
+    "$MANUAL/private-downloads-checks"
+}
+if [[ "${1:-}" == "chromium-downloads-core-test" ]]; then run_chromium_downloads_core_checks; exit; fi
+run_page_find_session_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/PageFindSessionChecks.swift -o "$MANUAL/page-find-session-checks"
+    "$MANUAL/page-find-session-checks"
+}
+if [[ "${1:-}" == "page-find-session-test" ]]; then run_page_find_session_checks; exit; fi
+run_native_window_adoption_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineNativeWindowAdoptionChecks.swift -o "$MANUAL/engine-native-window-adoption-checks"
+    "$MANUAL/engine-native-window-adoption-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineNativeWindowHoldChecks.swift -o "$MANUAL/engine-native-window-hold-checks"
+    "$MANUAL/engine-native-window-hold-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EnginePrivateParentOwnershipChecks.swift -o "$MANUAL/private-parent-ownership-checks"
+    "$MANUAL/private-parent-ownership-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineNativeWindowRecoveryChecks.swift -o "$MANUAL/native-window-recovery-checks"
+    "$MANUAL/native-window-recovery-checks"
+}
+if [[ "${1:-}" == "native-window-adoption-core-test" ]]; then run_native_window_adoption_core_checks; exit; fi
+run_chromium_reader_article_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/ReaderArticle.swift Sources/Browser/ReaderResources.swift scripts/ChromiumReaderArticleChecks.swift -o "$MANUAL/chromium-reader-article-checks"
+    "$MANUAL/chromium-reader-article-checks"
+}
+if [[ "${1:-}" == "chromium-reader-article-test" ]]; then run_chromium_reader_article_checks; exit; fi
+run_original_ublock_installation_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/OriginalUBlockInstallationChecks.swift -o "$MANUAL/original-ublock-installation-checks"
+    if [[ -n "${ALCOVE_UBLOCK_RELEASE_ARCHIVE:-}" ]]; then "$MANUAL/original-ublock-installation-checks" "$ALCOVE_UBLOCK_RELEASE_ARCHIVE"; else "$MANUAL/original-ublock-installation-checks"; fi
+}
+if [[ "${1:-}" == "original-ublock-installation-test" ]]; then run_original_ublock_installation_checks; exit; fi
+run_device_chooser_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineDeviceChooserChecks.swift -o "$MANUAL/device-chooser-core-checks"
+    "$MANUAL/device-chooser-core-checks"
+}
+if [[ "${1:-}" == "device-chooser-core-test" ]]; then run_device_chooser_core_checks; exit; fi
+run_autofill_prompt_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineAutofillPromptChecks.swift -o "$MANUAL/autofill-prompt-core-checks"
+    "$MANUAL/autofill-prompt-core-checks"
+}
+if [[ "${1:-}" == "autofill-prompt-core-test" ]]; then run_autofill_prompt_core_checks; exit; fi
+run_cast_dialog_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineCastDialogChecks.swift -o "$MANUAL/engine-cast-dialog-checks"
+    "$MANUAL/engine-cast-dialog-checks"
+}
+if [[ "${1:-}" == "engine-cast-dialog-test" ]]; then run_cast_dialog_core_checks; exit; fi
+if [[ "${1:-}" == "device-chooser-native-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserDeviceChooserPrompt.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserDeviceChooserChecks.swift -o "$MANUAL/device-chooser-native-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/device-chooser-native-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "autofill-prompt-native-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserAutofillPrompt.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserAutofillPromptChecks.swift -o "$MANUAL/autofill-prompt-native-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/autofill-prompt-native-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-cast-dialog-native-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserCastDialog.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserCastDialogNativeChecks.swift -o "$MANUAL/browser-cast-dialog-native-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-cast-dialog-native-checks"; fi
+    exit
+fi
+run_extension_options_policy_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionOptionsChecks.swift -o "$MANUAL/extension-options-policy-checks"
+    "$MANUAL/extension-options-policy-checks"
+}
+if [[ "${1:-}" == "extension-options-policy-test" ]]; then run_extension_options_policy_checks; exit; fi
+run_extension_management_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineExtensionManagementChecks.swift -o "$MANUAL/extension-management-checks"
+    "$MANUAL/extension-management-checks"
+}
+if [[ "${1:-}" == "extension-management-test" ]]; then run_extension_management_core_checks; exit; fi
+if [[ "${1:-}" == "native-extension-permission-controls-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionPermissionControlsChecks.swift -o "$MANUAL/native-extension-permission-controls-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-permission-controls-checks"; fi
+    exit
+fi
+run_developer_tools_geometry_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/BrowserDeveloperToolsGeometry.swift scripts/BrowserDeveloperToolsGeometryChecks.swift -o "$MANUAL/developer-tools-geometry-checks"
+    "$MANUAL/developer-tools-geometry-checks"
+}
+if [[ "${1:-}" == "developer-tools-geometry-test" ]]; then run_developer_tools_geometry_checks; exit; fi
+run_default_browser_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/DefaultBrowserRequestChecks.swift -o "$MANUAL/default-browser-checks"
+    "$MANUAL/default-browser-checks"
+}
+if [[ "${1:-}" == "default-browser-core-test" ]]; then run_default_browser_core_checks; exit; fi
+run_page_pdf_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/PagePDF.swift scripts/PagePDFChecks.swift -o "$MANUAL/page-pdf-checks"
+    "$MANUAL/page-pdf-checks"
+}
+if [[ "${1:-}" == "page-pdf-core-test" ]]; then run_page_pdf_core_checks; exit; fi
+run_page_capture_payload_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/BrowserPageCapturePayload.swift scripts/BrowserPageCapturePayloadChecks.swift -o "$MANUAL/page-capture-payload-checks"
+    "$MANUAL/page-capture-payload-checks"
+}
+if [[ "${1:-}" == "page-capture-payload-test" ]]; then run_page_capture_payload_checks; exit; fi
+run_extension_sidepanel_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionSidePanelChecks.swift -o "$MANUAL/extension-sidepanel-core-checks"
+    "$MANUAL/extension-sidepanel-core-checks"
+}
+if [[ "${1:-}" == "extension-sidepanel-core-test" ]]; then run_extension_sidepanel_core_checks; exit; fi
+if [[ "${1:-}" == "native-output-core-test" ]]; then
+    run_page_pdf_core_checks
+    run_page_capture_payload_checks
+    run_extension_sidepanel_core_checks
+    exit
+fi
+if [[ "${1:-}" == "chromium-policy-test" ]]; then
+    evidence="${ALCOVE_POLICY_EVIDENCE_DIR:-$PWD/.build/chromium-policy-evidence}"
+    mkdir -p "$evidence"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/BrowserLocalFileURLPolicy.swift scripts/BrowserLocalFileURLPolicyChecks.swift -o "$MANUAL/selected-local-file-url-checks"
+    "$MANUAL/selected-local-file-url-checks" 2>&1 | tee "$evidence/selected-local-file-policy.log"
+    run_chromium_downloads_core_checks 2>&1 | tee "$evidence/downloads-core.log"
+    run_chromium_reader_article_checks 2>&1 | tee "$evidence/reader-article.log"
+    run_device_chooser_core_checks 2>&1 | tee "$evidence/device-chooser-core.log"
+    run_autofill_prompt_core_checks 2>&1 | tee "$evidence/autofill-prompt-core.log"
+    run_cast_dialog_core_checks 2>&1 | tee "$evidence/cast-dialog-core.log"
+    run_extension_options_policy_checks 2>&1 | tee "$evidence/extension-options-policy.log"
+    run_extension_management_core_checks 2>&1 | tee "$evidence/extension-management-core.log"
+    run_developer_tools_geometry_checks 2>&1 | tee "$evidence/developer-tools-geometry.log"
+    run_default_browser_core_checks 2>&1 | tee "$evidence/default-browser-core.log"
+    run_page_pdf_core_checks 2>&1 | tee "$evidence/page-pdf-core.log"
+    run_page_capture_payload_checks 2>&1 | tee "$evidence/page-capture-payload.log"
+    run_extension_sidepanel_core_checks 2>&1 | tee "$evidence/extension-sidepanel-core.log"
+    run_original_ublock_installation_checks 2>&1 | tee "$evidence/original-ublock.log"
+    run_page_find_session_checks 2>&1 | tee "$evidence/find-session.log"
+    run_native_window_adoption_core_checks 2>&1 | tee "$evidence/window-adoption-core.log"
+    run_chromium_extension_installation_core_checks 2>&1 | tee "$evidence/core.log"
+    run_chromium_preview_configuration_checks 2>&1 | tee "$evidence/configuration.log"
+    run_chromium_initial_navigation_checks 2>&1 | tee "$evidence/initial-navigation.log"
+    run_chromium_preview_update_checks 2>&1 | tee "$evidence/preview-update.log"
+    run_extension_profile_consent_checks 2>&1 | tee "$evidence/profile-consent.log"
+    run_update_product_checks 2>&1 | tee "$evidence/update-product.log"
+    run_chromium_update_controller_checks 2>&1 | tee "$evidence/update-controller.log"
+    run_update_publisher_product_checks 2>&1 | tee "$evidence/update-publisher.log"
+    run_legacy_update_checks 2>&1 | tee "$evidence/update-legacy.log"
+    exit
+fi
+if [[ "${1:-}" == "native-extension-crx-ui-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionCRXActionsChecks.swift -o "$MANUAL/native-extension-crx-ui-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-crx-ui-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-extension-menu-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionMenu.swift scripts/NativeExtensionMenuChecks.swift -o "$MANUAL/native-extension-menu-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-menu-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "extension-popup-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserExtensionPopup.swift scripts/BrowserExtensionPopupChecks.swift -o "$MANUAL/extension-popup-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/extension-popup-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "engine-extension-control-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionCatalogAuthorityChecks.swift -o "$MANUAL/engine-extension-control-checks"
+    "$MANUAL/engine-extension-control-checks"
+    exit
+fi
+if [[ "${1:-}" == "engine-extension-action-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionActionChecks.swift -o "$MANUAL/extension-action-checks"
+    "$MANUAL/extension-action-checks"
+    exit
+fi
+if [[ "${1:-}" == "extension-catalog-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionCatalogChecks.swift -o "$MANUAL/extension-catalog-checks"
+    "$MANUAL/extension-catalog-checks"
+    exit
+fi
+if [[ "${1:-}" == "extension-consent-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionConsentChecks.swift -o "$MANUAL/extension-consent-checks"
+    "$MANUAL/extension-consent-checks"
+    exit
+fi
+if [[ "${1:-}" == "permission-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EnginePermissionChecks.swift -o "$MANUAL/permission-checks"
+    "$MANUAL/permission-checks"
+    exit
+fi
+run_engine_profile_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineProfileChecks.swift -o "$MANUAL/engine-profile-checks"
+    "$MANUAL/engine-profile-checks"
+}
+if [[ "${1:-}" == "engine-profile-test" ]]; then run_engine_profile_checks; exit; fi
+run_engine_window_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineWindowChecks.swift -o "$MANUAL/engine-window-checks"
+    "$MANUAL/engine-window-checks"
+}
+if [[ "${1:-}" == "engine-window-test" ]]; then run_engine_window_checks; exit; fi
+run_engine_application_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineApplicationChecks.swift -o "$MANUAL/engine-application-checks"
+    "$MANUAL/engine-application-checks"
+}
+if [[ "${1:-}" == "engine-application-test" ]]; then run_engine_application_checks; exit; fi
+if [[ "${1:-}" == "engine-transient-profile-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineTransientProfileChecks.swift -o "$MANUAL/engine-transient-profile-checks"
+    "$MANUAL/engine-transient-profile-checks"
+    exit
+fi
+run_native_window_request_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/NativeWindowRequestChecks.swift -o "$MANUAL/native-window-request-checks"
+    "$MANUAL/native-window-request-checks"
+}
+if [[ "${1:-}" == "engine-native-window-test" ]]; then run_native_window_request_checks; exit; fi
+run_stored_page_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineStoredPageChecks.swift -o "$MANUAL/stored-page-checks"
+    "$MANUAL/stored-page-checks"
+}
+if [[ "${1:-}" == "stored-page-test" ]]; then run_stored_page_checks; exit; fi
+if [[ "${1:-}" == "tab-adoption-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineTabAdoptionChecks.swift -o "$MANUAL/tab-adoption-checks"
+    "$MANUAL/tab-adoption-checks"
+    exit
+fi
+if [[ "${1:-}" == "stored-owner-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineStoredOwnerChecks.swift -o "$MANUAL/stored-owner-checks"
+    "$MANUAL/stored-owner-checks"
+    exit
+fi
+run_presentation_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EnginePresentationChecks.swift -o "$MANUAL/presentation-checks"
+    "$MANUAL/presentation-checks"
+}
+if [[ "${1:-}" == "presentation-test" ]]; then run_presentation_checks; exit; fi
+run_page_retirement_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/PageRetirementChecks.swift -o "$MANUAL/page-retirement-checks"
+    "$MANUAL/page-retirement-checks"
+}
+if [[ "${1:-}" == "page-retirement-test" ]]; then run_page_retirement_checks; exit; fi
+run_page_backend_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/PageBackendChecks.swift -o "$MANUAL/page-backend-checks"
+    "$MANUAL/page-backend-checks"
+}
+if [[ "${1:-}" == "page-backend-test" ]]; then run_page_backend_checks; exit; fi
 run_easel_core_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EaselCoreChecks.swift -o "$MANUAL/easel-core-checks"
     "$MANUAL/easel-core-checks"
@@ -69,6 +367,155 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+if [[ "${1:-}" == "browser-native-bookmark-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeBookmarkChecks.swift -o "$MANUAL/browser-native-bookmark-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-bookmark-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-page-save-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserPageSaveChecks.swift -o "$MANUAL/browser-page-save-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-page-save-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-local-file-open-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserLocalFileOpenNativeChecks.swift -o "$MANUAL/browser-local-file-open-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-local-file-open-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-local-file-acceptance-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/ControlledLocalFileOpenPanel.swift scripts/BrowserLocalFileAcceptanceChecks.swift -o "$MANUAL/browser-local-file-acceptance-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-local-file-acceptance-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-page-print-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserPagePrintChecks.swift -o "$MANUAL/browser-page-print-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-page-print-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-tab-audio-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserTabAudioChecks.swift -o "$MANUAL/browser-tab-audio-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-tab-audio-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-native-developer-tools-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeDeveloperToolsChecks.swift -o "$MANUAL/browser-native-developer-tools-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-developer-tools-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-native-pdf-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativePDFChecks.swift -o "$MANUAL/browser-native-pdf-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-pdf-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-native-easel-capture-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeEaselCaptureChecks.swift -o "$MANUAL/browser-native-easel-capture-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-easel-capture-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-extension-sidepanel-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestFixtures.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionSidePanelChecks.swift -o "$MANUAL/native-extension-sidepanel-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-sidepanel-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-native-reader-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeReaderChecks.swift -o "$MANUAL/browser-native-reader-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-reader-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-download-actions-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/NativeDownloadsUI.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeDownloadActionsChecks.swift -o "$MANUAL/native-download-actions-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-download-actions-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-downloads-availability-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeDownloadsAvailabilityChecks.swift -o "$MANUAL/native-downloads-availability-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-downloads-availability-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-window-adoption-ui-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeWindowAdoptionChecks.swift -o "$MANUAL/browser-native-window-adoption-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-window-adoption-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-page-find-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserPageFindChecks.swift -o "$MANUAL/browser-page-find-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-page-find-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-page-zoom-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserPageZoomChecks.swift -o "$MANUAL/browser-page-zoom-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-page-zoom-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "welcome-customization-native-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/WelcomeCustomizationNativeChecks.swift -o "$MANUAL/welcome-customization-native-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/welcome-customization-native-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "sidebar-native-rendering-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/SidebarNativeRenderingChecks.swift -o "$MANUAL/sidebar-native-rendering-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/sidebar-native-rendering-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "chromium-incoming-link-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/ChromiumIncomingLinkChecks.swift -o "$MANUAL/chromium-incoming-link-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/chromium-incoming-link-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-url-navigation-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeURLNavigationChecks.swift -o "$MANUAL/browser-native-url-navigation-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-url-navigation-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-extension-installation-ui-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionInstallationActionsChecks.swift -o "$MANUAL/native-extension-installation-actions-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-installation-actions-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "local-title-tidy-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/LocalTitleTidyChecks.swift -o "$MANUAL/local-title-tidy-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/local-title-tidy-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "local-title-ui-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/LocalTitleUIChecks.swift -o "$MANUAL/local-title-ui-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/local-title-ui-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-extension-manager-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestFixtures.swift scripts/NativeExtensionManagerChecks.swift -o "$MANUAL/native-extension-manager-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-manager-checks"; fi
+    exit
+fi
+run_browser_stored_page_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserStoredPageChecks.swift scripts/NativePageHostChecks.swift scripts/BrowserNativeRootChecks.swift scripts/NativeWindowRootReviewChecks.swift scripts/BrowserNativeTabChecks.swift scripts/BrowserNativePrimaryWindowChecks.swift scripts/BrowserApplicationUIChecks.swift scripts/BrowserApplicationUIReviewChecks.swift scripts/BrowserProfileShutdownChecks.swift scripts/BrowserProfileStateChecks.swift scripts/BrowserProfileBindingChecks.swift scripts/BrowserTabAdoptionChecks.swift scripts/BrowserPermissionChecks.swift scripts/BrowserExtensionConsentChecks.swift scripts/EngineWindowFixtures.swift scripts/PageOutputFixtures.swift -o "$MANUAL/browser-stored-page-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-stored-page-checks"; fi
+}
+if [[ "${1:-}" == "stored-page-source-test" ]]; then run_browser_stored_page_checks "$@"; exit; fi
+if [[ "${1:-}" == "native-extension-shortcut-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/NativeExtensionMountReceiptChecks.swift scripts/NativeExtensionRequestFixtures.swift scripts/NativeExtensionWindowAnchorChecks.swift scripts/NativeExtensionShortcutChecks.swift -o "$MANUAL/native-extension-shortcut-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-shortcut-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-extension-request-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestFixtures.swift scripts/NativeExtensionRequestChecks.swift -o "$MANUAL/native-extension-request-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-request-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-extension-control-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionControlRoutingChecks.swift -o "$MANUAL/native-extension-control-routing-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-control-routing-checks"; fi
+    exit
+fi
+
+run_page_backend_native_checks() {
+    local result=0
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/OwnedWebsiteStores.swift scripts/PageBackendNativeChecks.swift -o "$MANUAL/page-backend-native-checks"
+    "$MANUAL/page-backend-native-checks" || result=1
+    ALCOVE_CHECK_STORE_RECOVERY=1 "$MANUAL/page-backend-native-checks" || result=1
+    return "$result"
+}
+if [[ "${1:-}" == "page-backend-native-test" ]]; then run_page_backend_native_checks; exit; fi
 run_mini_player_checks() {
     local generated fixture result=0
     generated="$(mktemp -d "$MANUAL/mini-player-sources.XXXXXX")"
@@ -130,19 +577,42 @@ run_easel_capture_website_checks() {
     run_easel_capture_website_binary "$MANUAL/easel-capture-website-checks"
 }
 run_easel_capture_website_binary() {
-    local capture_port capture_pid capture_result
+    local capture_port capture_pid capture_result capture_alive capture_log
+    local capture_case="${2:-$(basename "$1")}"
     capture_port="$(mktemp "$MANUAL/capture-port.XXXXXX")"
-    python3 scripts/ReaderFixture.py "$capture_port" > "$MANUAL/capture-fixture.log" 2>&1 &
+    capture_log="$(mktemp "$MANUAL/capture-fixture.XXXXXX")"
+    python3 scripts/ReaderFixture.py "$capture_port" > "$capture_log" 2>&1 &
     capture_pid=$!
     trap 'kill "$capture_pid" 2>/dev/null || true; wait "$capture_pid" 2>/dev/null || true; rm -f "$capture_port"' EXIT
     for attempt in {1..500}; do [[ -s "$capture_port" ]] && break; kill -0 "$capture_pid" 2>/dev/null || break; sleep 0.02; done
-    [[ -s "$capture_port" ]] || { cat "$MANUAL/capture-fixture.log"; return 1; }
+    if [[ ! -s "$capture_port" ]]; then
+        capture_alive=0
+        if kill -0 "$capture_pid" 2>/dev/null; then capture_alive=1; fi
+        printf 'FAIL: Owned ReaderFixture startup: fixture=%s attempts=%s python_alive=%s port_file=%s log=%s\n' "$capture_case" "$attempt" "$capture_alive" "$capture_port" "$capture_log"
+        if [[ "${ALCOVE_FIXTURE_STARTUP_TRACE:-0}" == 1 && "$capture_alive" == 1 && "$(<"$capture_log")" == *"TRACE ReaderFixture diagnostics ready"* ]]; then
+            kill -USR1 "$capture_pid" 2>/dev/null || true
+            sleep 0.05
+        fi
+        cat "$capture_log"
+        kill "$capture_pid" 2>/dev/null || true; wait "$capture_pid" 2>/dev/null || true
+        rm -f "$capture_port"; trap - EXIT
+        return 1
+    fi
+    printf 'TRACE owned ReaderFixture ready: fixture=%s attempt=%s pid=%s\n' "$capture_case" "$attempt" "$capture_pid"
     capture_result=0
     ALCOVE_CAPTURE_FIXTURE_URL="http://127.0.0.1:$(cat "$capture_port")/" ALCOVE_LIVE_FIXTURE_URL="http://127.0.0.1:$(cat "$capture_port")/" "$@" || capture_result=$?
     kill "$capture_pid" 2>/dev/null || true; wait "$capture_pid" 2>/dev/null || true
     rm -f "$capture_port"; trap - EXIT
     return "$capture_result"
 }
+run_easel_static_capture_checks() {
+    for fixture in EaselCaptureChecks EaselCaptureCoordinatorChecks; do
+        xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/PageOutputFixtures.swift "scripts/$fixture.swift" -o "$MANUAL/$fixture"
+        "$MANUAL/$fixture"
+    done
+    run_easel_capture_website_checks
+}
+if [[ "${1:-}" == "easel-static-capture-test" ]]; then run_easel_static_capture_checks; exit; fi
 run_easel_image_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/EaselImageImport.swift scripts/EaselImageChecks.swift -o "$MANUAL/easel-image-checks"
     "$MANUAL/easel-image-checks"
@@ -286,19 +756,28 @@ if [[ "${1:-}" == "mini-player-media-test" ]]; then
     run_easel_live_media_binary "$MANUAL/mini-player-media-checks"
     exit
 fi
+if [[ "${1:-}" == "connection-information-native-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/MiniPlayerOwnedWindowCapture.swift scripts/ConnectionInformationNativeChecks.swift -o "$MANUAL/connection-information-native-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then run_easel_live_media_binary "$MANUAL/connection-information-native-checks"; fi
+    exit
+fi
 run_easel_live_media_checks() {
-    local generated fixture result=0
+    local generated fixture fixture_result result=0
     local fixtures=(EaselLiveMediaChecks QuickBrowseLifecycleChecks EaselLivePageChecks EaselLiveHandoffChecks
         BrowserWindowHandoffChecks EaselLivePolicyChecks EaselLiveControlsChecks)
     generated="$(mktemp -d "$MANUAL/live-media-sources.XXXXXX")"
     python3 scripts/prepare-easel-live-checks.py "$generated" "${fixtures[@]}"
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/PageOutputFixtures.swift scripts/OwnedWebsiteStores.swift scripts/OwnedExtensionControllers.swift "$generated/"*.swift -o "$MANUAL/easel-live-media-checks"
     for fixture in "${fixtures[@]}"; do
+        fixture_result=0
+        printf 'BEGIN easel-live-media fixture=%s\n' "$fixture"
         case "$fixture" in
-            EaselLiveMediaChecks) run_easel_live_media_binary "$MANUAL/easel-live-media-checks" "$fixture" || result=1 ;;
-            QuickBrowseLifecycleChecks) "$MANUAL/easel-live-media-checks" "$fixture" || result=1 ;;
-            *) run_easel_capture_website_binary "$MANUAL/easel-live-media-checks" "$fixture" || result=1 ;;
+            EaselLiveMediaChecks) run_easel_live_media_binary "$MANUAL/easel-live-media-checks" "$fixture" || fixture_result=$? ;;
+            QuickBrowseLifecycleChecks) "$MANUAL/easel-live-media-checks" "$fixture" || fixture_result=$? ;;
+            *) run_easel_capture_website_binary "$MANUAL/easel-live-media-checks" "$fixture" || fixture_result=$? ;;
         esac
+        printf 'END easel-live-media fixture=%s exit=%s\n' "$fixture" "$fixture_result"
+        if [[ "$fixture_result" != 0 ]]; then result=1; fi
     done
     rm -rf "$generated"
     return "$result"
@@ -716,10 +1195,10 @@ if [[ "${1:-}" == "sidebar-layout-test" ]]; then
     exit
 fi
 run_native_fullscreen_checks() {
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library Sources/Browser/NativeWindowChrome.swift scripts/NativeChromeFullscreenChecks.swift -o "$MANUAL/native-fullscreen-checks"
-    "$MANUAL/native-fullscreen-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library Sources/Browser/NativeChromeToolbarLeases.swift Sources/Browser/NativeWindowChrome.swift scripts/NativeChromeFullscreenChecks.swift -o "$MANUAL/native-fullscreen-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-fullscreen-checks"; fi
 }
-if [[ "${1:-}" == "native-fullscreen-test" ]]; then run_native_fullscreen_checks; exit; fi
+if [[ "${1:-}" == "native-fullscreen-test" ]]; then run_native_fullscreen_checks "$@"; exit; fi
 run_browser_sheet_quit_checks() {
     xcrun swiftc "${FLAGS[@]}" -warnings-as-errors -parse-as-library -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/BrowserSheetQuitChecks.swift -o "$MANUAL/browser-sheet-quit-checks"
     "$MANUAL/browser-sheet-quit-checks"
@@ -783,6 +1262,41 @@ if [[ "${1:-}" == "profile-store-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "test" ]]; then
+    run_live_media_deadline_checks
+    run_chromium_downloads_core_checks
+    run_chromium_reader_article_checks
+    run_device_chooser_core_checks
+    run_autofill_prompt_core_checks
+    run_cast_dialog_core_checks
+    run_extension_options_policy_checks
+    run_extension_management_core_checks
+    run_developer_tools_geometry_checks
+    run_default_browser_core_checks
+    run_page_pdf_core_checks
+    run_page_capture_payload_checks
+    run_extension_sidepanel_core_checks
+    run_original_ublock_installation_checks
+    run_page_find_session_checks
+    run_native_window_adoption_core_checks
+    run_connection_information_core_checks
+    run_chromium_extension_installation_core_checks
+    run_chromium_preview_configuration_checks
+    run_chromium_initial_navigation_checks
+    run_chromium_preview_update_checks
+    run_extension_profile_consent_checks
+    run_update_product_checks
+    run_chromium_update_controller_checks
+    run_update_publisher_product_checks
+    run_page_retirement_checks
+    run_presentation_checks
+    run_stored_page_checks
+    run_browser_stored_page_checks
+    run_native_window_request_checks
+    run_engine_application_checks
+    run_engine_window_checks
+    run_engine_profile_checks
+    run_page_backend_checks
+    run_page_backend_native_checks
     run_metadata_cached_retry_checks
     run_easel_tab_checks
     run_easel_draft_checks

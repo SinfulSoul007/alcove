@@ -10,7 +10,12 @@ public enum UpdateReleaseManifest {
     public static let payloadFilename = "Alcove-update-manifest-v1.json"
     public static let signatureFilename = "Alcove-update-manifest-v1.sig"
     public static let maximumPayloadBytes = 64 * 1024
-    private static let product = "dev.openbrowser.mac"
+    public static func payloadFilename(for product: UpdateProduct) -> String {
+        product == .webKit ? payloadFilename : "AlcoveChromium-update-manifest-v1.json"
+    }
+    public static func signatureFilename(for product: UpdateProduct) -> String {
+        product == .webKit ? signatureFilename : "AlcoveChromium-update-manifest-v1.sig"
+    }
 
     public struct Installer: Codable, Sendable {
         public let filename: String
@@ -46,17 +51,17 @@ public enum UpdateReleaseManifest {
     }
 
     /// The publisher signs these exact bytes and distributes the signature separately.
-    public static func makePayload(tag: String, commit: String, installers: [Installer]) throws -> Data {
-        let manifest = Payload(version: 1, product: product, tag: tag, commit: commit,
+    public static func makePayload(tag: String, commit: String, installers: [Installer], product: UpdateProduct = .webKit) throws -> Data {
+        let manifest = Payload(version: 1, product: product.rawValue, tag: tag, commit: commit,
                                installers: installers.sorted { $0.filename < $1.filename })
-        try validate(manifest)
+        try validate(manifest, product: product)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         return try encoder.encode(manifest)
     }
 
     public static func authenticate(
-        _ offer: UpdateOffer, payload: Data, signature: Data, trustedKey: Curve25519.Signing.PublicKey
+        _ offer: UpdateOffer, payload: Data, signature: Data, trustedKey: Curve25519.Signing.PublicKey, product: UpdateProduct = .webKit
     ) throws -> AuthenticatedUpdate {
         guard !payload.isEmpty, payload.count <= maximumPayloadBytes else { throw InvalidManifest.malformed }
         guard signature.count == 64, trustedKey.isValidSignature(signature, for: payload) else {
@@ -65,8 +70,8 @@ public enum UpdateReleaseManifest {
         guard let manifest = try? JSONDecoder().decode(Payload.self, from: payload) else {
             throw InvalidManifest.malformed
         }
-        guard manifest.product == product, manifest.tag == offer.tag else { throw InvalidManifest.mismatchedRelease }
-        try validate(manifest)
+        guard manifest.product == product.rawValue, manifest.tag == offer.tag else { throw InvalidManifest.mismatchedRelease }
+        try validate(manifest, product: product)
 
         let asset = offer.asset
         guard let signed = manifest.installers.first(where: { $0.filename == asset.filename }),
@@ -78,13 +83,13 @@ public enum UpdateReleaseManifest {
         ))
     }
 
-    private static func validate(_ manifest: Payload) throws {
+    private static func validate(_ manifest: Payload, product: UpdateProduct) throws {
         guard manifest.version == 1, manifest.tag.utf8.count <= 128, let version = SemanticVersion(manifest.tag),
               manifest.commit.utf8.count == 40,
               manifest.commit.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
             throw InvalidManifest.malformed
         }
-        let allowedFiles = Set(["dmg", "zip"].map { UpdateCatalog.installerFilename(version: version, suffix: $0) })
+        let allowedFiles = Set(["dmg", "zip"].map { product.installerFilename(version: version, suffix: $0) })
         let filenames = Set(manifest.installers.map(\.filename))
         guard !filenames.isEmpty, filenames.count == manifest.installers.count, filenames.isSubset(of: allowedFiles),
               manifest.installers.allSatisfy({ $0.size > 0 && UpdateCatalog.normalizedSHA256($0.sha256) != nil }) else {

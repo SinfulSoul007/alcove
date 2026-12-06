@@ -18,6 +18,10 @@ struct UpdatesPanel: View {
                 Button("Done", action: onClose).keyboardShortcut(.cancelAction)
             }
             Text("Installed: \(controller.installedTag)").font(.subheadline).foregroundStyle(.secondary)
+            if !controller.updatesEnabled {
+                Text(controller.unavailableReason).foregroundStyle(.secondary)
+                Spacer()
+            } else {
             HStack {
                 Picker("Release channel", selection: $channel) {
                     ForEach(UpdateChannel.allCases) { Text($0.title).tag($0) }
@@ -56,6 +60,7 @@ struct UpdatesPanel: View {
                 if let date = controller.lastChecked {
                     Text("Last successful check \(date.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
                 }
+            }
             }
         }.padding(24).frame(width: 650, height: min(620, max(440, availableHeight)))
     }

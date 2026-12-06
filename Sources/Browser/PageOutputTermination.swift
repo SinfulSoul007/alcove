@@ -43,6 +43,21 @@ typealias PageOutputQuitPresenter = (Int, @escaping (PageOutputQuitChoice) -> Vo
         }
         return true
     }
+    /// The engine may cancel after this host has already agreed to quit.
+    /// Revoke only the choice; accepted file writes keep their own lifetime.
+    func cancelDecision() {
+        let dismiss = detachDecision(); dismiss()
+    }
+    /// Detach the specific cancelled choice immediately. Its native presenter
+    /// is dismissed later, without touching any subsequent termination attempt.
+    func detachDecision() -> () -> Void {
+        guard let current = attempt else { return {} }
+        attempt = nil
+        current.delay?.cancel(); current.delay = nil
+        current.presentationID = nil
+        let cancellation = current.cancellation; current.cancellation = nil
+        return { cancellation?() }
+    }
     private func dismiss(_ current: Attempt) {
         current.presentationID = nil
         let cancellation = current.cancellation; current.cancellation = nil

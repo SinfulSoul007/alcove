@@ -38,6 +38,7 @@ struct PrivateExtensionReopenReview {
     let windows:[ExtensionWindowKind:ExtensionBrowserWindow],pages:[UUID:PrivateExtensionReopenPage],peeks:[PeekContext:PrivateExtensionReopenPage]
     static func encoded(_ client:BrowserStore) throws -> Data {let encoder = JSONEncoder();encoder.outputFormatting = [.sortedKeys];return try encoder.encode(client.makeDocument())}
     init(client:BrowserStore,window:NSWindow) throws {
+        guard client.pageEngine == .webKit else { throw ProfileError.wrongEngine }
         guard client.isPrivate,!client.isShuttingDown,client.extensionWindows.values.contains(where:{$0.window === window}),window.attachedSheet == nil else {throw ExtensionHostError.stale}
         guard !client.profileDataOperationInProgress,!client.profileUnavailable(BrowserProfile.defaultID) else {throw ProfileError.busy}
         self.client = client;self.window = window;host = client.extensionHosting;hadHost = host != nil
@@ -149,6 +150,7 @@ extension BrowserStore {
     private var prepared:AssociatedPrivateExtensionHost?,adopted = false,closed = false
     init(client:BrowserStore,owner:BrowserWindowOwner,profileID:UUID) throws {
         let normal = owner.store
+        guard client.pageEngine == .webKit, normal.pageEngine == .webKit else { throw ProfileError.wrongEngine }
         guard client.isPrivate,!client.isShuttingDown,!owner.isClosed,!normal.isPrivate,!normal.isShuttingDown,
               !normal.awaitingInitialMetadata,normal.vault != nil,!normal.profileUnavailable(profileID),
               let profile = normal.profiles.first(where:{$0.id == profileID}),let controllerID = profile.extensionControllerID,

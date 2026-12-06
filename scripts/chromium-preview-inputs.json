@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "engineSource": "4a1798f6c0b6fed46834c88ca51e9c8c278074c2",
+  "engineVersion": "158.0.8127.88",
+  "inputs": [
+    {
+      "path": "ArdiaCore-659b17962c65.tar.xz",
+      "url": "https://github.com/ardia-browser/ardia/releases/download/engine-659b17962c65/ArdiaCore-659b17962c65.tar.xz",
+      "bytes": 104312916,
+      "sha256": "4cfd922bd97d6857e1ff5ba0c081c4fd6d601c3c55fe9d9d744980bf094ede04"
+    },
+    {
+      "path": "ArdiaCore-659b17962c65-source.tar.xz",
+      "url": "https://github.com/ardia-browser/ardia/releases/download/engine-659b17962c65/ArdiaCore-659b17962c65-source.tar.xz",
+      "bytes": 6787708,
+      "sha256": "ee86fbeae4675d8399547df895b152e4e4d90bb755b9d06b256a77b5bc49be45"
+    },
+    {
+      "path": "references/ArdiaCore.h",
+      "url": "https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/engine/ardiacore/src/ardia/core/public/ArdiaCore.h",
+      "bytes": 18868,
+      "sha256": "230284b6c56fea1c6e687ef591e8e71375291ac6948f583be836b7a8a0bd282d"
+    },
+    {
+      "path": "references/NOTICE",
+      "url": "https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/NOTICE",
+      "bytes": 4021,
+      "sha256": "8d4d8a52fb6f278ed8e84e1b2062f368b91a2a777a498b31d1ac54137e869e5d"
+    },
+    {
+      "path": "references/launch-policy/embed.sh",
+      "url": "https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/packages/ardiacore/scripts/embed.sh",
+      "bytes": 3127,
+      "sha256": "f933579ce2e669e8cd710354bc0d908de8ab8417cb8fb7f8cd672178afa634c1"
+    },
+    {
+      "path": "references/launch-policy/Info.plist",
+      "url": "https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/apps/browser/macos/Ardia-macOS/Info.plist",
+      "bytes": 5669,
+      "sha256": "333c199942935f53fc3fcb70a7dfda02ea0e9d7c11f0818a771bff9ee46760c6"
+    },
+    {
+      "path": "references/launch-policy/gpu.entitlements",
+      "url": "https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/packages/ardiacore/scripts/signing/gpu.entitlements",
+      "bytes": 241,
+      "sha256": "958648f799e436860b51eaf55ec8f92d2c62da17001e23d96bc05ffc748f2a2a"
+    },
+    {
+      "path": "references/launch-policy/renderer.entitlements",
+      "url": "https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/packages/ardiacore/scripts/signing/renderer.entitlements",
+      "bytes": 241,
+      "sha256": "958648f799e436860b51eaf55ec8f92d2c62da17001e23d96bc05ffc748f2a2a"
+    }
+  ]
+}

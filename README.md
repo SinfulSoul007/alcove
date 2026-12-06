@@ -1,6 +1,6 @@
 # Alcove
 
-A native, open-source WebKit browser for Mac, inspired by Arc’s sidebar, Spaces and focused browsing workflow. Independent project; no Arc code, trademarks or assets are included.
+A native, open-source browser for Mac, inspired by Arc’s sidebar, Spaces and focused browsing workflow. The public preview uses system WebKit; a separate Chromium app is being developed. Independent project; no Arc code, trademarks or assets are included.
 
 **Status: experimental, unsigned preview.** Useful for testing, not yet recommended as your primary browser. No account or subscription is required. macOS 14 or newer; Apple Silicon and Intel.
 
@@ -16,6 +16,12 @@ Open the DMG and drag **Alcove.app** to Applications, or unzip it and move the a
 
 The preview also includes Reader, bookmark HTML export, native Easels with drawings/live webpages, and noninteractive automatic Keychain startup. Both optimized architectures and the universal installers are verified. It uses system WebKit; full uBlock Origin remains unsupported and the separate experimental engine is not included. Metadata format remains **11**. Full Arc parity, broader extension/site compatibility, accessibility, visual polish and hardware performance remain ongoing work.
 
+## Developing source
+
+The Chromium target builds a separate **Alcove Chromium Preview.app** with Alcove’s native interface, separate metadata and engine directories, Chrome extension installation, native navigation/Find/zoom/Print/Save/PDF, tab audio, bookmarks, selected local files, Reader, Easel captures, inline extension side panels, Developer Tools and download controls. Available extensions offer an explicit native user-script permission control; Settings and welcome offer default-browser setup. The original-uBlock installer reviews the official hash-pinned package, while filtering inside Alcove remains unqualified. Product-specific update feeds keep it separate from WebKit. The optimized source builds cleanly; native-engine startup, actual extension behavior, signing and installed distribution still need qualification. **The DMG above does not contain this development target.** See the [verified Chromium checkpoint and remaining work](docs/research/2026-12-06-chromium-preview-checkpoint.md) and [build instructions](docs/research/2026-12-05-chromium-delivery.md).
+
+The development branch adds opt-in, on-device pinned-title cleanup with undo in tab and Favorite menus. It is off by default and requires an available Apple Intelligence model on macOS 26 or newer; the browser still targets macOS 14. This is **not included in the 0.24.0 download above**. Native control checks pass, while integration, supported-device model output and release checks remain open. See the [source checkpoint](docs/research/2026-12-05-local-title-ui-checkpoint.md).
+
 ## First launch
 
 Alcove opens with its own skippable greeting, followed by theme and browsing preferences. Existing sessions and private windows skip setup. Reduce Motion and disabled interface animations bypass the opening animation; the welcome tour can be replayed.
@@ -25,6 +31,8 @@ Alcove opens with its own skippable greeting, followed by theme and browsing pre
 This is an unedited capture of the final downloaded app on macOS 15. The [opening greeting](docs/media/0.24/welcome.png) and [capture provenance](docs/media/0.24/provenance.json) come from the same installed-app qualification.
 
 ## Features
+
+These describe the downloadable WebKit preview. Chromium’s implemented source and remaining qualification are tracked in the development checkpoint above.
 
 - Compact, resizable Arc-style sidebar with Favorites tiles, pinned tabs/folders, Today and named Spaces.
 - Twelve per-Space themes, custom gradients and accent colors, color intensity, grain, Space icons, and a live appearance preview.
@@ -216,7 +224,7 @@ This runs core/store/profile/window-lifecycle/real-website/appearance/update che
 
 Broader website/login/media/download compatibility testing, accessibility and keyboard polish, full site-permission management, password-manager integration, independent security review, performance and energy benchmarks, expanded phishing/malware coverage, bookmark portability, Reader compatibility and broader Chrome extension and profile lifecycle testing remain. The public 0.23 preview includes Reader and bookmark export, with combined native/build/package and signed-update verification complete; their broader compatibility and desktop visual/accessibility QA remain open. Publisher-signed updates, bookmark HTML import, Downloads and Playing Tabs are implemented; their broader compatibility and native QA remain part of the release work.
 
-Arc-inspired next steps include more gesture/animation fidelity, automatic site-search discovery, broader Boosts/Easels compatibility and sharing, and media/Mini Player/PiP behavior. Quick Browse supplies the Little Arc-style external-link workflow. Favorites, drag organization and Shift-click Peek are implemented; full Arc parity is not claimed. Encrypted sync and assisted workflows remain unimplemented parts of the broader browser goal. No Safari-equivalent speed or complete-security claim is made.
+Arc-inspired next steps include more gesture/animation fidelity, automatic site-search discovery, broader Boosts/Easels compatibility and sharing, and media/Mini Player/PiP behavior. Quick Browse supplies the Little Arc-style external-link workflow. Favorites, drag organization and Shift-click Peek are implemented; full Arc parity is not claimed. Encrypted sync and the remaining assisted workflows are still part of the broader browser goal; the developing pinned-title component above is one source increment. No Safari-equivalent speed or complete-security claim is made.
 
 Optional tab suspension unloads idle background pages when a window has more than six live pages. It keeps their tabs and last addresses. Unsaved form entries and other in-memory state can be lost when an idle page unloads. The window can keep more than six live pages when playback, capture, or other activity prevents suspension. Optional archive preserves pinned tabs and each Space’s selected tab, and offers restore from the Library. Quick Browse has its own default six-hour policy and can be turned Off.
 

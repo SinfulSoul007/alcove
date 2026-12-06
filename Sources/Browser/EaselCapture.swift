@@ -22,6 +22,8 @@ struct EaselCaptureGeometry: Equatable, Sendable {
     weak var window: NSWindow?
     weak var renderedWeb: WKWebView?
     private weak var reader: ReaderSession?
+    private let nativeTarget: BrowserNativeEaselCaptureTarget?
+    var isNative: Bool { nativeTarget != nil }
     private(set) var capturedViewport: EaselCaptureViewport?
     let profileID: UUID, generation: UUID
     let document: NSUUID, presentation: NSUUID
@@ -37,6 +39,7 @@ struct EaselCaptureGeometry: Equatable, Sendable {
         try self.init(web: web, store: store, window: window, liveTarget: target)
     }
     private init(web: WKWebView, store: BrowserStore, window: NSWindow, liveTarget: EaselLivePreviewTarget?) throws {
+        nativeTarget = nil
         let authorized = liveTarget.map { $0.isCurrent && store.isCurrentLiveCapture(web, focused: false) && store.readerSession(for: web) == nil }
             ?? (store.liveCaptureID(for: web) == nil && store.isFocusedWebsite(web))
         guard authorized, web.window === window, window.attachedSheet == nil,
@@ -56,7 +59,49 @@ struct EaselCaptureGeometry: Equatable, Sendable {
             self.reader = reader; renderedWeb = reader.reader
         } else { renderedWeb = web }
     }
+    init(native target: BrowserNativeEaselCaptureTarget) throws {
+        guard target.isCurrent, target.canDispatch(), let store = target.store, let window = target.window,
+              store.canModifyLocalMetadata else { throw SearchInputError.contextChanged }
+        nativeTarget = target; self.store = store; self.window = window
+        profileID = target.binding.context.profileID; generation = store.easelImageGeneration(for: profileID)
+        document = NSUUID(); presentation = NSUUID(); url = target.url; spaceID = target.spaceID; liveTarget = nil
+        renderedWeb = target.renderedReader
+        var label = target.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if label.isEmpty { label = target.url.host ?? "Page capture" }
+        while label.utf8.count > 256 { label.removeLast() }
+        title = label
+    }
+    /// Capture only the native original. A displayed Reader uses the existing
+    /// inert presentation snapshot path through renderedWeb instead.
+    @discardableResult func snapshotNative(_ completion: @escaping (Result<EaselRaster, Error>) -> Void) -> Bool {
+        guard let nativeTarget, renderedWeb == nil, isCurrent else { return false }
+        // The final effect fence includes current command availability. Once
+        // accepted, retain the exact document through temporary focus/UI changes;
+        // EaselSheetReadiness waits before presenting its completed capture.
+        var issued = false
+        let accepted = nativeTarget.backend.capturePagePNG(expectedDocument: nativeTarget.document,
+            expectedContext: nativeTarget.binding.context, validating: { [weak self, weak nativeTarget] in
+                self?.isCurrent == true && (issued || nativeTarget?.canDispatch() == true)
+            }) { [weak self] result in
+                guard let self, self.isCurrent else { return }
+                do { completion(.success(try EaselRaster(data: result.get()))) }
+                catch { completion(.failure(error)) }
+            }
+        // The pinned SDK posts every reply after the accepted call returns.
+        // A refused dispatch must never advance into reply authority.
+        issued = accepted
+        return accepted
+    }
     var isCurrent: Bool {
+        if let nativeTarget {
+            guard let store, let window, nativeTarget.store === store, nativeTarget.window === window,
+                  !store.isShuttingDown, !store.profileUnavailable(profileID), store.canModifyLocalMetadata,
+                  store.easelImageGeneration(for: profileID) == generation,
+                  nativeTarget.binding.context.profileID == profileID,
+                  nativeTarget.binding.context.isPrivate == store.isPrivate, nativeTarget.isCurrent,
+                  nativeTarget.backend.outputDocumentID == nativeTarget.document, nativeTarget.isCurrent else { return false }
+            return renderedWeb === nativeTarget.renderedReader
+        }
         guard let store, let web, let window, let renderedWeb, !store.isShuttingDown,
               !store.profileUnavailable(profileID), store.canModifyLocalMetadata,
               store.easelImageGeneration(for: profileID) == generation,
@@ -71,7 +116,7 @@ struct EaselCaptureGeometry: Equatable, Sendable {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.user == nil, url.password == nil, url.absoluteString.utf8.count <= 8192 else { return nil }
         return url.absoluteString
     }
-    var canCaptureLive: Bool { reader == nil && renderedWeb === web && attributionURL != nil }
+    var canCaptureLive: Bool { nativeTarget == nil && reader == nil && renderedWeb === web && attributionURL != nil }
     func bindCapturedViewport(_ viewport: EaselCaptureViewport) {
         guard isCurrent, canCaptureLive, capturedViewport == nil else { return }
         capturedViewport = viewport
@@ -140,9 +185,13 @@ extension BrowserStore {
               !profileUnavailable(profile), web.url != nil, web.window != nil else { return false }
         return readerSession(for: web).map { $0.isCurrent && $0.state == .ready } ?? true
     }
-    var canRequestPageCapture: Bool { (primaryPeekView ?? currentView).map(canCapturePage) ?? false }
+    var canRequestPageCapture: Bool {
+        if let web = primaryPeekView ?? currentView { return canCapturePage(web) }
+        return pageEngine == .chromium && nativePageCaptureAvailable?() == true
+    }
     func requestPageCapture() {
-        guard let web = primaryPeekView ?? currentView, canCapturePage(web) else { return }
-        capturePageRequested?(web)
+        if let web = primaryPeekView ?? currentView {
+            guard canCapturePage(web) else { return }; capturePageRequested?(web)
+        } else if pageEngine == .chromium { nativePageCaptureRequested?() }
     }
 }

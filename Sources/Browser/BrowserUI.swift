@@ -103,6 +103,7 @@ class EdgeToEdgeWebHost: NSView {
 struct WebPane: NSViewRepresentable {
     let webView: WKWebView
     var store:BrowserStore?=nil
+    var expectedPeekContext: PeekContext? = nil
     var splitDestination: BrowserSplitDropTarget?
     var splitAccent: NSColor = .controlAccentColor
 
@@ -116,7 +117,9 @@ struct WebPane: NSViewRepresentable {
     func mount(in host: EdgeToEdgeWebHost) {
         let splitHost = host as? SplitDropWebHost
         if let store {
-            guard !store.isShuttingDown, webView.navigationDelegate === store, store.profileID(for: webView) != nil else {
+            // A retiring Peek subtree can update after its page has become a tab.
+            let matchesPeek = expectedPeekContext.map { store.peekContext(for: webView) == $0 } ?? true
+            guard matchesPeek, !store.isShuttingDown, webView.navigationDelegate === store, store.profileID(for: webView) != nil else {
                 host.removeContent(webView)
                 splitHost?.bindDrop(store: nil, destination: nil, color: splitAccent)
                 return
@@ -137,12 +140,15 @@ struct BrowserUI: View {
     @EnvironmentObject private var updates: UpdateController
     @AppStorage("sidebarWidth") private var savedSidebarWidth = SidebarSizing.defaultWidth
     private let initialSidebarWidth: Double
+    private let nativeExtensionSidePanel:BrowserNativeExtensionSidePanelModel?
     @StateObject private var reveal = SidebarRevealController()
-    @StateObject private var chrome = NativeWindowChrome()
+    @StateObject private var chrome: NativeWindowChrome
     @State private var resize = SidebarResizeState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    init(store: BrowserStore, sidebarDefaults: UserDefaults? = nil) {
+    init(store: BrowserStore, sidebarDefaults: UserDefaults? = nil, windowChrome: NativeWindowChrome? = nil, nativeExtensionSidePanel:BrowserNativeExtensionSidePanelModel? = nil) {
         self.store = store
+        self.nativeExtensionSidePanel=nativeExtensionSidePanel
+        _chrome = StateObject(wrappedValue:windowChrome ?? NativeWindowChrome())
         _savedSidebarWidth = AppStorage(wrappedValue: SidebarSizing.defaultWidth, "sidebarWidth", store: sidebarDefaults)
         let savedWidth = (sidebarDefaults ?? .standard).object(forKey: "sidebarWidth") as? Double
         initialSidebarWidth = SidebarSizing.validSavedWidth(savedWidth) ?? SidebarSizing.defaultWidth
@@ -176,6 +182,9 @@ struct BrowserUI: View {
         if store.awaitingInitialMetadata { MetadataStartupView(store: store) }
         else { browserBody }
     }
+    @ViewBuilder private var nativeContent:some View {
+        if let panel=nativeExtensionSidePanel{BrowserNativeExtensionSidePanelLayout(model:panel){content}}else{content}
+    }
     private var browserBody: some View {
         GeometryReader { geometry in
             let compact = store.extensionPopupProfileID != nil
@@ -186,7 +195,7 @@ struct BrowserUI: View {
             let floatingAllowed = !compact && !store.sidebarVisible && !sidebarInteractionBlocked
             ZStack(alignment: .leading) {
                 // Keep web content and sidebar mounted; transitions change layout, not view ownership.
-                content.padding(8).padding(.leading, managerShown ? managerWidth : (!compact && store.sidebarVisible ? width : 0))
+                nativeContent.padding(8).padding(.leading, managerShown ? managerWidth : (!compact && store.sidebarVisible ? width : 0))
                     .animation(resize.temporaryWidth == nil ? motion : nil, value: store.sidebarVisible)
                     .animation(motion,value:managerShown)
                 if !compact {
@@ -296,7 +305,7 @@ struct BrowserUI: View {
         VStack(spacing: 0) {
             if store.extensionPopupProfileID != nil { popupControls }
             else {
-                let clearance = store.sidebarVisible ? chrome.pageTopInset : max(chrome.height, chrome.pageTopInset)
+                let clearance = store.sidebarVisible ? 0 : max(chrome.height, chrome.pageTopInset)
                 Color.clear.frame(height: max(0, clearance - 8)).accessibilityHidden(true)
             }
             if !store.savingEnabled && !store.isPrivate {
@@ -315,7 +324,7 @@ struct BrowserUI: View {
                     .foregroundStyle(theme.ink).background { theme.surface }
             }
             if store.findVisible { FindBar(store: store) }
-            if let web = store.currentView, web.isLoading { ProgressView(value: web.estimatedProgress).progressViewStyle(.linear).tint(.purple).frame(height: 2) }
+            if let progress = store.primaryLoadingProgress { ProgressView(value: progress).progressViewStyle(.linear).tint(.purple).frame(height: 2) }
             if let layout = store.splitLayout {
                 splitControls(layout)
                 splitContent(layout)
@@ -397,6 +406,10 @@ struct BrowserUI: View {
         }
         else if let id, let tab = store.tab(id), EaselRoute.isNative(tab.url) {
             EaselPane(store: store, tabID: id).id(EaselPaneIdentity(tabID: id, profileID: store.profileID(for: id), easelID: EaselRoute.parse(tab.url)?.id))
+        }
+        else if let id, let tab = store.tab(id), !tab.url.isEmpty, store.pageEngine == .chromium {
+            if let page = store.pagePresentation(forTabID:id) { NativePagePane(presentation:page).id(id) }
+            else { Text("This page is unavailable.").foregroundStyle(.secondary).frame(maxWidth:.infinity,maxHeight:.infinity) }
         }
         else if let id, let tab = store.tab(id), !tab.url.isEmpty,
                 let webView = store.primaryPageView(for: id) {
@@ -527,6 +540,7 @@ struct SidebarTabRow: View {
                         .onDrag { store.beginSidebarTabDrag(tab.id) }
                 }
             }
+            SidebarTabAudioButton(store:store,tabID:tab.id)
             Button { store.close(tab.id) } label: { Image(systemName: "xmark").font(.system(size: 9)).frame(width: 18, height: 22) }.buttonStyle(.plain).opacity(hovered || appearance.alwaysShowCloseButtons ? 0.65 : 0).help(tab.pinned ? "Close page and keep pin" : "Close tab").accessibilityLabel(tab.pinned ? "Close pinned page" : "Close tab")
         }.padding(.horizontal, 10).frame(height: appearance.rowHeight)
         .background(store.focusedID == tab.id ? theme.selected : (hovered || hasSplitPane ? theme.tile : .clear),
@@ -545,9 +559,11 @@ struct SidebarTabRow: View {
         .contextMenu {
             PinnedAddressMenu(store: store, tabID: tab.id, actions: actions)
             Button("Rename Tab") { startRename() }.disabled(!store.canModifyLocalMetadata || tab.url.isEmpty)
+            LocalTitleRestoreAction(store: store, tabID: tab.id)
             if tab.customTitle != nil {
                 Button("Restore Tab Name") { store.restoreSidebarTabName(tab.id) }.disabled(!store.canModifyLocalMetadata)
             }
+            SidebarTabAudioMenu(store:store,tabID:tab.id)
             Button("Duplicate Tab") { store.duplicateSidebarTab(tab.id) }.disabled(!store.canDuplicateSidebarTab(tab.id))
             Button(tab.pinned ? "Unpin Tab" : "Pin Tab") { store.togglePin(tab.id) }.disabled(!store.canModifyLocalMetadata)
             Button("Add to Favorites") { store.toggleFavorite(tab.id) }.disabled(!store.canModifyLocalMetadata)

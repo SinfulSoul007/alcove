@@ -69,6 +69,13 @@ struct LibraryPanel: View {
                 if let archiveError { Text(archiveError).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
                 if archivedTabs.isEmpty { empty(archiveFilter == "All" ? "Archived tabs will appear here." : "Archived Quick Browse pages will appear here.") }
                 else { List(archivedTabs) { tab in archiveRow(tab, profileID: store.activeProfileID) } }
+            } else if store.pageEngine == .chromium {
+                #if canImport(ArdiaCore)
+                if let downloads=store.chromiumDownloads {ChromiumDownloadsPanel(downloads:downloads,profileID:store.activeProfileID)}
+                else {NativeDownloadsUnavailable(isPrivate:store.isPrivate)}
+                #else
+                NativeDownloadsUnavailable(isPrivate:store.isPrivate)
+                #endif
             } else {
                 if let downloadError { Text(downloadError).font(.caption).foregroundStyle(.red) }
                 let downloads = store.downloadsForActiveProfile
@@ -172,13 +179,15 @@ struct SettingsPanel: View {
                 Button("Welcome Tour") { store.presentedPanel = nil; store.onboardingVisible = true }.disabled(store.isPrivate || !store.savingEnabled)
                 Button("Updates…") { store.updatesVisible = true }
             }
+            GroupBox("Default Browser"){DefaultBrowserControl().padding(8)}
+            PinnedTitleSettings(store: store)
             GroupBox("Privacy") {
                 VStack(alignment: .leading, spacing: 12) {
                     if !store.savingEnabled && !store.isPrivate {
                         Button(store.unlocking ? "Unlocking…" : "Unlock Local Data…") { store.unlockLocalData() }.disabled(store.unlocking)
                         Text("Saving is paused. Existing data is preserved until Keychain access is restored.").foregroundStyle(.orange)
                     }
-                    Text(store.isPrivate ? "Private window: cookies and website storage stay in memory. Sessions and history are not saved." : "Sessions, profile libraries and preferences are encrypted locally with a key held in macOS Keychain. Website storage is managed separately by WebKit.")
+                    Text(store.isPrivate ? "Private window: cookies and website storage stay in memory. Sessions and history are not saved." : "Sessions, profile libraries and preferences are encrypted locally with a key held in macOS Keychain. Website storage is managed separately by \(store.pageEngine == .chromium ? "Chromium" : "WebKit").")
                     if store.isPrivate {
                         Text("This window has temporary website storage, separate from normal profiles. Manage normal profiles using Alcove → Manage Profiles.")
                     } else {

@@ -23,6 +23,7 @@ struct UpdateInstallerReview {
 final class UpdateController: ObservableObject {
     typealias Transport = (URLRequest) async throws -> (Data, URLResponse)
     let installedTag: String
+    let product: UpdateProduct
     @Published private(set) var checking = false
     @Published private(set) var result: UpdateCheckResult?
     @Published private(set) var authenticatedUpdate: AuthenticatedUpdate?
@@ -32,17 +33,25 @@ final class UpdateController: ObservableObject {
     @Published private(set) var checkedChannel: UpdateChannel?
     private let transport: Transport
     private let signingTrust: SigningTrust
+    var updatesEnabled: Bool { if case .disabled = signingTrust { return false }; return true }
+    let unavailableReason = "This development build has no update channel. Check Releases for newer builds."
 
-    var offer: UpdateOffer? { if case .available(let offer) = result { return offer }; return nil }
-    var installerAsset: UpdateAsset? { authenticatedUpdate?.asset ?? offer?.asset }
+    var offer: UpdateOffer? { guard updatesEnabled else { return nil }; if case .available(let offer) = result { return offer }; return nil }
+    var installerAsset: UpdateAsset? { updatesEnabled ? (authenticatedUpdate?.asset ?? offer?.asset) : nil }
     var releasePage: URL { UpdateCatalog.releasesURL }
 
     private enum SigningTrust {
-        case catalogOnly, required(Curve25519.Signing.PublicKey), invalid
+        case catalogOnly, required(Curve25519.Signing.PublicKey), invalid, disabled
 
-        static func from(bundle: Bundle) -> Self {
+        static func from(bundle: Bundle, product: UpdateProduct) -> Self {
+            let chromiumBundle = bundle.bundleIdentifier == UpdateProduct.chromiumPreview.rawValue || bundle.object(forInfoDictionaryKey: "AlcoveChromiumEngineSource") != nil
+            if product == .webKit && chromiumBundle { return .disabled }
+            if product == .chromiumPreview {
+                guard bundle.bundleIdentifier == product.rawValue,
+                      bundle.object(forInfoDictionaryKey: "AlcoveUpdateProduct") as? String == product.rawValue else { return .disabled }
+            }
             guard let value = bundle.object(forInfoDictionaryKey: "AlcoveUpdateSigningPublicKey") else {
-                return .catalogOnly
+                return product == .chromiumPreview ? .disabled : .catalogOnly
             }
             guard let text = value as? String, text.utf8.count == 44, let bytes = Data(base64Encoded: text),
                   let key = try? Curve25519.Signing.PublicKey(rawRepresentation: bytes) else { return .invalid }
@@ -50,21 +59,26 @@ final class UpdateController: ObservableObject {
         }
     }
 
-    private init(installedTag: String, signingTrust: SigningTrust, transport: @escaping Transport) {
+    private init(installedTag: String, signingTrust: SigningTrust, product: UpdateProduct, transport: @escaping Transport) {
         self.installedTag = installedTag
+        self.product = product
         self.signingTrust = signingTrust
         self.transport = transport
     }
     convenience init(installedTag: String, trustedSigningKey: Curve25519.Signing.PublicKey? = nil,
+                     product: UpdateProduct = .webKit, updatesEnabled: Bool = true,
                      transport: @escaping Transport) {
-        self.init(installedTag: installedTag, signingTrust: trustedSigningKey.map(SigningTrust.required) ?? .catalogOnly,
-                  transport: transport)
+        let trust: SigningTrust
+        if !updatesEnabled { trust = .disabled }
+        else if let trustedSigningKey { trust = .required(trustedSigningKey) }
+        else { trust = product == .chromiumPreview ? .disabled : .catalogOnly }
+        self.init(installedTag: installedTag, signingTrust: trust, product: product, transport: transport)
     }
-    convenience init(installedTag: String, session: URLSession? = nil) {
+    convenience init(installedTag: String, session: URLSession? = nil,
+                     product: UpdateProduct = .webKit, bundle: Bundle = .main, updatesEnabled: Bool = true) {
         let session = session ?? Self.makeSession()
-        self.init(installedTag: installedTag, signingTrust: .from(bundle: .main), transport: {
-            try await UpdateHTTP.load($0, using: session)
-        })
+        self.init(installedTag: installedTag, signingTrust: updatesEnabled ? .from(bundle: bundle, product: product) : .disabled,
+                  product: product, transport: { try await UpdateHTTP.load($0, using: session) })
     }
     private static func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
@@ -78,6 +92,7 @@ final class UpdateController: ObservableObject {
     }
 
     func check(channel: UpdateChannel) async {
+        guard updatesEnabled else { return }
         guard !checking else { return }
         checking = true; result = nil; authenticatedUpdate = nil; installerReview = nil; error = nil; checkedChannel = channel
         defer { checking = false }
@@ -93,7 +108,7 @@ final class UpdateController: ObservableObject {
             guard http.statusCode == 200 else { throw CheckError.http(http.statusCode) }
             guard data.count <= UpdateHTTP.catalogLimit else { throw UpdateHTTP.ResponseTooLarge() }
             let releases = try JSONDecoder().decode([Release].self, from: data)
-            if let offer = try UpdateCatalog.latest(in: releases, installedTag: installedTag, channel: channel) {
+            if let offer = try UpdateCatalog.latest(in: releases, installedTag: installedTag, channel: channel, product: product) {
                 if case .required(let key) = signingTrust {
                     let authenticated = try await authenticate(offer, key: key)
                     try Task.checkCancellation()
@@ -111,7 +126,7 @@ final class UpdateController: ObservableObject {
     }
 
     func verifyInstaller(at url: URL, for asset: UpdateAsset) async {
-        guard !checking, installerAsset == asset, asset.sha256 != nil,
+        guard updatesEnabled, !checking, installerAsset == asset, asset.sha256 != nil,
               installerReview?.outcome != .verifying else { return }
         var review = UpdateInstallerReview(filename: url.lastPathComponent)
         installerReview = review
@@ -141,9 +156,9 @@ final class UpdateController: ObservableObject {
 
     private func authenticate(_ offer: UpdateOffer, key: Curve25519.Signing.PublicKey) async throws -> AuthenticatedUpdate {
         let root = offer.asset.downloadURL.deletingLastPathComponent()
-        let payload = try await loadSignatureAsset(UpdateReleaseManifest.payloadFilename, from: root)
-        let signature = try await loadSignatureAsset(UpdateReleaseManifest.signatureFilename, from: root)
-        return try UpdateReleaseManifest.authenticate(offer, payload: payload, signature: signature, trustedKey: key)
+        let payload = try await loadSignatureAsset(UpdateReleaseManifest.payloadFilename(for: product), from: root)
+        let signature = try await loadSignatureAsset(UpdateReleaseManifest.signatureFilename(for: product), from: root)
+        return try UpdateReleaseManifest.authenticate(offer, payload: payload, signature: signature, trustedKey: key, product: product)
     }
 
     private func loadSignatureAsset(_ filename: String, from root: URL) async throws -> Data {
@@ -177,11 +192,12 @@ private enum UpdateHTTP {
     static let catalogLimit = 4 * 1024 * 1024
 
     static func limit(for url: URL?) -> Int {
-        switch url?.lastPathComponent {
-        case UpdateReleaseManifest.payloadFilename: UpdateReleaseManifest.maximumPayloadBytes
-        case UpdateReleaseManifest.signatureFilename: 64
-        default: catalogLimit
+        guard let name = url?.lastPathComponent else { return catalogLimit }
+        if UpdateProduct.allCases.contains(where: { UpdateReleaseManifest.payloadFilename(for: $0) == name }) {
+            return UpdateReleaseManifest.maximumPayloadBytes
         }
+        if UpdateProduct.allCases.contains(where: { UpdateReleaseManifest.signatureFilename(for: $0) == name }) { return 64 }
+        return catalogLimit
     }
 
     static func accepts(_ destination: URL?, for requested: URL) -> Bool {

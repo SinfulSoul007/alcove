@@ -95,12 +95,22 @@ import BrowserCore
             let hit = root.hitTest(sample)
             print("Native chrome fixture, page bounds:", webBounds, "usable content:", main.contentLayoutRect,
                   "window frame:", main.frame, "hit:", hit.map { String(describing: type(of: $0)) } ?? "nil")
-            check(webBounds.maxY <= main.contentLayoutRect.maxY + 0.5,
-                  "Pinned sidebar keeps the page below the native toolbar's content boundary")
-            if !(hit === web || hit?.isDescendant(of: web) == true) {
-                print("Web hit geometry:", webBounds, "hit", hit.map { String(describing: type(of: $0)) } ?? "nil")
-            }
-            check(hit === web || hit?.isDescendant(of: web) == true, "Transparent native toolbar preserves clicks at the top of the web surface")
+            // Private content adds its disclosure row to the eight-point
+            // margin. The native toolbar's layout rect is not page clearance
+            // when navigation is in the pinned sidebar.
+            let disclosure = NSHostingView(rootView: Text("PRIVATE WINDOW · History is not saved. Downloads stay on disk.")
+                .font(.system(size: 10)).padding(6))
+            let pageTop = content.convert(content.bounds, to: nil).maxY - webBounds.maxY
+            let expectedTop = 8 + disclosure.fittingSize.height
+            print("Pinned private page top:", pageTop, "expected:", expectedTop)
+            check(abs(pageTop - expectedTop) <= 0.5,
+                  "Pinned private page reserves only its disclosure and outer margin")
+            let nativePageHost = web.superview as? EdgeToEdgeWebHost
+            check(nativePageHost != nil && nativePageHost?.bounds == web.frame && nativePageHost?.safeAreaInsets.top == 0,
+                  "Pinned web view fills its edge-to-edge native host")
+            // Frame hit-testing may report NSToolbarView on macOS15. Actual
+            // trusted input three points below the page top is exercised by
+            // the required shown-window PageTopBrowserChecks fixture.
         } else { check(false, "Top-of-page hit-test fixture is mounted") }
         check(hosts(hosting).allSatisfy { $0.hitTest(.zero) == nil }, "Native geometry readers never intercept input")
         var invalidations = 0

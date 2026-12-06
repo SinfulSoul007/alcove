@@ -1,0 +1,156 @@
+name: Chromium native backend qualification
+on:
+  workflow_dispatch:
+    inputs:
+      full_suite:
+        description: Run the complete existing browser regression suite
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  engine-model:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Record exact source before checks
+        run: |
+          mkdir -p .build/chromium-profile-evidence
+          git rev-parse HEAD > .build/chromium-profile-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/chromium-profile-evidence/source-before.sha256
+      - name: Check production startup, profile and window ownership
+        run: |
+          set -o pipefail
+          bash scripts/build.sh page-retirement-test 2>&1 | tee .build/chromium-profile-evidence/retirement.log
+          bash scripts/build.sh presentation-test 2>&1 | tee .build/chromium-profile-evidence/presentation.log
+          bash scripts/build.sh stored-page-test 2>&1 | tee .build/chromium-profile-evidence/stored-page.log
+          bash scripts/build.sh engine-native-window-test 2>&1 | tee .build/chromium-profile-evidence/native-window.log
+          bash scripts/build.sh engine-application-test 2>&1 | tee .build/chromium-profile-evidence/startup.log
+          bash scripts/build.sh engine-profile-test 2>&1 | tee .build/chromium-profile-evidence/profile.log
+          bash scripts/build.sh engine-window-test 2>&1 | tee .build/chromium-profile-evidence/window.log
+      - name: Verify source stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/chromium-profile-evidence/source-before.sha256 > .build/chromium-profile-evidence/source-after.log
+          git diff --exit-code
+      - name: Retain model evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chromium-native-model-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          retention-days: 14
+          path: .build/chromium-profile-evidence/*
+  browser-source-model:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Record exact source before checks
+        run: |
+          mkdir -p .build/chromium-source-evidence
+          git rev-parse HEAD > .build/chromium-source-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/chromium-source-evidence/source-before.sha256
+      - name: Check actual BrowserStore source attachment and WebKit routing
+        run: |
+          set -o pipefail
+          bash scripts/build.sh stored-page-source-test 2>&1 | tee .build/chromium-source-evidence/stored-page-source.log
+          bash scripts/build.sh page-backend-native-test 2>&1 | tee .build/chromium-source-evidence/webkit-page.log
+      - name: Check real native fullscreen and toolbar remounts
+        run: |
+          set -o pipefail
+          bash scripts/build.sh native-fullscreen-test 2>&1 | tee .build/chromium-source-evidence/native-fullscreen.log
+      - name: Verify source stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/chromium-source-evidence/source-before.sha256 > .build/chromium-source-evidence/source-after.log
+          git diff --exit-code
+      - name: Retain source evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chromium-browser-source-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          retention-days: 14
+          path: .build/chromium-source-evidence/*
+  actual-chromium-provider:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Record exact source before checks
+        run: |
+          mkdir -p .build/chromium-profile-evidence
+          git rev-parse HEAD > .build/chromium-profile-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/chromium-profile-evidence/source-before.sha256
+      - name: Prepare authenticated compile-only engine inputs
+        run: python3 scripts/prepare-chromium-page-inputs.py
+      - name: Compile native adapters and the complete consumer without executing Chromium
+        run: |
+          sdk="$(xcrun --show-sdk-path)"
+          python3 scripts/verify-chromium-page-backend.py --sdk "$sdk" --header .build/chromium-page-inputs/ArdiaCore.h --framework-parent .build/chromium-page-inputs/framework
+      - name: Verify source stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/chromium-profile-evidence/source-before.sha256 > .build/chromium-profile-evidence/source-after.log
+          git diff --exit-code
+      - name: Retain native compiler evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chromium-native-provider-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          retention-days: 14
+          path: |
+            .build/chromium-profile-evidence/*
+            .build/chromium-page-inputs/receipt.json
+            .build/chromium-page-backend/receipt.json
+            .build/chromium-page-backend/*.log
+
+  full-browser-regressions:
+    if: ${{ inputs.full_suite }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run all existing browser checks
+        run: |
+          set -o pipefail
+          mkdir -p .build/chromium-profile-evidence
+          git rev-parse HEAD > .build/chromium-profile-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/chromium-profile-evidence/source-before.sha256
+          bash scripts/build.sh test 2>&1 | tee .build/chromium-profile-evidence/full.log
+      - name: Verify full-suite source stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/chromium-profile-evidence/source-before.sha256 > .build/chromium-profile-evidence/source-after.log
+          git diff --exit-code
+      - name: Retain regression evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: chromium-native-full-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          retention-days: 14
+          path: .build/chromium-profile-evidence/*

@@ -1,0 +1,134 @@
+"""Filesystem-only checks for preview input authentication and extraction."""
+import hashlib
+import importlib.util
+import io
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+import sys
+from unittest.mock import patch
+
+
+SCRIPT = Path(__file__).resolve().parents[2] / 'scripts/prepare-chromium-preview.py'
+
+
+class PreviewChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not SCRIPT.is_file():
+            raise AssertionError('Chromium preview builder is not implemented')
+        spec = importlib.util.spec_from_file_location('chromium_preview', SCRIPT)
+        cls.builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.builder)
+
+    def archive(self, directory, entries):
+        path = directory / 'framework.tar.xz'
+        with tarfile.open(path, 'w:xz') as output:
+            for name, kind, value, mode in entries:
+                member = tarfile.TarInfo(name)
+                member.mode = mode
+                if kind == 'directory':
+                    member.type = tarfile.DIRTYPE
+                    output.addfile(member)
+                elif kind == 'link':
+                    member.type = tarfile.SYMTYPE
+                    member.linkname = value
+                    output.addfile(member)
+                else:
+                    member.size = len(value)
+                    output.addfile(member, io.BytesIO(value))
+        return path
+
+    def test_valid_framework_preserves_bytes_modes_and_internal_links(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            link_mode = 0o755 if sys.platform == 'darwin' else 0o777
+            archive = self.archive(root, [
+                ('Chromium Framework.framework', 'directory', None, 0o755),
+                ('Chromium Framework.framework/Versions', 'directory', None, 0o755),
+                ('Chromium Framework.framework/Versions/1', 'directory', None, 0o755),
+                ('Chromium Framework.framework/Versions/1/Chromium Framework', 'file', b'original-engine', 0o755),
+                ('Chromium Framework.framework/Versions/Current', 'link', '1', link_mode),
+                ('Chromium Framework.framework/Chromium Framework', 'link', 'Versions/Current/Chromium Framework', link_mode),
+            ])
+            expected = self.builder.archive_inventory(archive)
+            destination = root / 'Frameworks'
+            self.builder.stage_framework(archive, destination, expected)
+            framework = destination / 'Chromium Framework.framework'
+            self.assertEqual((framework / 'Chromium Framework').read_bytes(), b'original-engine')
+            self.assertEqual((framework / 'Versions/Current').readlink(), Path('1'))
+            self.assertEqual((framework / 'Versions/1/Chromium Framework').stat().st_mode & 0o777, 0o755)
+            self.assertEqual(self.builder.inventory(framework), expected)
+
+    def test_unsafe_archive_never_creates_destination(self):
+        cases = [
+            [('Chromium Framework.framework/../../escape', 'file', b'bad', 0o644)],
+            [('/absolute', 'file', b'bad', 0o644)],
+            [('Other.framework/file', 'file', b'bad', 0o644)],
+            [('Chromium Framework.framework/link', 'link', '../../escape', 0o755)],
+            [('Chromium Framework.framework/link', 'link', '/tmp', 0o755)],
+            [('Chromium Framework.framework/link', 'link', 'target', 0o755),
+             ('Chromium Framework.framework/link/file', 'file', b'bad', 0o644)],
+            [('Chromium Framework.framework/file', 'file', b'one', 0o644),
+             ('Chromium Framework.framework/file', 'file', b'two', 0o644)],
+        ]
+        for entries in cases:
+            with self.subTest(entries=entries), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                archive = self.archive(root, entries)
+                destination = root / 'Frameworks'
+                with self.assertRaises(ValueError):
+                    expected = self.builder.archive_inventory(archive)
+                    self.builder.stage_framework(archive, destination, expected)
+                self.assertFalse(destination.exists())
+
+    def test_staging_refuses_existing_destination_without_changing_it(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            archive = self.archive(root, [('Chromium Framework.framework/file', 'file', b'engine', 0o644)])
+            destination = root / 'Frameworks'
+            destination.mkdir()
+            (destination / 'keep').write_bytes(b'untouched')
+            with self.assertRaises(ValueError):
+                self.builder.stage_framework(archive, destination, self.builder.archive_inventory(archive))
+            self.assertEqual((destination / 'keep').read_bytes(), b'untouched')
+            self.assertEqual(list(destination.iterdir()), [destination / 'keep'])
+
+    def test_changed_input_is_rejected_even_when_size_matches(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'header'
+            path.write_bytes(b'original')
+            pinned = hashlib.sha256(b'original').hexdigest()
+            self.builder.authenticate(path, 8, pinned)
+            path.write_bytes(b'modified')
+            with self.assertRaises(ValueError):
+                self.builder.authenticate(path, 8, pinned)
+
+    def test_replacing_shared_archive_after_validation_cannot_escape_destination(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'original').mkdir(); (root / 'replacement').mkdir()
+            archive = self.archive(root / 'original', [
+                ('Chromium Framework.framework', 'directory', None, 0o755),
+                ('Chromium Framework.framework/file', 'file', b'original', 0o644),
+            ])
+            replacement = self.archive(root / 'replacement', [('Chromium Framework.framework/../../escaped', 'file', b'escaped', 0o644)])
+            expected = self.builder.archive_inventory(archive)
+            validate = self.builder.archive_inventory
+            def replace_after_validation(source):
+                result = validate(source)
+                replacement.replace(archive)
+                return result
+            with patch.object(self.builder, 'archive_inventory', replace_after_validation):
+                try:
+                    self.builder.stage_framework(archive, root / 'Frameworks', expected)
+                except ValueError:
+                    pass
+            self.assertFalse((root / 'escaped').exists(), 'A changed cache archive wrote outside the framework destination')
+            self.assertEqual((root / 'Frameworks/Chromium Framework.framework/file').read_bytes(), b'original',
+                             'Extraction did not retain its authenticated private snapshot')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

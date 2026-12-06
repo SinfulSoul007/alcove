@@ -41,7 +41,10 @@ extension BrowserStore {
     @discardableResult func openRoutedExternal(_ url: URL) throws -> ExternalLinkDestination {
         guard !isPrivate else { throw BrowserWindowOwnerError.privateDispatch }
         let decision = try linkDecision(for:url)
-        if case .quick(let profile) = decision.destination { return .quick(try openQuickPage(url:url,profileID:profile)) }
+        if case .quick(let profile) = decision.destination {
+            guard pageEngine != .chromium else { throw LinkRoutingError.nativeQuickUnavailable }
+            return .quick(try openQuickPage(url:url,profileID:profile))
+        }
         var candidate = makeDocument()
         let preserved = try preservePrimaryPeek(in:&candidate)
         let index = try linkSpaceIndex(decision.destination,in:&candidate)
@@ -67,7 +70,7 @@ extension BrowserStore {
             let index = try linkSpaceIndex(target.map { .space(spaceID: $0.id, profileID: owner) } ?? .newSpace(profileID: owner), in: &candidate)
             records.archive.remove(at: position); candidate.setLibrary(records, for: owner)
             tab.id = UUID(); tab.lastAccessed = Date(); tab.pinned = false; tab.favorite = nil; tab.folder = nil
-            tab.homeURL = nil; tab.pinnedTitle = nil; tab.archiveSource = nil; tab.archivedSpaceID = nil
+            tab.homeURL = nil; tab.pinnedTitle = nil; tab.originalPinnedTitle = nil; tab.archiveSource = nil; tab.archivedSpaceID = nil
             let preserved = try preservePrimaryPeek(in: &candidate), discard = insertLinkTab(tab, at: index, in: &candidate)
             try commitQuickDocument(candidate, discarding: discard, beforePublish: { self.publishPreservedPeek(preserved) })
             return tab.id
@@ -75,7 +78,7 @@ extension BrowserStore {
         guard QuickBrowseRouting.host(for: url) != nil else { throw QuickBrowseError.missing }
         let decision = try linkDecision(for:url,ownerProfileID:owner,preferredSpaceID:tab.archivedSpaceID,useExternalDefault:false)
         records.archive.remove(at:position); candidate.setLibrary(records,for:owner)
-        tab.id = UUID(); tab.lastAccessed = Date(); tab.pinned = false; tab.favorite = nil; tab.folder = nil; tab.homeURL = nil; tab.pinnedTitle = nil; tab.archiveSource = nil; tab.archivedSpaceID = nil
+        tab.id = UUID(); tab.lastAccessed = Date(); tab.pinned = false; tab.favorite = nil; tab.folder = nil; tab.homeURL = nil; tab.pinnedTitle = nil; tab.originalPinnedTitle = nil; tab.archiveSource = nil; tab.archivedSpaceID = nil
         if case .quick(let target) = decision.destination {
             var targetRecords = candidate.library(for:target)
             let existing = targetRecords.quickPages?.first(where:{$0.tab.url == tab.url || $0.requestedURL == tab.url})

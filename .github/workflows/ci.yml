@@ -5,16 +5,173 @@ on:
     branches: ['**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Verification group; all preserves every release gate
+        type: choice
+        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion]
+        default: all
+      page_command:
+        description: Focus one native page command; all runs every page-command fixture
+        type: choice
+        options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, browser-local-file-open-test, browser-local-file-acceptance-test, stored-page-source-test, browser-native-reader-test, browser-native-pdf-test, browser-native-easel-capture-test, native-extension-sidepanel-test, native-extension-permission-controls-test, browser-native-developer-tools-test, native-url-navigation-test, device-chooser-native-test, autofill-prompt-native-test, browser-cast-dialog-native-test]
+        default: all
+      motion_geometry:
+        description: Collect read-only viewport and compositor geometry during sidebar checks
+        type: boolean
+        default: false
+      accelerate:
+        description: Opt in to shared test compilation for full-tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'automatic' }}
   cancel-in-progress: true
 
 jobs:
+  chromium-package-inputs:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'browser-completion' || inputs.suite == 'browser-features' || inputs.suite == 'browser-workflows' }}
+    name: Chromium package and bootstrap integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify bounded extraction and atomic input publication
+        run: python3 -m unittest discover -s diagnostics/chromium-delivery -p '*checks.py' -v
+  core:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'browser-completion' || inputs.suite == 'browser-features' || inputs.suite == 'browser-workflows' }}
+    name: BrowserCore XCTest
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run every BrowserCore XCTest
+        run: swift test
+  local-titles:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' }}
+    name: Local title ownership and native controls
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      ALCOVE_TITLE_UI_RENDER_DIR: .build/local-title-evidence/renders
+      ALCOVE_PROBE_REAL_LOCAL_MODEL: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify the disposable native runner
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
+          mkdir -p .build/local-title-evidence
+          git rev-parse HEAD > .build/local-title-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/local-title-evidence/source-before.sha256
+          xcodebuild -version > .build/local-title-evidence/tools.log
+      - name: Verify controlled model ownership and protected data
+        run: |
+          set -o pipefail
+          bash scripts/build.sh local-title-tidy-test 2>&1 | tee .build/local-title-evidence/controller.log
+      - name: Verify actual opt-in and undo controls
+        run: |
+          set -o pipefail
+          bash scripts/build.sh local-title-ui-test 2>&1 | tee .build/local-title-evidence/ui.log
+      - name: Verify title-check inputs stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/local-title-evidence/source-before.sha256 > .build/local-title-evidence/source-after.log
+          git diff --exit-code
+      - name: Keep native title-control evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: local-titles-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: .build/local-title-evidence/
+  chromium-routing:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'browser-completion' || inputs.suite == 'browser-features' || inputs.suite == 'browser-workflows' }}
+    name: Chromium route and install controls (${{ matrix.mode }})
+    runs-on: macos-26
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(inputs.suite == 'browser-workflows' && '["device-chooser-native-test","autofill-prompt-native-test","browser-cast-dialog-native-test","native-extension-permission-controls-test","native-url-navigation-test","stored-page-source-test"]' || inputs.suite == 'browser-completion' && '["browser-native-reader-test","native-download-actions-test","native-extension-installation-ui-test","native-extension-crx-ui-test","stored-page-source-test"]' || inputs.suite == 'browser-features' && '["browser-native-pdf-test","browser-native-easel-capture-test","native-extension-sidepanel-test","sidebar-native-rendering-test","browser-native-reader-test","browser-native-developer-tools-test","native-extension-permission-controls-test"]' || '["native-url-navigation-test","native-extension-installation-ui-test","chromium-incoming-link-test","native-extension-crx-ui-test","browser-page-zoom-test","browser-page-find-test","native-window-adoption-ui-test","native-downloads-availability-test","browser-page-print-test","browser-tab-audio-test","browser-native-bookmark-test","browser-page-save-test","browser-local-file-open-test","browser-local-file-acceptance-test","stored-page-source-test","sidebar-native-rendering-test","browser-native-reader-test","native-download-actions-test","browser-native-pdf-test","browser-native-easel-capture-test","native-extension-sidepanel-test","native-extension-permission-controls-test","browser-native-developer-tools-test","device-chooser-native-test","autofill-prompt-native-test","browser-cast-dialog-native-test"]') }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
+      ALCOVE_WELCOME_RENDER_DIR: ${{ github.workspace }}/.build/welcome-customization/capture
+      ALCOVE_SIDEBAR_RENDER_DIR: ${{ github.workspace }}/.build/sidebar-native-rendering/capture
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Freeze inputs and qualify native runtime
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
+          mkdir -p .build/chromium-sprint-evidence
+          git rev-parse HEAD > .build/chromium-sprint-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/chromium-sprint-evidence/source-before.sha256
+          xcodebuild -version > .build/chromium-sprint-evidence/tools.log
+      - name: Verify all Chromium update and install policies
+        env:
+          ALCOVE_POLICY_EVIDENCE_DIR: ${{ github.workspace }}/.build/chromium-sprint-evidence
+        run: bash scripts/build.sh chromium-policy-test
+      - name: Verify actual native model and routing
+        run: |
+          set -o pipefail
+          bash scripts/build.sh "${{ matrix.mode }}" 2>&1 | tee .build/chromium-sprint-evidence/native.log
+      - name: Verify the shared WebKit Reader presentation
+        if: matrix.mode == 'browser-native-reader-test'
+        run: |
+          set -o pipefail
+          bash scripts/build.sh reader-mode-test 2>&1 | tee .build/chromium-sprint-evidence/reader-regression.log
+      - name: Verify existing WebKit capture and publication
+        if: matrix.mode == 'browser-native-easel-capture-test'
+        run: |
+          set -o pipefail
+          bash scripts/build.sh easel-static-capture-test 2>&1 | tee .build/chromium-sprint-evidence/capture-regression.log
+      - name: Verify existing native manager behavior
+        if: matrix.mode == 'native-extension-installation-ui-test' || matrix.mode == 'native-extension-permission-controls-test'
+        run: |
+          set -o pipefail
+          bash scripts/build.sh native-extension-manager-test 2>&1 | tee .build/chromium-sprint-evidence/manager-regression.log
+      - name: Verify inputs stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/chromium-sprint-evidence/source-before.sha256 > .build/chromium-sprint-evidence/source-after.log
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: chromium-sprint-${{ matrix.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            .build/chromium-sprint-evidence/
+            .build/welcome-customization/capture/
+            .build/sidebar-native-rendering/capture/
   live-runtime:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' }}
     name: Live capture runtime (${{ matrix.mode }})
     runs-on: macos-15
     timeout-minutes: 90
@@ -42,6 +199,7 @@ jobs:
           retention-days: 14
           path: .build/live-required/*.log
   live-native:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' }}
     name: Live capture native UI (${{ matrix.mode }})
     runs-on: macos-15
     timeout-minutes: 45
@@ -75,6 +233,7 @@ jobs:
             .build/live-*-hosted/**/input.json
             .build/live-*-hosted/**/screenshots/**/*
   mini-player:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' }}
     name: Mini Player native UI (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -119,10 +278,131 @@ jobs:
             .build/mini-player-transition-hosted/**/input.json
             .build/mini-player-transition-hosted/**/build-inputs.json
             .build/mini-player-transition-hosted/**/screenshots/**/*
+  page-layout:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' }}
+    name: Page layout native UI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            xcode: /Applications/Xcode_26.3.app/Contents/Developer
+          - os: macos-26
+            xcode: /Applications/Xcode_26.5.app/Contents/Developer
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: ${{ matrix.xcode }}
+      EXPECTED_PAGE_FAILURES: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify full production page geometry and retained input contracts
+        run: python3 -u scripts/run-page-top-browser-checks.py
+      - name: Keep exact inputs, actual child exits and owned pixels
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: page-top-browser-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            .build/page-top-browser/*-compile.log
+            .build/page-top-browser/browser.log
+            .build/page-top-browser/dirty-draft-reset-negative.log
+            .build/page-top-browser/fullscreen.log
+            .build/page-top-browser/receipt.json
+            .build/page-top-browser/captures/*
+  page-lifecycle:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' }}
+    name: Page lifecycle ownership (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            developer: /Applications/Xcode_26.3.app/Contents/Developer
+          - os: macos-26
+            developer: /Applications/Xcode_26.5.app/Contents/Developer
+    env:
+      DEVELOPER_DIR: ${{ matrix.developer }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Require the qualified native environment
+        run: |
+          test "$(uname -m)" = arm64
+          test -d "$DEVELOPER_DIR"
+      - name: Verify real Quick Peek promotion and obsolete fullscreen updates
+        run: python3 scripts/run-quick-peek-native.py
+      - name: Verify private and normal cross-presenter adoption and cleanup
+        if: always()
+        run: python3 scripts/run-quick-adoption-native.py
+      - name: Keep exact source receipts, exits, cleanup and owned captures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: page-lifecycle-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            .build/quick-peek-native/*.json
+            .build/quick-peek-native/*.log
+            .build/quick-peek-native/capture/*
+            .build/quick-adoption-native/*.json
+            .build/quick-adoption-native/*.log
+            .build/quick-adoption-native/capture/*
+  sidebar-content-motion:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'sidebar-motion' }}
+    name: Sidebar actual content motion (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            developer: /Applications/Xcode_26.3.app/Contents/Developer
+          - os: macos-26
+            developer: /Applications/Xcode_26.5.app/Contents/Developer
+    env:
+      DEVELOPER_DIR: ${{ matrix.developer }}
+      ALCOVE_MOTION_MARKERS: '1'
+      ALCOVE_MOTION_GEOMETRY: ${{ inputs.motion_geometry && 'frames' || 'off' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Require the qualified native environment
+        run: |
+          test "$(uname -m)" = arm64
+          test -d "$DEVELOPER_DIR"
+          defaults write com.apple.universalaccess reduceMotion -bool false
+          defaults read com.apple.universalaccess reduceMotion
+      - name: Require all forty native motion and real content checks
+        run: python3 scripts/run-sidebar-motion.py
+      - name: Keep every retained original frame and native receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sidebar-content-motion-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            .build/sidebar-motion/*.json
+            .build/sidebar-motion/*.log
+            .build/sidebar-motion/capture/*
   macos:
-    needs: [live-runtime, live-native, mini-player]
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' }}
+    needs: [core, local-titles, chromium-routing, chromium-package-inputs, live-runtime, live-native, mini-player, page-layout, page-lifecycle, sidebar-content-motion, welcome-motion]
     runs-on: macos-15
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
       - name: Check out source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -134,6 +414,8 @@ jobs:
         run: python3 scripts/owned-keychain-interaction-probe.py
       - name: Verify native review checks
         run: ./scripts/build.sh easel-review-test
+      - name: Verify delivered preview version and updater metadata
+        run: python3 -m unittest discover -s scripts -p test_verify_package.py
       - name: Run checks and build both architectures
         run: ./scripts/package.sh
       - name: Verify universal ZIP and DMG
@@ -148,3 +430,286 @@ jobs:
             dist/Alcove-*-universal-unsigned-preview.zip
             dist/Alcove-*-universal-unsigned-preview.dmg
             dist/SHA256SUMS.txt
+
+  welcome-motion:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' }}
+    name: Welcome animation (Reduce Motion ${{ matrix.reduce_motion }})
+    runs-on: macos-26
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        reduce_motion: ["false", "true"]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      ALCOVE_WELCOME_EXPECT_REDUCE_MOTION: ${{ matrix.reduce_motion }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify and freeze actual source
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
+          mkdir -p .build/welcome-motion/evidence
+          git rev-parse HEAD > .build/welcome-motion/evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/welcome-motion/evidence/source-before.sha256
+          xcodebuild -version > .build/welcome-motion/evidence/tools.log
+      - name: Compile welcome fixture
+        run: bash scripts/build.sh welcome-customization-native-test --compile-only
+      - name: Set and verify public Reduce Motion preference on disposable runner
+        run: |
+          set -euo pipefail
+          case "$ALCOVE_WELCOME_EXPECT_REDUCE_MOTION" in true|false) ;; *) exit 64 ;; esac
+          motion_evidence="$PWD/.build/welcome-motion/$ALCOVE_WELCOME_EXPECT_REDUCE_MOTION"
+          mkdir -p "$motion_evidence"
+          /usr/bin/defaults read com.apple.universalaccess reduceMotion > "$motion_evidence/defaults-before.txt"
+          /usr/bin/defaults write com.apple.universalaccess reduceMotion -bool "$ALCOVE_WELCOME_EXPECT_REDUCE_MOTION"
+          /usr/bin/defaults read com.apple.universalaccess reduceMotion > "$motion_evidence/defaults-after.txt"
+          .build/manual/arm64/welcome-customization-native-checks --motion-preflight 2>&1 | tee "$motion_evidence/preflight.log"
+          ALCOVE_WELCOME_RENDER_DIR="$motion_evidence/capture" .build/manual/arm64/welcome-customization-native-checks 2>&1 | tee "$motion_evidence/native.log"
+      - name: Verify source stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/welcome-motion/evidence/source-before.sha256 > .build/welcome-motion/evidence/source-after.log
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: welcome-motion-${{ matrix.reduce_motion }}-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: .build/welcome-motion/
+
+  fixture-modules:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.suite == 'fixture-modules' }}
+    name: Native fixture module equivalence
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify disposable native runner and freeze input
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
+          mkdir -p .build/fixture-module-evidence
+          git rev-parse HEAD > .build/fixture-module-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/fixture-module-evidence/source-before.sha256
+          xcodebuild -version > .build/fixture-module-evidence/tools.log
+      - name: Compare original and modular native fixtures
+        run: |
+          python3 - <<'PYCODE'
+          import json, os, re, shutil, subprocess, time
+          from pathlib import Path
+          root=Path('.build/fixture-module-evidence'); results={}
+          modes=['browser-sheet-quit-test','browser-page-find-test','native-window-adoption-ui-test']
+          for variant in ['baseline','modular']:
+              results[variant]={}
+              for mode in modes:
+                  print('BEGIN',variant,mode,flush=True)
+                  env=dict(os.environ,ALCOVE_MODULAR_FIXTURE_TESTS='1' if variant=='modular' else '0')
+                  log=root/(variant+'-'+mode+'.log'); start=time.monotonic()
+                  with log.open('w') as out:
+                      result=subprocess.run(['bash','scripts/build.sh',mode],env=env,stdout=out,stderr=subprocess.STDOUT,timeout=600)
+                  text=log.read_text(); rows=re.findall(r'^(?:PASS|FAIL):.*$',text,re.M)
+                  results[variant][mode]={'exit':result.returncode,'seconds':time.monotonic()-start,'assertions':rows}
+                  (root/'results.json').write_text(json.dumps(results,indent=2)+'\n')
+                  print('END',variant,mode,'exit',result.returncode,'assertions',len(rows),flush=True)
+                  if result.returncode: print(text[-12000:],flush=True)
+                  assert result.returncode==0 and rows and all(row.startswith('PASS:') for row in rows)
+                  if variant=='modular':
+                      assert '[browser-fixture-compile] support ' in text
+                      assert 'modular fixture compilation failed' not in text and 'support module compilation failed' not in text
+                      assert rows==results['baseline'][mode]['assertions'],mode
+          receipts=root/'cache-receipts';receipts.mkdir(exist_ok=True)
+          for receipt in Path('.build/browser-fixture-support').glob('*/receipt.json'):
+              shutil.copyfile(receipt,receipts/(receipt.parent.name+'.json'))
+          print('All three native baseline/modular assertion sets match',flush=True)
+          PYCODE
+      - name: Verify unchanged source
+        if: always()
+        run: |
+          shasum -a 256 -c .build/fixture-module-evidence/source-before.sha256 > .build/fixture-module-evidence/source-after.log
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: fixture-modules-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: .build/fixture-module-evidence/
+
+
+  development-media:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.suite == 'media-diagnostics' }}
+
+    name: Native compatibility (${{ matrix.os }}, ${{ matrix.mode }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26]
+        mode: [easel-live-media-test]
+    env:
+      ALCOVE_LIVE_MEDIA_TRACE: "1"
+      ALCOVE_FIXTURE_STARTUP_TRACE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify disposable runner and record exact input
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          mkdir -p .build/live-media-evidence
+          git rev-parse HEAD > .build/live-media-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/live-media-evidence/source-before.sha256
+          xcodebuild -version > .build/live-media-evidence/tools.log
+          sw_vers > .build/live-media-evidence/os.log
+      - name: Verify loopback startup without a resolver
+        run: python3 scripts/ReaderFixtureBindChecks.py
+      - name: Trace real private to normal media transition
+        run: |
+          set -o pipefail
+          bash scripts/build.sh "${{ matrix.mode }}" 2>&1 | tee .build/live-media-evidence/native.log
+      - name: Verify unchanged source
+        if: always()
+        run: |
+          shasum -a 256 -c .build/live-media-evidence/source-before.sha256 > .build/live-media-evidence/source-after.log
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: compatibility-${{ matrix.os }}-${{ matrix.mode }}-${{ github.run_id }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            .build/live-media-evidence/
+            .build/manual/arm64/capture-fixture*
+            .build/manual/arm64/live-media-fixture.log
+
+  full-tests:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.suite == 'full-tests' }}
+    name: Complete manual browser and Core suites
+    runs-on: macos-26
+    timeout-minutes: 180
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      ALCOVE_MODULAR_FIXTURE_TESTS: ${{ inputs.accelerate && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Qualify runner and freeze source
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
+          mkdir -p .build/full-browser-evidence
+          git rev-parse HEAD > .build/full-browser-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/full-browser-evidence/source-before.sha256
+          xcodebuild -version > .build/full-browser-evidence/tools.log
+      - name: Run every BrowserCore XCTest
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee .build/full-browser-evidence/core.log
+      - name: Run the complete existing manual test suite
+        run: |
+          set -o pipefail
+          bash scripts/build.sh test 2>&1 | tee .build/full-browser-evidence/browser.log
+      - name: Verify unchanged inputs
+        if: always()
+        run: |
+          shasum -a 256 -c .build/full-browser-evidence/source-before.sha256 > .build/full-browser-evidence/source-after.log
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: complete-browser-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            .build/full-browser-evidence/
+            .build/manual/arm64/capture-fixture*
+
+  page-commands:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.suite == 'page-commands' }}
+    name: Chromium route and install controls (${{ matrix.mode }})
+    runs-on: macos-26
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: ${{ fromJSON(inputs.page_command != 'all' && inputs.page_command != '' && format('["{0}"]', inputs.page_command) || '["browser-page-print-test","browser-tab-audio-test","browser-native-bookmark-test","browser-page-save-test","browser-local-file-open-test","browser-local-file-acceptance-test"]') }}
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
+      ALCOVE_WELCOME_RENDER_DIR: ${{ github.workspace }}/.build/welcome-customization/capture
+      ALCOVE_SIDEBAR_RENDER_DIR: ${{ github.workspace }}/.build/sidebar-native-rendering/capture
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Freeze inputs and qualify native runtime
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
+          mkdir -p .build/chromium-sprint-evidence
+          git rev-parse HEAD > .build/chromium-sprint-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/chromium-sprint-evidence/source-before.sha256
+          xcodebuild -version > .build/chromium-sprint-evidence/tools.log
+      - name: Verify all Chromium update and install policies
+        env:
+          ALCOVE_POLICY_EVIDENCE_DIR: ${{ github.workspace }}/.build/chromium-sprint-evidence
+        run: bash scripts/build.sh chromium-policy-test
+      - name: Verify actual native model and routing
+        run: |
+          set -o pipefail
+          bash scripts/build.sh "${{ matrix.mode }}" 2>&1 | tee .build/chromium-sprint-evidence/native.log
+      - name: Verify the shared WebKit Reader presentation
+        if: matrix.mode == 'browser-native-reader-test'
+        run: |
+          set -o pipefail
+          bash scripts/build.sh reader-mode-test 2>&1 | tee .build/chromium-sprint-evidence/reader-regression.log
+      - name: Verify existing WebKit capture and publication
+        if: matrix.mode == 'browser-native-easel-capture-test'
+        run: |
+          set -o pipefail
+          bash scripts/build.sh easel-static-capture-test 2>&1 | tee .build/chromium-sprint-evidence/capture-regression.log
+      - name: Verify existing native manager behavior
+        if: matrix.mode == 'native-extension-permission-controls-test'
+        run: |
+          set -o pipefail
+          bash scripts/build.sh native-extension-manager-test 2>&1 | tee .build/chromium-sprint-evidence/manager-regression.log
+      - name: Verify inputs stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/chromium-sprint-evidence/source-before.sha256 > .build/chromium-sprint-evidence/source-after.log
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: chromium-sprint-${{ matrix.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            .build/chromium-sprint-evidence/
+            .build/welcome-customization/capture/
+            .build/sidebar-native-rendering/capture/
