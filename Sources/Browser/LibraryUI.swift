@@ -69,6 +69,14 @@ struct LibraryPanel: View {
                 if let archiveError { Text(archiveError).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
                 if archivedTabs.isEmpty { empty(archiveFilter == "All" ? "Archived tabs will appear here." : "Archived Quick Browse pages will appear here.") }
                 else { List(archivedTabs) { tab in archiveRow(tab, profileID: store.activeProfileID) } }
+            } else if store.pageEngine == .chromium {
+                #if canImport(ArdiaCore)
+                if store.isPrivate {NativeDownloadsUnavailable(isPrivate:true)}
+                else if let downloads=store.chromiumDownloads {ChromiumDownloadsPanel(downloads:downloads,profileID:store.activeProfileID)}
+                else {NativeDownloadsUnavailable(isPrivate:false)}
+                #else
+                NativeDownloadsUnavailable(isPrivate:store.isPrivate)
+                #endif
             } else {
                 if let downloadError { Text(downloadError).font(.caption).foregroundStyle(.red) }
                 let downloads = store.downloadsForActiveProfile

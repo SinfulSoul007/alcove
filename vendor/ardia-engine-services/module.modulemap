@@ -1,4 +1,5 @@
 module ArdiaEngineServices [system] {
     header "extension_catalog.h"
+    header "downloads.h"
     export *
 }

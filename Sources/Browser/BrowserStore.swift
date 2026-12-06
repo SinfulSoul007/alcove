@@ -163,6 +163,9 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
     @Published var findResult = ""
     @Published var downloads: [DownloadItem] = []
+    #if canImport(ArdiaCore)
+    @Published var chromiumDownloads: ChromiumDownloads?
+    #endif
     @Published var librarySection: LibrarySection = .bookmarks
     @Published var clearingData = false { didSet { profileStateDidChange() } }
     @Published var clearingProfileID: UUID? { didSet { profileStateDidChange() } }

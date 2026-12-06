@@ -277,6 +277,7 @@ import BrowserCore
             guard owns(window, store: store), entry.presentation?.host.isMounted == true else { throw BrowserPrimaryWindowError.unavailable }
             if let anchor=entry.presentation?.host.extensionShortcutAnchor{extensionControls.registerShortcut(anchor:anchor,store:store)}
             try profiles.register(store: store, ownerID: native.session.pageBackendOwnerID)
+            store.chromiumDownloads=ChromiumDownloads(runtime:runtime,session:native.session,store:store)
             return window
         } catch {
             if native.session.phase == .closed || native.session.phase == .stopped { retireWindow(window) }
@@ -296,6 +297,7 @@ import BrowserCore
     func hasConfirmedClose(_ window: NSWindow) -> Bool { entries[window]?.confirmedClosed == true }
     func retireWindow(_ window: NSWindow) {
         guard let entry = entries.removeValue(forKey: window) else { return }
+        entry.store.chromiumDownloads?.stop();entry.store.chromiumDownloads=nil
         if entry.store.nativeExtensionControls === extensionControls{entry.store.nativeExtensionControls=nil}
         extensionControls.retire(window:window)
         extensionManagers.retire(window:window)

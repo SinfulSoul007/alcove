@@ -1,0 +1,177 @@
+#if canImport(ArdiaCore)
+import AppKit
+import ArdiaCore
+import ArdiaEngineServices
+import BrowserCore
+
+private func chromiumDownloadsReply(_ context:UnsafeMutableRawPointer?,_ json:UnsafePointer<CChar>?) {
+    guard let context else{return}
+    EngineServiceReplyTokens.shared.receive(UInt(bitPattern:context),bytes:json)
+}
+
+/// One physical host window. It never asks a directory-only service to act as
+/// an OTR manager, and never takes over Chromium's process-global event sink.
+@MainActor final class ChromiumDownloads: ObservableObject {
+    @Published private(set) var entries:[EngineDownloadEntry]=[]
+    @Published private(set) var busy=false
+    @Published private(set) var notice:String?
+    private weak var runtime:ChromiumApplicationRuntime?
+    private weak var windowSession:ChromiumWindowRuntime.Session?
+    private weak var store:BrowserStore?
+    private var session:EngineDownloadsSession?
+    private var visible:UUID?,profileID:UUID?
+    private var current:(@MainActor()->Bool)?,cachedCurrent:(@MainActor()->Bool)?
+    private var cleanup:[@MainActor()->Void]=[]
+    private var scopeCleanup:(@MainActor()->Void)?
+    private var files:[String:(String,DownloadFileIdentity)]=[:]
+    private var stopped=false,reconcileScheduled=false
+    init(runtime:ChromiumApplicationRuntime,session:ChromiumWindowRuntime.Session,store:BrowserStore) {
+        self.runtime=runtime;windowSession=session;self.store=store
+        let callback:@MainActor()->Void = {[weak self] in self?.reconcile()}
+        let s=store.observeProfileState(callback),w=session.observe(callback),a=runtime.application.observe(callback)
+        let op=ProfileDataOperations.shared.observe(callback)
+        cleanup.append{[weak store,weak session,weak application=runtime.application] in
+            store?.removeProfileStateObserver(s);session?.removeObserver(w);application?.removeObserver(a)
+            ProfileDataOperations.shared.removeObserver(op)
+        }
+    }
+    func show(profileID:UUID)->UUID {
+        discardSession();let token=UUID();visible=token;self.profileID=profileID
+        tick(token);return token
+    }
+    func hide(_ token:UUID){guard visible==token else{return};visible=nil;discardSession()}
+    func tick(_ token:UUID) {
+        guard !stopped,visible==token,let profileID else{return}
+        guard store?.isPrivate == false else {
+            notice="Download controls are unavailable in this private window. Saved files remain on disk."
+            return
+        }
+        if session?.isStopped == true {discardSession()}
+        if session == nil {prepare(profileID:profileID,token:token)}
+        session?.refresh()
+    }
+    private func prepare(profileID:UUID,token:UUID) {
+        guard !EngineNativeEvents.isDelivering,let runtime,let windowSession,let store,
+              !stopped,visible==token,!store.isPrivate,store.activeProfileID==profileID,
+              let scope=windowSession.extensionManagementScope(profileID:profileID),
+              let lease=store.metadataWriter.metadataOwnership else {
+            notice="Download controls aren’t ready for this profile."
+            return
+        }
+        let writer=store.metadataWriter,owner=windowSession.pageBackendOwnerID,attachment=store.pageSourceAttachmentID
+        // This fence is deliberately cache-only so observer callbacks can latch
+        // revocation before a scope becomes valid again.
+        let cached:@MainActor()->Bool = {[weak self,weak runtime,weak windowSession,weak store,weak writer,weak lease] in
+            guard let self,let runtime,let windowSession,let store,let writer,let lease else{return false}
+            return !self.stopped && self.visible==token && self.profileID==profileID && runtime.application.engineIsReady &&
+                windowSession.phase == .open && store.pageEngine == .chromium && !store.isPrivate &&
+                store.activeProfileID==profileID && store.acceptsNewRuntimeWork && store.metadataWriter === writer &&
+                writer.acceptsNewRuntimeWork && writer.metadataOwnership === lease && writer.savingEnabled && writer.vault != nil &&
+                !writer.awaitingInitialMetadata && !writer.profileInUse && store.savingEnabled && !store.awaitingInitialMetadata &&
+                !store.profileInUse && !store.profileUnavailable(profileID) && store.nativeProfileAuthorityValid && store.nativeProfileBindingReady &&
+                store.pageSourceAttachmentID==attachment && store.pageSourceOwnerID==owner &&
+                BrowserNativeWindowHost.currentOwner(for:store)==owner &&
+                runtime.application.isStorageAvailable(EngineProfileKey(storageID:profileID,isPrivate:false)) &&
+                writer.persistedProfileIDs.contains(profileID) && writer.profiles.contains(where:{$0.id==profileID})
+        }
+        let current:@MainActor()->Bool = {[weak lease] in
+            guard !EngineNativeEvents.isDelivering,cached(),let lease else{return false}
+            do{try lease.validate()}catch{return false}
+            guard scope.isCurrent() else{return false}
+            return cached()
+        }
+        guard current() else{notice="Download controls aren’t ready for this profile.";return}
+        self.current=current;cachedCurrent=cached
+        if writer !== store {
+            let observer=writer.observeProfileState{[weak self] in self?.reconcile()}
+            scopeCleanup={ [weak writer] in writer?.removeProfileStateObserver(observer) }
+        }
+        session=EngineDownloadsSession(isPrivate:false,isCurrent:current,schedule:EngineNativeEvents.scheduleAfterDelivery,
+            invoke:{[weak self] request,gate,answer in self?.invoke(request,directory:scope.directory,gate:gate,answer:answer) ?? {}},
+            changed:{[weak self] in self?.publish()})
+        publish()
+    }
+    private func invoke(_ request:EngineDownloadsRequest,directory:String,gate:@escaping @MainActor()->Bool,
+                        answer:@escaping EngineDownloadsSession.Answer)->EngineDownloadsSession.Cancel {
+        guard !EngineNativeEvents.isDelivering,!stopped,gate() else{answer(.failure(.cancelled));return {}}
+        let function:ac_engine_call_t?,arguments:String
+        switch request {
+        case .list:function=alcove_downloads_list_function();arguments="{}"
+        case .command(let id,let command):
+            function=alcove_downloads_command_function()
+            guard let entry=session?.entries.first(where:{$0.id==id}),let value=entry.commandArguments(command) else{answer(.failure(.cancelled));return {}}
+            arguments=value
+        }
+        guard let function else{answer(.failure(.unavailable));return {}}
+        let tokens=EngineServiceReplyTokens.shared
+        guard let token=tokens.register({result in
+            Task{@MainActor in
+                switch result {
+                case .success(let data):answer(.success(data))
+                case .failure(let error):
+                    switch error {case .cancelled:answer(.failure(.cancelled));case .timedOut:answer(.failure(.timedOut))
+                    default:answer(.failure(.invalidReply))}
+                }
+            }
+        }) else{answer(.failure(.unavailable));return {}}
+        let timeout=Task{@MainActor in
+            do{try await Task.sleep(for:.seconds(15))}catch{return}
+            guard tokens.take(token) != nil else{return};answer(.failure(.timedOut))
+        }
+        directory.withCString{directory in arguments.withCString{arguments in
+            // All SDK getters, argument validation and token allocation precede
+            // the original session's last revocation fence.
+            guard !stopped,gate(),!EngineNativeEvents.isDelivering else{tokens.cancel(token);answer(.failure(.cancelled));return}
+            function(directory,arguments,chromiumDownloadsReply,UnsafeMutableRawPointer(bitPattern:token))
+        }}
+        return{timeout.cancel();tokens.cancel(token)}
+    }
+    private func publish() {
+        entries=session?.entries ?? [];busy=session?.busy ?? false
+        if let failure=session?.failure {
+            switch failure {
+            case .engine:notice="Chromium could not complete the download request."
+            case .invalidReply:notice="Chromium returned download information that could not be verified."
+            case .timedOut:notice="The download request timed out."
+            default:notice="Download controls aren’t ready for this profile."
+            }
+        } else {notice=nil}
+        files=files.filter{key,value in entries.contains(where:{$0.id==key && $0.canReveal && $0.path==value.0})}
+        for item in entries where item.canReveal && files[item.id] == nil {
+            if let identity=DownloadFileIdentity(URL(fileURLWithPath:item.path)){files[item.id]=(item.path,identity)}
+        }
+    }
+    func perform(_ command:EngineDownloadCommand,item:EngineDownloadEntry,profileID:UUID) {
+        guard self.profileID==profileID,store?.activeProfileID==profileID else{return}
+        _ = session?.perform(command,id:item.id)
+    }
+    func reveal(_ item:EngineDownloadEntry,profileID:UUID) {
+        guard self.profileID==profileID,store?.activeProfileID==profileID,current?()==true,
+              let entry=session?.entries.first(where:{$0.id==item.id}),entry.canReveal,entry.path==item.path else{return}
+        guard let saved=files[item.id],saved.0==item.path else{
+            notice="The downloaded file is no longer available at its saved location.";return
+        }
+        let url=URL(fileURLWithPath:saved.0)
+        guard DownloadFileIdentity(url)==saved.1,current?()==true else{
+            notice="The original downloaded file is no longer at its saved location.";return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+    private func reconcile() {
+        guard !stopped,session != nil else{return}
+        if cachedCurrent?() != true {discardSession();return}
+        guard !reconcileScheduled else{return};reconcileScheduled=true
+        EngineNativeEvents.scheduleAfterDelivery{[weak self] in
+            guard let self else{return};self.reconcileScheduled=false
+            self.session?.reconcile()
+        }
+    }
+    private func discardSession() {
+        let old=session;session=nil;current=nil;cachedCurrent=nil;files.removeAll()
+        let scopeCleanup=scopeCleanup;self.scopeCleanup=nil;scopeCleanup?()
+        old?.stop();entries=[];busy=false
+        notice=visible == nil ? nil:"Download controls aren’t ready for this profile."
+    }
+    func stop(){guard !stopped else{return};stopped=true;visible=nil;discardSession();let cleanup=cleanup;self.cleanup=[];cleanup.forEach{$0()}}
+}
+#endif

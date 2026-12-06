@@ -12,6 +12,7 @@ import BrowserCore
     var requests: [(String, Bool)] = []
     var replies: [@MainActor (Int, Int, Bool) -> Void] = []
     var stops = 0
+    private(set) var isFinding = false
     var onDocumentRead: (() -> Void)?
     var onNavigationRead: (() -> Void)?
     init(_ context: PageContext) { self.context = context }
@@ -29,11 +30,11 @@ import BrowserCore
     func find(_ query: String, backwards: Bool, expectedDocument: UUID, expectedContext: PageContext,
               completion: @escaping @MainActor (Int, Int, Bool) -> Void) -> Bool {
         guard available, document == expectedDocument, context == expectedContext else { return false }
-        requests.append((query, backwards)); replies.append(completion); return true
+        requests.append((query, backwards)); replies.append(completion); isFinding = true; return true
     }
     func stopFinding(expectedDocument: UUID, expectedContext: PageContext) -> Bool {
         guard available, document == expectedDocument, context == expectedContext else { return false }
-        stops += 1; return true
+        stops += 1; isFinding = false; return true
     }
 }
 @MainActor private final class FindBoundarySource: BrowserPageSource {
@@ -87,7 +88,7 @@ import BrowserCore
     func refresh() {}
     func emit() { for callback in Array(callbacks.values) { callback(binding, .state) } }
 }
-private enum FindCheckError: Error { case missingWindow, focusTimeout }
+private enum FindCheckError: Error { case missingWindow, focusTimeout, missingActiveFind, findReentryTimeout }
 @main struct BrowserPageFindChecks {
     @MainActor static func main() {
         guard CaptureRuntime.qualified() else { fputs("Refusing native checks outside qualified disposable runner\n", stderr); exit(78) }
@@ -187,6 +188,30 @@ private enum FindCheckError: Error { case missingWindow, focusTimeout }
               "A deferred dismissal still stops the original document when a different tab starts Find")
         privateEntry.store.findVisible = false
         privateEntry.store.select(privateSource.binding.tabID); app.find(); privateEntry.store.findNext()
+
+        // Drain preceding selection work so the next controlled document read
+        // belongs to the queued original dismissal's stored-page inspection.
+        try await Task.sleep(for: .milliseconds(30))
+        guard privateSource.page.isFinding else { throw FindCheckError.missingActiveFind }
+        let requestsBeforeStopReentry = privateSource.page.requests.count
+        var stopInspectionReentered = false, stopsAfterReentrantFind = -1
+        EngineNativeEvents.perform { privateEntry.store.findVisible = false }
+        privateSource.page.onDocumentRead = {
+            privateSource.page.onDocumentRead = nil
+            privateEntry.store.findVisible = true
+            privateEntry.store.findNext()
+            stopsAfterReentrantFind = privateSource.page.stops
+            stopInspectionReentered = true
+        }
+        for _ in 0..<100 {
+            if stopInspectionReentered { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard stopInspectionReentered else { throw FindCheckError.findReentryTimeout }
+        check(privateEntry.store.findVisible && privateSource.page.isFinding &&
+              privateSource.page.requests.count == requestsBeforeStopReentry + 1 &&
+              privateSource.page.stops == stopsAfterReentrantFind,
+              "An obsolete deferred stop cannot cancel Find reopened during its native document inspection")
 
         let privateRequests = privateSource.page.requests.count
         privateEntry.store.clearingProfileID = BrowserProfile.defaultID
