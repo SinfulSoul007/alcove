@@ -19,6 +19,8 @@ import CryptoKit
     var onBeforeFileLoad: (() -> Void)?
     private var metadata = BrowserPageMetadata(title: "", committedURL: nil, favicon: nil, progress: 0)
     private var observers: [UUID: @MainActor (StoredPageBinding, BrowserPageFields) -> Void] = [:]
+    private var documentEpochs: [UUID: (binding: StoredPageBinding, epoch: UInt64)] = [:]
+    private var backgroundIdentities: [UUID: NSObject] = [:]
     init(tabID: UUID, isPrivate: Bool) {
         self.isPrivate = isPrivate
         let object = NSObject(); identity = object
@@ -26,6 +28,7 @@ import CryptoKit
             pageID: ObjectIdentifier(object), isPrivate: isPrivate)
         binding = StoredPageBinding(tabID: tabID, context: context)
         page = SourceFixturePage(context)
+        documentEpochs[tabID] = (binding, 0)
     }
     func hasOwner(_ ownerID: UUID) -> Bool { ownerID == self.ownerID }
     func pageLocation(tabID: UUID, profileID: UUID) -> BrowserPageLocation {
@@ -41,6 +44,26 @@ import CryptoKit
     }
     func removeObserver(_ token: UUID) { observers.removeValue(forKey: token) }
     func refresh() {}
+    // Cached exact-record API, deliberately valid before it becomes a protocol
+    // requirement. No SDK or Find document getter is involved.
+    func documentGeneration(for binding: StoredPageBinding) -> UInt64? {
+        guard let record = documentEpochs[binding.tabID], record.binding == binding else { return nil }
+        return record.epoch
+    }
+    func registerBackgroundDocument(tabID: UUID) -> StoredPageBinding {
+        let object = NSObject(); backgroundIdentities[tabID] = object
+        let context = PageContext(ownerID: ownerID, profileID: binding.context.profileID,
+            pageID: ObjectIdentifier(object), isPrivate: isPrivate)
+        let background = StoredPageBinding(tabID: tabID, context: context)
+        documentEpochs[tabID] = (background, 0)
+        return background
+    }
+    func commitDocument(_ committed: StoredPageBinding) {
+        guard let record = documentEpochs[committed.tabID], record.binding == committed else { return }
+        documentEpochs[committed.tabID] = (committed, record.epoch &+ 1)
+        presentationVersion &+= 1
+        for callback in Array(observers.values) { callback(committed, [.presentation, .state]) }
+    }
     func emitTitle(_ title: String) {
         metadata.title = title
         for callback in Array(observers.values) { callback(binding, [.title, .state]) }
@@ -71,6 +94,7 @@ import CryptoKit
         let context = PageContext(ownerID: ownerID, profileID: binding.context.profileID,
             pageID: ObjectIdentifier(identity), isPrivate: isPrivate)
         binding = StoredPageBinding(tabID: binding.tabID, context: context)
+        documentEpochs[binding.tabID] = (binding, 0)
         page.context = context; presentationVersion &+= 1
     }
 }
@@ -149,6 +173,7 @@ private enum LocalFileAcceptanceError: Error { case missingWindow, focusTimeout 
             let alternate = BrowserCore.Tab(title: "Alternate local file target", url: "")
             store.session.spaces[store.spaceIndex].tabs.append(alternate)
             let source = LocalFileAcceptanceSource(tabID: id, isPrivate: store.isPrivate)
+            let backgroundBinding = source.registerBackgroundDocument(tabID: alternate.id)
             entry.content.addSubview(source.page.view)
             try store.attachPageSource(source, ownerID: source.ownerID)
             try await focus(window)
@@ -200,6 +225,41 @@ private enum LocalFileAcceptanceError: Error { case missingWindow, focusTimeout 
                   source.fileLoads.last?.binding == titleBinding && source.fileLoads.last?.url == titleFile &&
                   store.tab(id)?.url == titleFile.absoluteString && store.focusedID == id && source.ordinaryFileAttempts == 0,
                   "A benign \(mode) page-title update while choosing preserves accepted file navigation in the original binding")
+
+            for commitsTarget in [false, true] {
+                store.update(id) { $0.url = "https://prior.example/"; $0.title = "Target document" }
+                store.flush(); await settle()
+                nextPanel = ControlledLocalFileOpenPanel(); let documentPanel = nextPanel
+                let targetBinding = source.binding
+                let targetEpoch = source.documentGeneration(for: targetBinding)
+                let backgroundEpoch = source.documentGeneration(for: backgroundBinding)
+                let beforeVersion = source.presentationVersion, beforeGeneration = store.tabSelectionGeneration
+                let beforeLoads = source.fileLoads.count
+                let originalURL = store.tab(id)?.url
+                let file = root.appendingPathComponent("chosen.html")
+                _ = openCommand(window)
+                source.commitDocument(commitsTarget ? targetBinding : backgroundBinding)
+                let targetUnchanged = source.binding == targetBinding && store.focusedID == id &&
+                    store.tabSelectionGeneration == beforeGeneration && store.tab(id)?.url == originalURL &&
+                    source.page.view.window === window
+                let causalMutation = source.presentationVersion != beforeVersion && targetEpoch != nil && backgroundEpoch != nil &&
+                    targetBinding != backgroundBinding && targetUnchanged &&
+                    source.documentGeneration(for: targetBinding) == (commitsTarget ? targetEpoch.map { $0 &+ 1 } : targetEpoch) &&
+                    source.documentGeneration(for: backgroundBinding) == (commitsTarget ? backgroundEpoch : backgroundEpoch.map { $0 &+ 1 })
+                print("LOCAL_FILE_DOCUMENT_SETUP \(mode) commitsTarget=\(commitsTarget) causalMutation=\(causalMutation) sourceVersion=\(beforeVersion)->\(source.presentationVersion) targetEpoch=\(String(describing: targetEpoch))->\(String(describing: source.documentGeneration(for: targetBinding))) backgroundEpoch=\(String(describing: backgroundEpoch))->\(String(describing: source.documentGeneration(for: backgroundBinding))) targetUnchanged=\(targetUnchanged)")
+                let spaces = store.session.spaces
+                documentPanel.complete(.OK, urls: [file]); await settle()
+                if commitsTarget {
+                    check(causalMutation && documentPanel.beginCount == 1 && source.fileLoads.count == beforeLoads &&
+                          store.session.spaces == spaces && store.focusedID == id && source.ordinaryFileAttempts == 0,
+                          "A new \(mode) target document with the same binding and URL rejects the old file choice")
+                } else {
+                    check(causalMutation && documentPanel.beginCount == 1 && source.fileLoads.count == beforeLoads + 1 &&
+                          source.fileLoads.last?.binding == targetBinding && source.fileLoads.last?.url == file &&
+                          store.tab(id)?.url == file.absoluteString && store.focusedID == id && source.ordinaryFileAttempts == 0,
+                          "An unrelated \(mode) background document commit preserves the target file choice")
+                }
+            }
 
             // Full tab value and physical page identity are distinct fences:
             // changing either while the chooser is outstanding must cancel it.
