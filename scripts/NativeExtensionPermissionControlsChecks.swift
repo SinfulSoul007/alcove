@@ -5,12 +5,13 @@ import BrowserCore
 /// catalog reply boundary are controlled. No actual Chromium execution claimed.
 @main struct NativeExtensionPermissionControlsChecks {
     static let id = String(repeating: "a", count: 32)
-    static func catalog(available: Bool = true, allowed: Bool = false, modifiable: Bool = true) throws -> EngineExtensionCatalog {
+    static func catalog(available: Bool = true, allowed: Bool = false, modifiable: Bool = true,
+                        options: String? = nil, extensionEnabled: Bool = true, blocked: Bool = false) throws -> EngineExtensionCatalog {
         let row: [String: Any] = ["id": id, "name": "Owned user-script fixture", "version": "1", "description": "Controlled permission fixture",
-            "state": "enabled", "location": "internal", "enabled": true, "incognito": false, "fileAccess": false,
+            "state": extensionEnabled ? "enabled" : "disabled", "location": "internal", "enabled": extensionEnabled, "incognito": false, "fileAccess": false,
             "userScriptsAvailable": available, "userScripts": allowed, "pinned": false, "mayModify": modifiable,
-            "blockedByPolicy": false, "permissions": ["userScripts"], "sites": ["https://example.com/*"], "errors": [],
-            "siteAccess": NSNull(), "optionsUrl": NSNull(), "homepageUrl": NSNull(), "path": NSNull()]
+            "blockedByPolicy": blocked, "permissions": ["userScripts"], "sites": ["https://example.com/*"], "errors": [],
+            "siteAccess": NSNull(), "optionsUrl": options as Any? ?? NSNull(), "homepageUrl": NSNull(), "path": NSNull()]
         return try EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [row]]))
     }
     @MainActor final class Profile {}
@@ -21,8 +22,11 @@ import BrowserCore
         var catalogReply: EngineExtensionManagementSession<Profile>.CatalogCompletion?
         var mutationReply: EngineExtensionManagementSession<Profile>.MutationCompletion?
         var deferCatalog = false
+        var optionsURLs:[URL]=[],openOptionsResult=true
         lazy var scope = EngineExtensionCatalogScope(profile: profile, directory: "/original/normal/profile", isCurrent: { [weak self] in self?.valid == true })!
-        lazy var model = BrowserNativeExtensionManagerModel(profileID: profileID, profileName: "Original normal profile", makeSession: { [unowned self] changed in
+        lazy var model = BrowserNativeExtensionManagerModel(profileID: profileID, profileName: "Original normal profile", openOptionsPage: { [weak self] url in
+            guard let self,self.valid else{return false};self.optionsURLs.append(url);return self.openOptionsResult
+        }, makeSession: { [unowned self] changed in
             EngineExtensionManagementSession(scope: scope, isReady: { true }, schedule: { [weak self] in self?.queue.append($0) }, startTimeout: { _ in {} },
                 load: { [weak self] captured, gate, answer in
                     guard let self, gate() else { return {} }
@@ -90,6 +94,10 @@ import BrowserCore
                 let identifier=attribute($0,.identifier) as? String ?? modern($0,"accessibilityIdentifier") as? String ?? ($0 as? NSView)?.identifier?.rawValue
                 return identifier == "AlcoveExtensionUserScripts-" + id
             }
+        }
+        func optionsButton(in window:NSWindow?)->NSButton? {
+            guard let view=window?.contentView else{return nil}
+            return elements(view).compactMap{$0 as? NSButton}.first{$0.identifier?.rawValue=="AlcoveExtensionOptions-"+id}
         }
         func modern(_ node: AnyObject, _ property: String) -> Any? {
             let selector=NSSelectorFromString(property)
@@ -185,7 +193,38 @@ import BrowserCore
         let revoked = Fixture(off); revoked.start(); revoked.model.perform(.setUserScripts(id, true)); revoked.valid = false; revoked.flush()
         check(revoked.model.isClosed && revoked.mutations.isEmpty,
               "Revoking the held normal-profile scope before deferred dispatch prevents the grant")
-        print("Native extension user-script controls: \(checks) checks, \(failures) failures")
+        let optionsURL="chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/options.html?mode=advanced#filters"
+        let options=Fixture(try catalog(available:false,modifiable:false,options:optionsURL));options.start()
+        let optionsWindow=BrowserNativeExtensionManagerWindow(model:options.model,sourceWindow:source,closed:{})
+        defer{optionsWindow.close()};optionsWindow.surface()
+        try await wait("native options button",diagnostics:{treeSummary(in:optionsWindow.window)}){optionsButton(in:optionsWindow.window) != nil}
+        let original=options.model.catalog!.entries[0]
+        check(optionsButton(in:optionsWindow.window)?.title=="Options…" && optionsButton(in:optionsWindow.window)?.isEnabled==true && options.optionsURLs.isEmpty,
+              "The actual native options button is available without modifying the extension or opening it automatically")
+        press(optionsButton(in:optionsWindow.window))
+        check(options.optionsURLs.map(\.absoluteString)==[optionsURL] && options.model.profileID==options.profileID,
+              "The real native options action submits the exact extension resource to its captured original profile route")
+        options.catalog=try catalog(available:false,options:optionsURL,blocked:true);options.model.refresh();options.flush()
+        try await wait("policy-disabled options button"){optionsButton(in:optionsWindow.window)?.isEnabled==false}
+        press(optionsButton(in:optionsWindow.window));options.model.openOptions(original)
+        check(options.optionsURLs.count==1 && !options.model.canOpenOptions(options.catalog.entries[0]),
+              "Policy blocking and a stale catalog entry prevent native options navigation")
+        options.catalog=try catalog(available:false,options:optionsURL,extensionEnabled:false);options.model.refresh();options.flush()
+        check(!options.model.canOpenOptions(options.catalog.entries[0]),"Disabled extensions cannot open native options")
+        options.catalog=try catalog(available:false,options:optionsURL);options.model.refresh();options.flush()
+        options.openOptionsResult=false;options.model.openOptions(options.catalog.entries[0])
+        check(options.model.errorMessage != nil,"A refused original-profile options route is visibly unavailable")
+        options.openOptionsResult=true;options.valid=false;options.model.openOptions(options.catalog.entries[0])
+        check(options.optionsURLs.count==2,"A revoked original-profile options capability never reaches navigation")
+        options.model.close();options.model.openOptions(original)
+        check(options.optionsURLs.count==2 && options.model.isClosed,"Closing the native manager retires its options action")
+        optionsWindow.close()
+        let foreign=Fixture(try catalog(available:false,options:"chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/options.html"));foreign.start()
+        let foreignWindow=BrowserNativeExtensionManagerWindow(model:foreign.model,sourceWindow:source,closed:{})
+        defer{foreignWindow.close()};foreignWindow.surface()
+        check(optionsButton(in:foreignWindow.window)==nil && !foreign.model.canOpenOptions(foreign.catalog.entries[0]),
+              "Foreign extension options metadata exposes no actionable native control")
+        print("Native extension permission and options controls: \(checks) checks, \(failures) failures")
         return failures == 0 ? 0 : 1
     }
 }

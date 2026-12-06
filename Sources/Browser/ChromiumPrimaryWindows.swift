@@ -154,7 +154,7 @@ import BrowserCore
             }
         }
         let browseSource=store.pageSource,browseAttachment=store.pageSourceAttachmentID
-        let browse:@MainActor(EngineExtensionInstallationDestination)->Bool = {[weak store,weak window,weak browseSource] destination in
+        let browseURL:@MainActor(URL)->Bool = {[weak store,weak window,weak browseSource] url in
             guard let store,let window,let browseSource,current(),store.pageEngine == .chromium,!store.isPrivate,
                   store.pageSource === browseSource,store.pageSourceAttachmentID==browseAttachment,
                   store.pageSourceOwnerID==owner else{return false}
@@ -162,13 +162,14 @@ import BrowserCore
             guard current(),store.activeProfileID==profileID,store.nativeProfileBindingReady,store.nativeProfileAuthorityValid,
                   store.pageSource === browseSource,store.pageSourceAttachmentID==browseAttachment,store.pageSourceOwnerID==owner else{return false}
             guard let browseAttachment,
-                  store.browseNativeExtensionURL(destination.url,profileID:profileID,source:browseSource,
+                  store.browseNativeExtensionURL(url,profileID:profileID,source:browseSource,
                     attachmentID:browseAttachment,ownerID:owner,isCurrent:current) else{return false}
             window.makeKeyAndOrderFront(nil);return true
         }
         return BrowserNativeExtensionManagerAction(isCurrent:current,perform:{[weak self,weak window] in
             guard let self,let window,current() else{return false}
-            return self.extensionManagers.open(source:window,profileID:profileID,profileName:metadata.name,scope:scope,cachedCurrent:cached,browse:browse,observe:observe)
+            return self.extensionManagers.open(source:window,profileID:profileID,profileName:metadata.name,scope:scope,cachedCurrent:cached,
+                browse:{browseURL($0.url)},openOptionsPage:browseURL,observe:observe)
         })
     }
     func receiveExtensionShortcut(_ payload:[String:Any],page:ArdiaCoreTab)->Bool {

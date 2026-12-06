@@ -11,7 +11,8 @@ public enum EngineExtensionCatalogReply: Equatable, Sendable {
 }
 
 /// Metadata from the native registry, independent of WK extension records.
-/// Response URLs/paths are opaque data here, never navigation or file authority.
+/// Raw response URLs/paths are opaque data. A validated options destination
+/// still requires the native manager's current original-profile authority.
 /// Version is display text (possibly version_name), never numeric update authority.
 public struct EngineExtensionCatalogEntry: Equatable, Sendable {
     public let id:String, name:String, version:String, description:String, state:String, location:String
@@ -20,6 +21,13 @@ public struct EngineExtensionCatalogEntry: Equatable, Sendable {
     public let pinnedIndex:Int?
     public let permissions:[String], sites:[String], errors:[String]
     public let siteAccess:String?, optionsURL:String?, homepageURL:String?, path:String?
+
+    /// Only a canonical native resource of this exact installed extension can
+    /// become an options destination. Other catalog URLs remain opaque data.
+    public var optionsPageURL:URL? {
+        guard let optionsURL,let value=EngineExtensionActionState.popupURL(optionsURL,extensionID:id) else{return nil}
+        return URL(string:value)
+    }
 
     fileprivate init(_ row:[String:Any]) throws {
         let fields=CatalogFields(row)

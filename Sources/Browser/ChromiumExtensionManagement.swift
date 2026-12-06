@@ -75,6 +75,7 @@ import AppKit
     init(runtime:ChromiumApplicationRuntime){self.runtime=runtime}
     func open(source:NSWindow,profileID:UUID,profileName:String,scope:ChromiumExtensionManagement.Session.Scope,cachedCurrent:@escaping @MainActor()->Bool,
               browse:@escaping @MainActor(EngineExtensionInstallationDestination)->Bool,
+              openOptionsPage:@escaping @MainActor(URL)->Bool,
               observe:@escaping @MainActor(@escaping @MainActor()->Void)->(@MainActor()->Void))->Bool {
         guard !stopped,!EngineNativeEvents.isDelivering,let runtime,runtime.application.engineIsReady,scope.isCurrent() else{return false}
         let key=Key(window:ObjectIdentifier(source),profile:profileID)
@@ -103,7 +104,9 @@ import AppKit
             guard let installer,let entry,entry.controller?.window === window,available() else{complete(.failure(.unavailable));return{}}
             return installer.installOriginalUBlock(from:window,profileID:profileID,profileName:profileName,scope:entry.scope,cachedCurrent:cachedCurrent,observe:observe,complete:complete)
         })
-        let model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:profileName,installationActions:actions,makeSession:{changed in transport.makeSession(scope:entry.scope,changed:changed)})
+        let model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:profileName,installationActions:actions,
+            openOptionsPage:{url in guard available() else{return false};return openOptionsPage(url)},
+            makeSession:{changed in transport.makeSession(scope:entry.scope,changed:changed)})
         let controller=BrowserNativeExtensionManagerWindow(model:model,sourceWindow:source,closed:{[weak self,weak entry] in guard let self,let entry else{return};self.remove(entry)})
         entry.controller=controller;entries[key]=entry
         let cancel=observe{[weak self,weak entry] in

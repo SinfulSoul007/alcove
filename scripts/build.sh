@@ -125,6 +125,11 @@ run_original_ublock_installation_checks() {
     if [[ -n "${ALCOVE_UBLOCK_RELEASE_ARCHIVE:-}" ]]; then "$MANUAL/original-ublock-installation-checks" "$ALCOVE_UBLOCK_RELEASE_ARCHIVE"; else "$MANUAL/original-ublock-installation-checks"; fi
 }
 if [[ "${1:-}" == "original-ublock-installation-test" ]]; then run_original_ublock_installation_checks; exit; fi
+run_extension_options_policy_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionOptionsChecks.swift -o "$MANUAL/extension-options-policy-checks"
+    "$MANUAL/extension-options-policy-checks"
+}
+if [[ "${1:-}" == "extension-options-policy-test" ]]; then run_extension_options_policy_checks; exit; fi
 run_extension_management_core_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineExtensionManagementChecks.swift -o "$MANUAL/extension-management-checks"
     "$MANUAL/extension-management-checks"
@@ -173,6 +178,7 @@ if [[ "${1:-}" == "chromium-policy-test" ]]; then
     "$MANUAL/selected-local-file-url-checks" 2>&1 | tee "$evidence/selected-local-file-policy.log"
     run_chromium_downloads_core_checks 2>&1 | tee "$evidence/downloads-core.log"
     run_chromium_reader_article_checks 2>&1 | tee "$evidence/reader-article.log"
+    run_extension_options_policy_checks 2>&1 | tee "$evidence/extension-options-policy.log"
     run_extension_management_core_checks 2>&1 | tee "$evidence/extension-management-core.log"
     run_developer_tools_geometry_checks 2>&1 | tee "$evidence/developer-tools-geometry.log"
     run_default_browser_core_checks 2>&1 | tee "$evidence/default-browser-core.log"
@@ -1226,6 +1232,7 @@ if [[ "${1:-}" == "test" ]]; then
     run_live_media_deadline_checks
     run_chromium_downloads_core_checks
     run_chromium_reader_article_checks
+    run_extension_options_policy_checks
     run_extension_management_core_checks
     run_developer_tools_geometry_checks
     run_default_browser_core_checks

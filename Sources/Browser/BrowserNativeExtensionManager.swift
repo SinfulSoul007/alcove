@@ -39,9 +39,11 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     private var confirmation:Confirmation?
     private var installation:Installation?,latestInstallationID:UUID?
     private let installationActions:BrowserNativeExtensionInstallationActions?
-    init(profileID:UUID,profileName:String,installationActions:BrowserNativeExtensionInstallationActions?=nil,makeSession:(@escaping @MainActor()->Void)->any BrowserNativeExtensionManaging){
+    private let optionsPageAction:(@MainActor(URL)->Bool)?
+    init(profileID:UUID,profileName:String,installationActions:BrowserNativeExtensionInstallationActions?=nil,
+         openOptionsPage:(@MainActor(URL)->Bool)?=nil,makeSession:(@escaping @MainActor()->Void)->any BrowserNativeExtensionManaging){
         self.profileID=profileID;self.profileName=profileName
-        self.installationActions=installationActions
+        self.installationActions=installationActions;optionsPageAction=openOptionsPage
         session=makeSession{[weak self] in self?.synchronize()}
         synchronize()
     }
@@ -104,6 +106,16 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     }
     func canChangeUserScripts(_ entry:EngineExtensionCatalogEntry)->Bool {
         canModify(entry) && entry.userScriptsAvailable
+    }
+    var hasOptionsPageAction:Bool{optionsPageAction != nil}
+    func canOpenOptions(_ entry:EngineExtensionCatalogEntry)->Bool {
+        !isClosed && !busy && entry.enabled && !entry.blockedByPolicy && hasOptionsPageAction &&
+            entry.optionsPageURL != nil && catalog?.entries.contains(entry)==true
+    }
+    func openOptions(_ entry:EngineExtensionCatalogEntry){
+        guard canOpenOptions(entry),let url=entry.optionsPageURL,let optionsPageAction else{return}
+        clearConfirmation();installationError=nil
+        if !optionsPageAction(url){installationError = .unavailable}
     }
     func canPin(_ entry:EngineExtensionCatalogEntry)->Bool {
         !isClosed && !busy && !entry.blockedByPolicy && catalog?.entries.contains(entry)==true
@@ -258,6 +270,9 @@ private struct NativeExtensionManagerView:View {
                             HStack{
                                 Toggle("Pinned",isOn:Binding(get:{entry.pinned},set:{model.perform(.setPinned(entry.id,$0))})).toggleStyle(.checkbox).disabled(!model.canPin(entry))
                                 Spacer()
+                                if model.hasOptionsPageAction,entry.optionsPageURL != nil {
+                                    NativeExtensionOptionsButton(extensionID:entry.id,enabled:model.canOpenOptions(entry),request:{model.openOptions(entry)}).fixedSize()
+                                }
                                 Button("Reload"){model.perform(.reload(entry.id))}.disabled(!model.canModify(entry))
                                 Button("Remove…",role:.destructive){remove(entry.id)}.disabled(!model.canModify(entry))
                             }
@@ -284,6 +299,30 @@ private struct NativeExtensionManagerView:View {
                 }
             }
         }.padding(20).frame(minWidth:520,minHeight:350)
+    }
+}
+
+/// A native action bound to the current catalog row and original profile route.
+private struct NativeExtensionOptionsButton:NSViewRepresentable {
+    let extensionID:String,enabled:Bool
+    let request:()->Void
+    @MainActor final class Coordinator:NSObject {
+        var enabled=false
+        var request:()->Void
+        init(request:@escaping ()->Void){self.request=request}
+        @objc func open(_ button:NSButton){guard enabled,button.isEnabled else{return};request()}
+    }
+    func makeCoordinator()->Coordinator{Coordinator(request:request)}
+    func makeNSView(context:Context)->NSButton {
+        let button=NSButton(title:"Options…",target:context.coordinator,action:#selector(Coordinator.open(_:)))
+        button.bezelStyle = .rounded;button.controlSize = .small
+        button.setAccessibilityElement(true);button.setAccessibilityLabel("Extension options")
+        return button
+    }
+    func updateNSView(_ button:NSButton,context:Context){
+        let identifier="AlcoveExtensionOptions-"+extensionID
+        button.identifier=NSUserInterfaceItemIdentifier(identifier);button.setAccessibilityIdentifier(identifier)
+        button.isEnabled=enabled;context.coordinator.enabled=enabled;context.coordinator.request=request
     }
 }
 

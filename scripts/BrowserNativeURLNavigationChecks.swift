@@ -441,6 +441,19 @@ import Combine
                   store.selectedTab?.url == "https://chromewebstore.google.com/" && source.loads.count == before+1 &&
                   source.loads.last?.url == "https://chromewebstore.google.com/" && source.loads.last?.userInitiated == true && runtime.binds.count == 1,
                   "Manager browsing uses one atomic URL transaction through the actual lazy profile coordinator")
+            let optionsURL=URL(string:"chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/options.html?mode=advanced#filters")!
+            let optionsAccepted=store.browseNativeExtensionURL(optionsURL,profileID:BrowserProfile.defaultID,
+                source:source,attachmentID:attachment,ownerID:source.ownerID,
+                isCurrent:{store.nativeProfileAuthorityValid && store.savingEnabled})
+            await settle()
+            check(optionsAccepted && source.loads.count==before+2 && source.loads.last?.url==optionsURL.absoluteString &&
+                  source.loads.last?.binding.context.profileID==BrowserProfile.defaultID && source.loads.last?.userInitiated==true &&
+                  store.selectedTab?.url==optionsURL.absoluteString && runtime.binds.count==1,
+                  "Native extension options use the real profile coordinator and preserve the exact resource URL in the original profile")
+            let beforeRevocation=source.loads.count
+            check(!store.browseNativeExtensionURL(optionsURL,profileID:BrowserProfile.defaultID,source:source,
+                  attachmentID:attachment,ownerID:source.ownerID,isCurrent:{false}) && source.loads.count==beforeRevocation,
+                  "Revoking the captured manager authority prevents an options page from reaching the native source")
         }
         print("\(checks) checks; \(failures) failures"); exit(failures == 0 ? 0 : 1)
     }
