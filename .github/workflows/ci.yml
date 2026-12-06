@@ -9,13 +9,17 @@ on:
       suite:
         description: Verification group; all preserves every release gate
         type: choice
-        options: [all, chromium-native, fixture-modules, media-diagnostics, page-commands, full-tests]
+        options: [all, chromium-native, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion]
         default: all
       page_command:
         description: Focus one native page command; all runs every page-command fixture
         type: choice
         options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test]
         default: all
+      motion_geometry:
+        description: Collect read-only viewport and compositor geometry during sidebar checks
+        type: boolean
+        default: false
       accelerate:
         description: Opt in to shared test compilation for full-tests
         type: boolean
@@ -344,7 +348,7 @@ jobs:
             .build/quick-adoption-native/*.log
             .build/quick-adoption-native/capture/*
   sidebar-content-motion:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'sidebar-motion' }}
     name: Sidebar actual content motion (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -359,7 +363,7 @@ jobs:
     env:
       DEVELOPER_DIR: ${{ matrix.developer }}
       ALCOVE_MOTION_MARKERS: '1'
-      ALCOVE_MOTION_GEOMETRY: 'off'
+      ALCOVE_MOTION_GEOMETRY: ${{ inputs.motion_geometry && 'frames' || 'off' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

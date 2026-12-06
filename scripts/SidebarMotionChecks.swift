@@ -6,9 +6,65 @@ import CoreMedia
 import CoreVideo
 import CoreImage
 import CryptoKit
+import QuartzCore
 import BrowserCore
 
 private enum MotionFailure: Error { case missingWindow, timeout(String), missingOwnedWindow, oracle(String) }
+
+// Diagnostic reads only: no layout, display, transaction or frame assignments.
+// The compositor timestamp labels the frame that queued this later AppKit read;
+// readStarted/readCompleted bound its delivery delay rather than claiming simultaneity.
+@MainActor private final class MotionGeometryTrace {
+    private(set) var records: [[String: Any]] = []
+    private func transform(_ value: CATransform3D) -> [CGFloat] {
+        [value.m11, value.m12, value.m13, value.m14, value.m21, value.m22, value.m23, value.m24,
+         value.m31, value.m32, value.m33, value.m34, value.m41, value.m42, value.m43, value.m44]
+    }
+    private func layerGeometry(_ layer: CALayer) -> [String: Any] {
+        ["class": String(describing: type(of: layer)), "frame": NSStringFromRect(layer.frame),
+         "bounds": NSStringFromRect(layer.bounds), "position": NSStringFromPoint(layer.position),
+         "anchorPoint": NSStringFromPoint(layer.anchorPoint), "transform": transform(layer.transform),
+         "sublayerTransform": transform(layer.sublayerTransform), "contentsRect": NSStringFromRect(layer.contentsRect),
+         "contentsScale": layer.contentsScale, "contentsGravity": layer.contentsGravity.rawValue,
+         "geometryFlipped": layer.isGeometryFlipped, "masksToBounds": layer.masksToBounds,
+         "opacity": layer.opacity, "animationKeys": layer.animationKeys() ?? []]
+    }
+    func record(web: WKWebView, window: NSWindow, phase: String, presentationTime: Double, enqueued: Double) {
+        guard records.count < 600 else { return }
+        let started = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        var views: [[String: Any]] = []
+        var ancestor: NSView? = web
+        while let view = ancestor, views.count < 12 {
+            var entry: [String: Any] = ["class": String(describing: type(of: view)),
+                "frame": NSStringFromRect(view.frame), "bounds": NSStringFromRect(view.bounds),
+                "windowRect": NSStringFromRect(view.convert(view.bounds, to: nil)), "flipped": view.isFlipped]
+            if let layer = view.layer {
+                entry["modelLayer"] = layerGeometry(layer)
+                if let presentation = layer.presentation() { entry["presentationLayer"] = layerGeometry(presentation) }
+            }
+            views.append(entry)
+            ancestor = view.superview
+        }
+        var layers: [[String: Any]] = []
+        func visit(_ layer: CALayer, parent: Int?, depth: Int) {
+            guard depth <= 4, layers.count < 64 else { return }
+            let index = layers.count
+            var entry = layerGeometry(layer)
+            entry["index"] = index; entry["parent"] = parent.map { $0 as Any } ?? NSNull()
+            if let presentation = layer.presentation() { entry["presentation"] = layerGeometry(presentation) }
+            layers.append(entry)
+            for child in layer.sublayers ?? [] { visit(child, parent: index, depth: depth + 1) }
+        }
+        if let layer = web.layer { visit(layer, parent: nil, depth: 0) }
+        var record: [String: Any] = ["phase": phase, "compositorPresentationTime": presentationTime,
+            "callbackEnqueuedHostTime": enqueued, "readStarted": started,
+            "ownedProcessID": ProcessInfo.processInfo.processIdentifier, "ownedWindowID": window.windowNumber,
+            "windowFrame": NSStringFromRect(window.frame), "contentLayoutRect": NSStringFromRect(window.contentLayoutRect),
+            "backingScaleFactor": window.backingScaleFactor, "views": views, "webLayers": layers]
+        record["readCompleted"] = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        records.append(record)
+    }
+}
 
 private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     struct Sample {
@@ -32,8 +88,12 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var phaseCounts: [String: Int] = [:]
     private var errors: [String] = []
     private var retained = 0
+    private var frameObserver: (@Sendable (String, Double, Double) -> Void)?
 
     func setPhase(_ name: String, at time: Double) { lock.lock(); phaseEvents.append((name, time)); lock.unlock() }
+    func setFrameObserver(_ observer: @escaping @Sendable (String, Double, Double) -> Void) {
+        lock.lock(); frameObserver = observer; lock.unlock()
+    }
     func result() -> ([Sample], [String]) { lock.lock(); defer { lock.unlock() }; return (samples, errors) }
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         lock.lock(); errors.append(String(describing: error)); lock.unlock()
@@ -110,14 +170,17 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             CVPixelBufferUnlockBaseAddress(copy, [])
         }
         CVPixelBufferUnlockBaseAddress(pixels, .readOnly)
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         let bottomInset = Int((Double(width) * 8.0 / 1000.0).rounded())
+        let observe = samples.count < 600 ? frameObserver : nil
         if samples.count < 600 {
             samples.append(Sample(phase: phase, time: time, edge: edge, pageRight: pageRight, pageBottom: pageBottom,
                 headerRight: headerRight, rightGap: headerRight - pageRight,
                 bottomGap: height - 1 - bottomInset - pageBottom,
                 rightMarker: rightMarker, bottomMarker: bottomMarker, width: width, height: height, pixels: snapshot))
         }
+        lock.unlock()
+        observe?(phase, time, CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())))
     }
 }
 
@@ -180,6 +243,9 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         _ = try await web.evaluateJavaScript("document.querySelector('#draft').value='Actual unsaved draft';true")
         let identity = store.documentIdentity(for: web), token = try await web.evaluateJavaScript("motionToken") as? String
         let marked = ProcessInfo.processInfo.environment["ALCOVE_MOTION_MARKERS"] == "1"
+        let compositorGeometryEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_GEOMETRY"] == "frames"
+        var documentGeometryClock: [String: Any] = [:]
+        var documentGeometry: [String: Any] = [:]
         var markerRightInset = 12.0, markerBottomInset = 12.0
         if marked {
             _ = try await web.evaluateJavaScript("""
@@ -221,6 +287,32 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
                 .write(to: output.appendingPathComponent("marker-calibration.json"), options: .atomic)
         }
+        if compositorGeometryEnabled {
+            let started = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+            let clock = try await web.evaluateJavaScript("""
+            (() => {
+                const trace = {samples: [], request: 0};
+                window.__alcoveSidebarMotionTrace = trace;
+                const rect = id => {
+                    const element = document.getElementById(id);
+                    if (!element) return null;
+                    const r = element.getBoundingClientRect();
+                    return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom};
+                };
+                function sample(rafTime) {
+                    trace.samples.push({rafTime,readTime:performance.now(),innerWidth,innerHeight,
+                        clientWidth:document.documentElement.clientWidth,clientHeight:document.documentElement.clientHeight,
+                        scrollX,scrollY,devicePixelRatio,viewportScale:visualViewport.scale,
+                        right:rect('motionRightMarker'),bottom:rect('motionBottomMarker'),draft:rect('draft')});
+                    if (trace.samples.length < 600) trace.request = requestAnimationFrame(sample);
+                }
+                trace.request = requestAnimationFrame(sample);
+                return {performanceNow:performance.now(),timeOrigin:performance.timeOrigin,dateNow:Date.now()};
+            })()
+            """) as? [String: Any] ?? [:]
+            documentGeometryClock = ["installHostStarted": started,
+                "installHostCompleted": CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())), "documentClock": clock]
+        }
         check(window.isVisible && window.isKeyWindow, "Uses the actual shown production primary window")
         check(!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && store.appearance.animationsEnabled, "Normal sidebar motion is enabled in the disposable process")
         let dirty = try await web.evaluateJavaScript("document.querySelector('#draft').value!==document.querySelector('#draft').defaultValue") as? Bool
@@ -244,8 +336,18 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         var events: [[String: Any]] = [["phase": "pinned-start", "hostTime": baselineTime, "targetPinned": true]]
         var nativeGeometry: [[String: Any]] = []
         let geometrySamplingEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_GEOMETRY"] != "off"
+        let compositorGeometry = MotionGeometryTrace()
+        if compositorGeometryEnabled {
+            observer.setFrameObserver { [weak web, weak window] phase, presentationTime, enqueued in
+                Task { @MainActor in
+                    guard let web, let window else { return }
+                    compositorGeometry.record(web: web, window: window, phase: phase,
+                                              presentationTime: presentationTime, enqueued: enqueued)
+                }
+            }
+        }
         let geometryTask = Task { @MainActor in
-            guard geometrySamplingEnabled else { return }
+            guard geometrySamplingEnabled && !compositorGeometryEnabled else { return }
             while !Task.isCancelled {
                 let color = web.underPageBackgroundColor.usingColorSpace(.sRGB)
                 let layerColor = web.layer?.backgroundColor
@@ -312,6 +414,18 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission]
         try JSONSerialization.data(withJSONObject: settledRecord, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("post-stream-restored.json"), options: .atomic)
+        if compositorGeometryEnabled {
+            let started = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+            documentGeometry = try await web.evaluateJavaScript("""
+            (() => {
+                const trace = window.__alcoveSidebarMotionTrace;
+                cancelAnimationFrame(trace.request);
+                return {samples:trace.samples,performanceNow:performance.now(),timeOrigin:performance.timeOrigin,dateNow:Date.now()};
+            })()
+            """) as? [String: Any] ?? [:]
+            documentGeometryClock["collectHostStarted"] = started
+            documentGeometryClock["collectHostCompleted"] = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        }
         guard !samples.isEmpty, samples.allSatisfy({ $0.width == configuration.width && $0.height == configuration.height }) else {
             throw MotionFailure.oracle("Actual captured buffer dimensions differ from the declared window scale")
         }
@@ -384,6 +498,12 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
                        "presentationTime": settledReadEnd, "sha256": settledSHA])
         try JSONSerialization.data(withJSONObject: nativeGeometry, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("native-geometry.json"), options: .atomic)
+        if compositorGeometryEnabled {
+            try JSONSerialization.data(withJSONObject: compositorGeometry.records, options: [.prettyPrinted, .sortedKeys])
+                .write(to: output.appendingPathComponent("compositor-geometry.json"), options: .atomic)
+            try JSONSerialization.data(withJSONObject: ["clock": documentGeometryClock, "trace": documentGeometry], options: [.prettyPrinted, .sortedKeys])
+                .write(to: output.appendingPathComponent("document-geometry.json"), options: .atomic)
+        }
         let paintFrames = samples.map { ["phase": $0.phase, "presentationTime": $0.time, "left": $0.edge,
             "right": $0.pageRight, "bottom": $0.pageBottom, "headerRight": $0.headerRight,
             "rightGap": $0.rightGap, "bottomGap": $0.bottomGap,
