@@ -391,8 +391,34 @@ struct ChromiumPermissionPageTicket {
               resolved.binding.context.ownerID == ownerID, record.page === resolved.page,
               let view = record.backend.nativeView, presentationVersion == version, hasPresentationOwner(ownerID) else { return nil }
         let parent = resolved.owner.surface.owner.hostView
+        let tools=developerToolsPresentation(record:record,page:resolved.page,parent:parent)
         guard presentationVersion == version, isPresentable(resolved.binding), hasPresentationOwner(ownerID), presentationVersion == version else { return nil }
-        return BrowserBoundPagePresentation(binding:resolved.binding,view:view,window:resolved.owner.surface.nativeWindow,initialParent:parent)
+        return BrowserBoundPagePresentation(binding:resolved.binding,view:view,window:resolved.owner.surface.nativeWindow,initialParent:parent,developerTools:tools)
+    }
+    /// Called on the native notification stack; reads only host-owned records.
+    func developerToolsChanged(for page:ArdiaCoreTab) {
+        guard !invalidated,let record=records.values.first(where:{$0.page === page}) else{return}
+        presentationChanged(binding:record.binding)
+    }
+    private func developerToolsPresentation(record:Observation,page:ArdiaCoreTab,parent:NSView)->BrowserNativeDeveloperToolsPresentation? {
+        let binding=record.binding
+        func model()->Bool {
+            !invalidated && records[binding.tabID] === record && record.binding==binding && record.page === page &&
+            pageLocation(tabID:binding.tabID,profileID:binding.context.profileID) == .prepared(binding)
+        }
+        guard !EngineNativeEvents.isDelivering,model(),let tools=page.devToolsView,model() else{return nil}
+        return BrowserNativeDeveloperToolsPresentation(view:tools,initialParent:parent,layout:{[weak self,weak record,weak page,weak tools] size in
+            guard let self,let record,let page,let tools,!EngineNativeEvents.isDelivering,
+                  !self.invalidated,self.records[binding.tabID] === record,record.binding==binding,record.page === page,
+                  self.isPresentable(binding),page.devToolsView === tools,
+                  !self.invalidated,self.records[binding.tabID] === record,record.binding==binding else{return nil}
+            var pageFrame=NSRect.zero,toolsFrame=NSRect.zero
+            page.devToolsLayout(for:size,devTools:&toolsFrame,page:&pageFrame)
+            guard page.devToolsView === tools,self.isPresentable(binding),
+                  !self.invalidated,self.records[binding.tabID] === record,record.binding==binding,record.page === page,
+                  self.pageLocation(tabID:binding.tabID,profileID:binding.context.profileID) == .prepared(binding) else{return nil}
+            return (pageFrame,toolsFrame)
+        })
     }
     func resolve(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPage? {
         guard hasOwner(ownerID), let resolved = table.resolve(tabID:tabID), let record = records[tabID],

@@ -29,6 +29,7 @@ extension ArdiaCoreTab {
     var confirmDownloadClose: (@MainActor (Int, @escaping @MainActor (Bool) -> Void) -> Void)?
     var shouldClose: (@MainActor (NSWindow) -> Bool)?
     var didChangeNativeState: (@MainActor () -> Void)?
+    var developerToolsChanged:(@MainActor(ArdiaCoreTab)->Void)?
     private(set) var lastActivatedTab: ArdiaCoreTab?
     private(set) var requestedShowActive: Bool?
     func consumeShowRequest() -> Bool? {
@@ -103,6 +104,12 @@ extension ArdiaCoreTab {
         // activeProfile before treating it as physical window activation.
         lastActivatedTab = tab
         eventHandler?(.activated(tab)); didChangeNativeState?()
+    }
+    func window(_ window:ArdiaCoreWindow,devToolsDidChangeFor tab:ArdiaCoreTab,view:NSView?) {
+        guard window === owner,!isClosed else{return}
+        // The source captures its own record identity without native queries.
+        // Resolution and view/layout getters run after the engine callback.
+        EngineNativeEvents.perform { developerToolsChanged?(tab) }
     }
     func window(_ window: ArdiaCoreWindow, showRequestedActive active: Bool) {
         guard window === owner, !isClosed else { return }

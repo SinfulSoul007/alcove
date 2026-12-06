@@ -41,6 +41,7 @@ import CryptoKit
     var current = true
     weak var nativeWindow: NSWindow?
     weak var initialParent: NSView?
+    var developerTools: BrowserNativeDeveloperToolsPresentation?
     var loadedURLs: [URL] = []
     private var observers: [UUID: @MainActor (StoredPageBinding, BrowserPageFields) -> Void] = [:]
     init(tabID: UUID, isPrivate: Bool) {
@@ -61,7 +62,7 @@ import CryptoKit
     }
     func presentation(tabID: UUID, profileID: UUID, ownerID: UUID) -> BrowserBoundPagePresentation? {
         guard hasOwner(ownerID), tabID == binding.tabID, profileID == binding.context.profileID else { return nil }
-        return BrowserBoundPagePresentation(binding: binding, view: page.view, window: nativeWindow, initialParent: initialParent)
+        return BrowserBoundPagePresentation(binding: binding, view: page.view, window: nativeWindow, initialParent: initialParent, developerTools: developerTools)
     }
     func loadPageURL(_ binding: StoredPageBinding, url: URL, userInitiated: Bool, onlyIfInitial: Bool,
                      validating: @MainActor () -> Bool) -> Bool {
@@ -196,10 +197,37 @@ import CryptoKit
         source.nativeWindow = normal.window; source.initialParent = normal.content
         let oldHost = NativePageHost(frame: normal.content.bounds), newHost = NativePageHost(frame: normal.content.bounds)
         normal.content.addSubview(oldHost); normal.content.addSubview(newHost)
+        var dockHeight: CGFloat = 90
+        let inspector = NSView(); normal.content.addSubview(inspector)
+        source.developerTools = BrowserNativeDeveloperToolsPresentation(view: inspector, initialParent: normal.content, layout: { size in
+            // Pinned Chromium keeps DevTools at the full container size and
+            // overlays the smaller inspected webpage above it.
+            let viewport = NSSize(width: size.width.rounded(.towardZero), height: size.height.rounded(.towardZero))
+            return (NSRect(x: 0, y: 0, width: viewport.width, height: max(0, viewport.height - dockHeight)), NSRect(origin: .zero, size: viewport))
+        })
         let mountID = UUID()
         guard let presentation = normal.store.pagePresentation(forTabID: normalID), oldHost.bind(presentation, ownerID: mountID) else { throw CocoaError(.userCancelled) }
         app.toggleNativeReader(in: normal.window)
         let remounted = app.nativeReaderSession(in: normal.window)
+        source.page.pending?(.success(prepared))
+        for _ in 0..<500 { if remounted?.state == .ready { break }; try await Task.sleep(for: .milliseconds(10)) }
+        guard remounted?.state == .ready, let overlay = oldHost.subviews.first(where: { $0.identifier?.rawValue == "AlcoveNativeReader" }) else { throw CocoaError(.userCancelled) }
+        let hostBounds = oldHost.bounds, previousPageFrame = source.page.view.frame, previousOverlayFrame = overlay.frame
+        var deferred = false
+        EngineNativeEvents.perform {
+            dockHeight = 180
+            oldHost.layout()
+            source.changed(.presentation)
+            deferred = remounted?.state == .ready && source.page.view.frame == previousPageFrame && overlay.frame == previousOverlayFrame
+        }
+        for _ in 0..<300 {
+            if source.page.view.frame != previousPageFrame && overlay.frame == source.page.view.frame { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        check(deferred && oldHost.bounds == hostBounds && source.page.view.superview === oldHost && inspector.superview === oldHost &&
+              source.page.view.frame != previousPageFrame && overlay.frame == source.page.view.frame && remounted?.state == .ready &&
+              app.nativeReaderSession(in: normal.window) === remounted,
+              "A deferred dock resize keeps the same page mount and host bounds while Reader follows the current website rectangle")
         oldHost.unbind(ownerID: mountID)
         guard newHost.bind(presentation, ownerID: UUID()) else { throw CocoaError(.userCancelled) }
         for _ in 0..<100 { if remounted?.state == .closed { break }; try await Task.sleep(for: .milliseconds(10)) }

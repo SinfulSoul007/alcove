@@ -201,6 +201,21 @@ import BrowserCore
         }
         return true
     }
+    var canShowDeveloperTools:Bool {
+        !EngineNativeEvents.isDelivering && ownedTab(presentation:true) != nil
+    }
+    @discardableResult func performDeveloperTools(_ command:BrowserDeveloperToolsCommand,expectedContext:PageContext,
+                                                   validating:@MainActor()->Bool)->Bool {
+        guard !EngineNativeEvents.isDelivering,expectedContext==context,
+              let tab=ownedTab(presentation:true),validating() else{return false}
+        // Only fixed public UI selectors. Never a generic CDP/script command.
+        switch command {
+        case .show:tab.showDevTools()
+        case .console:tab.showDevToolsPanel("console")
+        case .close:tab.closeDevTools()
+        }
+        return true
+    }
     var canPrintPage: Bool {
         !EngineNativeEvents.isDelivering && ownedTab(presentation: true) != nil
     }

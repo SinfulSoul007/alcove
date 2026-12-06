@@ -753,6 +753,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add(library, "Show Library", #selector(showLibrary), "b", [.command, .shift])
         add(library, "Show Downloads", #selector(showDownloads), "l", [.command, .option])
         add(library, "Bookmark This Page", #selector(bookmark), "d")
+        if pageEngine == .chromium {
+            let develop=submenu("Develop")
+            add(develop,"Show Developer Tools",#selector(showDeveloperTools),"i",[.command,.option])
+            add(develop,"Show JavaScript Console",#selector(showJavaScriptConsole),"j",[.command,.option])
+            add(develop,"Close Developer Tools",#selector(closeDeveloperTools),"")
+        }
         let history = submenu("History")
         add(history, "Back", #selector(back), "["); add(history, "Forward", #selector(forward), "]")
         let window = submenu("Window")
@@ -769,6 +775,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return [#selector(closeTab),#selector(quit),#selector(about),#selector(manageExtensions)].contains(menuItem.action)
         }
         if menuItem.action == #selector(manageExtensions) {return activeStore != nil}
+        if [#selector(showDeveloperTools),#selector(showJavaScriptConsole),#selector(closeDeveloperTools)].contains(menuItem.action) {
+            return nativeDeveloperToolsTarget(in:activeBrowserWindow) != nil
+        }
         if menuItem.action == #selector(closePeek), hasMarkedText(in: NSApp.keyWindow) { return false }
         if menuItem.action == #selector(toggleReader) {
             if browserStore(in: activeBrowserWindow)?.pageEngine == .chromium {

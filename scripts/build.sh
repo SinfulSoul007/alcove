@@ -135,6 +135,11 @@ if [[ "${1:-}" == "native-extension-permission-controls-test" ]]; then
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-permission-controls-checks"; fi
     exit
 fi
+run_developer_tools_geometry_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/BrowserDeveloperToolsGeometry.swift scripts/BrowserDeveloperToolsGeometryChecks.swift -o "$MANUAL/developer-tools-geometry-checks"
+    "$MANUAL/developer-tools-geometry-checks"
+}
+if [[ "${1:-}" == "developer-tools-geometry-test" ]]; then run_developer_tools_geometry_checks; exit; fi
 run_default_browser_core_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/DefaultBrowserRequestChecks.swift -o "$MANUAL/default-browser-checks"
     "$MANUAL/default-browser-checks"
@@ -169,6 +174,7 @@ if [[ "${1:-}" == "chromium-policy-test" ]]; then
     run_chromium_downloads_core_checks 2>&1 | tee "$evidence/downloads-core.log"
     run_chromium_reader_article_checks 2>&1 | tee "$evidence/reader-article.log"
     run_extension_management_core_checks 2>&1 | tee "$evidence/extension-management-core.log"
+    run_developer_tools_geometry_checks 2>&1 | tee "$evidence/developer-tools-geometry.log"
     run_default_browser_core_checks 2>&1 | tee "$evidence/default-browser-core.log"
     run_page_pdf_core_checks 2>&1 | tee "$evidence/page-pdf-core.log"
     run_page_capture_payload_checks 2>&1 | tee "$evidence/page-capture-payload.log"
@@ -350,6 +356,11 @@ fi
 if [[ "${1:-}" == "browser-tab-audio-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserTabAudioChecks.swift -o "$MANUAL/browser-tab-audio-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-tab-audio-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-native-developer-tools-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeDeveloperToolsChecks.swift -o "$MANUAL/browser-native-developer-tools-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-developer-tools-checks"; fi
     exit
 fi
 if [[ "${1:-}" == "browser-native-pdf-test" ]]; then
@@ -1216,6 +1227,7 @@ if [[ "${1:-}" == "test" ]]; then
     run_chromium_downloads_core_checks
     run_chromium_reader_article_checks
     run_extension_management_core_checks
+    run_developer_tools_geometry_checks
     run_default_browser_core_checks
     run_page_pdf_core_checks
     run_page_capture_payload_checks

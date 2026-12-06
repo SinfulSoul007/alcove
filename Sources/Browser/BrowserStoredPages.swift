@@ -109,6 +109,15 @@ enum BrowserPageSourceError: Error { case unavailable, wrongScope, busy }
                 completion(result)
             }
     }
+    var canShowDeveloperTools:Bool {
+        guard !EngineNativeEvents.isDelivering,current,inner.canShowDeveloperTools,currentFindModel else{return false}
+        return true
+    }
+    @discardableResult func performDeveloperTools(_ command:BrowserDeveloperToolsCommand,expectedContext:PageContext,
+                                                   validating:@MainActor()->Bool)->Bool {
+        guard !EngineNativeEvents.isDelivering,expectedContext==binding.context,current else{return false}
+        return inner.performDeveloperTools(command,expectedContext:expectedContext,validating:{self.currentFindModel && validating()})
+    }
     var canPrintPage: Bool {
         guard !EngineNativeEvents.isDelivering, current,
               inner.navigationSnapshot?.context == binding.context,

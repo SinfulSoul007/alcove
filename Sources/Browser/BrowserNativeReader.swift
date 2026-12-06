@@ -189,7 +189,18 @@ extension AppDelegate {
             }
         if !accepted { fail(.failed) }
     }
-    private func reconcile() { if !isCurrent { dismiss() } }
+    private func reconcile() {
+        if EngineNativeEvents.isDelivering {
+            EngineNativeEvents.scheduleAfterDelivery { [weak self] in self?.reconcile() }; return
+        }
+        guard isCurrent, let view = target.view, let parent = view.superview,
+              let overlay, overlay.superview === parent else { dismiss(); return }
+        if let host = parent as? NativePageHost, !host.permitsNativeHandoff(view, binding: target.binding) { dismiss(); return }
+        let frame = view.frame
+        guard target.isCurrent(), self.overlay === overlay, view.superview === parent else { dismiss(); return }
+        if overlay.frame != frame { overlay.frame = frame }
+        if !target.isCurrent() { dismiss() }
+    }
     private func fail(_ error: ReaderFailure) {
         guard isCurrent else { dismiss(); return }
         timeout?.cancel(); timeout = nil

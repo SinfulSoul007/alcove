@@ -20,6 +20,24 @@ import SwiftUI
         return mounts[ObjectIdentifier(view)]?.host === host && host.mountedView === view &&
             view.superview === host && host.cachedIdentity == identity && host.window === window
     }
+    /// Inspector controls remain usable when Chromium deliberately gives the
+    /// inspected page an empty rectangle and displays only its developer UI.
+    /// This is a UI command check, never a grant of website permission.
+    static func isPresentedForDeveloperTools(_ view:NSView,identity:BrowserPagePresentationIdentity,window:NSWindow)->Bool {
+        if isPresentedForPermission(view,identity:identity,window:window){return true}
+        guard !EngineNativeEvents.isDelivering,let mount=mounts[ObjectIdentifier(view)],
+              let host=mount.host,mount.view === view,!host.updating,host.mountedView === view,
+              view.superview === host,host.cachedIdentity==identity,host.presentation?.identity==identity,
+              host.cachedWindow === window,host.requiresWindow,host.window === window,view.window === window,
+              window.isVisible,!window.isMiniaturized,!host.isHiddenOrHasHiddenAncestor,
+              !host.visibleRect.intersection(host.bounds).isEmpty,
+              let tools=host.developerTools,tools.view.superview === host,tools.view.window === window,
+              !tools.view.isHiddenOrHasHiddenAncestor,!tools.view.visibleRect.intersection(tools.view.bounds).isEmpty else{return false}
+        var ancestor:NSView?=host
+        while let current=ancestor{if current.alphaValue<=0{return false};ancestor=current.superview}
+        return mounts[ObjectIdentifier(view)]?.host === host && host.mountedView === view &&
+            host.developerTools === tools && tools.view.superview === host && host.cachedIdentity==identity
+    }
     @MainActor final class PermissionLease {
         let isCurrent:@MainActor()->Bool
         init(isCurrent:@escaping @MainActor()->Bool){self.isCurrent=isCurrent}
@@ -74,6 +92,21 @@ import SwiftUI
     private struct Mount { weak var host: NativePageHost?; weak var view: NSView? }
     private static var mounts: [ObjectIdentifier:Mount] = [:]
     private weak var mountedView: NSView?
+    private var developerTools:BrowserNativeDeveloperToolsPresentation?
+    private var fittingDeveloperTools=false
+    private var developerToolsLayoutScheduled=false
+    private func scheduleDeveloperToolsLayout() {
+        guard !developerToolsLayoutScheduled else{return}
+        developerToolsLayoutScheduled=true
+        EngineNativeEvents.scheduleAfterDelivery{[weak self] in
+            guard let self else{return};self.developerToolsLayoutScheduled=false
+            self.layout()
+        }
+    }
+    private func detachDeveloperTools() {
+        let previous=developerTools;developerTools=nil
+        if previous?.view.superview === self{previous?.view.removeFromSuperview()}
+    }
     private var presentation: BrowserPagePresentation?
     private var ownerID: UUID?
     private var intent: UInt64 = 0
@@ -94,6 +127,7 @@ import SwiftUI
     }
     private func clearOwnedContent() {
         let changed = cachedIdentity != nil || mountedView != nil
+        detachDeveloperTools()
         if changed{permissionGeneration=UUID()};permissionProbe?.removeFromSuperview();permissionProbe=nil
         defer { if changed { permissionPresentationDidChange() } }
         cachedIdentity = nil; cachedVersion = nil; cachedWindow = nil; requiresWindow = false
@@ -122,6 +156,9 @@ import SwiftUI
         return true
     }
     @discardableResult private func refresh() -> Bool {
+        // A dock callback can advance the presentation version before AppKit
+        // requests layout. Never resolve the native source on that stack.
+        guard !EngineNativeEvents.isDelivering else{scheduleDeveloperToolsLayout();return false}
         guard !updating else { return false }
         updating = true
         let original = intent
@@ -168,11 +205,45 @@ import SwiftUI
     }
     private func cache(_ presentation:BrowserPagePresentation,snapshot:(page:BrowserBoundPagePresentation,version:UInt64)) {
         let changed = cachedIdentity != presentation.identity || cachedWindow !== snapshot.page.window || cachedVersion != snapshot.version
+        if developerTools?.view !== snapshot.page.developerTools?.view{detachDeveloperTools()}
+        developerTools=snapshot.page.developerTools
         cachedIdentity = presentation.identity; cachedVersion = snapshot.version
         cachedWindow = snapshot.page.window; requiresWindow = snapshot.page.window != nil
         if changed {permissionGeneration=UUID();permissionPresentationDidChange() }
     }
-    private func fitContent() { if let view = mountedView, view.superview === self, view.frame != bounds { view.frame = bounds } }
+    private func fitContent() {
+        guard !fittingDeveloperTools,let view=mountedView,view.superview === self else{return}
+        guard !EngineNativeEvents.isDelivering else {
+            scheduleDeveloperToolsLayout()
+            return
+        }
+        fittingDeveloperTools=true;defer{fittingDeveloperTools=false}
+        let original=intent
+        if let tools=developerTools,
+           tools.view !== view,tools.view !== self,!isDescendant(of:tools.view),
+           tools.view.window == nil || tools.view.window === window,
+           tools.view.superview == nil || tools.view.superview === self || tools.view.superview === tools.initialParent,
+           let raw=tools.layout(bounds.size),
+           let frames=BrowserDeveloperToolsGeometry.frames(page:raw.page,tools:raw.tools,in:bounds,flipped:isFlipped),
+           original==intent,developerTools === tools,mountedView === view,view.superview === self,
+           tools.view.window == nil || tools.view.window === window,
+           tools.view.superview == nil || tools.view.superview === self || tools.view.superview === tools.initialParent,
+           let version=cachedVersion,presentation?.isCurrent(version:version)==true {
+            if tools.view.superview !== self {
+                tools.view.translatesAutoresizingMaskIntoConstraints=true;tools.view.autoresizingMask=[]
+                // Chromium's ContentsContainerView puts DevTools behind the
+                // inspected page, with a full-container native viewport.
+                addSubview(tools.view,positioned:.below,relativeTo:view)
+            }
+            guard original==intent,developerTools === tools,view.superview === self,tools.view.superview === self else{return}
+            if view.frame != frames.page{view.frame=frames.page}
+            guard original==intent,developerTools === tools,view.superview === self,tools.view.superview === self else{return}
+            if tools.view.frame != frames.tools{tools.view.frame=frames.tools}
+            return
+        }
+        if let tools=developerTools,tools.view.superview === self{tools.view.removeFromSuperview()}
+        if original==intent,view.superview === self,view.frame != bounds{view.frame=bounds}
+    }
     override func layout() { super.layout(); _ = refresh(); fitContent(); permissionPresentationDidChange() }
     override func viewDidMoveToWindow() { permissionGeneration=UUID();super.viewDidMoveToWindow(); _ = refresh(); permissionPresentationDidChange() }
     override func viewDidMoveToSuperview() { permissionGeneration=UUID();super.viewDidMoveToSuperview(); permissionPresentationDidChange() }

@@ -351,6 +351,9 @@ import BrowserCore
             })
         }
         do {
+            native.session.surface.developerToolsChanged = {[weak store] page in
+                (store?.pageSource as? ChromiumStoredPages)?.developerToolsChanged(for:page)
+            }
             try callbacks.register(window)
             entry.hostRegistered = true
             entry.retryAttachment = { [weak self, weak entry] in
@@ -404,6 +407,7 @@ import BrowserCore
         entry.observations.forEach(NotificationCenter.default.removeObserver); entry.observations.removeAll()
         entry.runtime.session.surface.shouldClose = nil
         entry.retryAttachment = nil
+        entry.runtime.session.surface.developerToolsChanged=nil
         entry.presentation?.unmount(); entry.presentation = nil
     }
     func shutdown() {

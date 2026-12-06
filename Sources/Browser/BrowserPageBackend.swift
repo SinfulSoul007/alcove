@@ -42,6 +42,9 @@ enum BrowserNativeURLPolicy {
     @discardableResult func capturePagePNG(expectedDocument: UUID, expectedContext: PageContext,
         validating: @escaping @MainActor () -> Bool,
         completion: @escaping @MainActor (Result<Data, BrowserPageCaptureFailure>) -> Void) -> Bool
+    var canShowDeveloperTools:Bool { get }
+    @discardableResult func performDeveloperTools(_ command:BrowserDeveloperToolsCommand,expectedContext:PageContext,
+                                                   validating:@MainActor()->Bool)->Bool
     var nativeView: NSView? { get }
     /// Exact physical document identity; nil when native Find is unavailable.
     var findDocumentID: UUID? { get }
@@ -60,6 +63,9 @@ enum BrowserNativeURLPolicy {
 }
 
 extension BrowserPageBackend {
+    var canShowDeveloperTools:Bool { false }
+    @discardableResult func performDeveloperTools(_ command:BrowserDeveloperToolsCommand,expectedContext:PageContext,
+                                                   validating:@MainActor()->Bool)->Bool { false }
     var outputDocumentID: UUID? { nil }
     @discardableResult func exportPDF(expectedDocument: UUID, expectedContext: PageContext,
         validating: @escaping @MainActor () -> Bool,
@@ -121,8 +127,11 @@ struct BrowserBoundPagePresentation {
     let view: NSView
     let window: NSWindow?
     let initialParent: NSView?
-    init(binding:StoredPageBinding,view:NSView,window:NSWindow? = nil,initialParent:NSView? = nil) {
+    let developerTools:BrowserNativeDeveloperToolsPresentation?
+    init(binding:StoredPageBinding,view:NSView,window:NSWindow? = nil,initialParent:NSView? = nil,
+         developerTools:BrowserNativeDeveloperToolsPresentation? = nil) {
         self.binding = binding; self.view = view; self.window = window; self.initialParent = initialParent
+        self.developerTools=developerTools
     }
 }
 struct BrowserPageFields: OptionSet, Sendable {
