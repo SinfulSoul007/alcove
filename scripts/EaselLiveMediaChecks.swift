@@ -1,9 +1,100 @@
+import Foundation
+#if !ALCOVE_LIVE_MEDIA_DEADLINE_CHECKS
 import AppKit
 import WebKit
 import CryptoKit
 import BrowserCore
+#endif
 
-private enum LiveMediaFixtureError: Error { case timeout }
+private enum LiveMediaFixtureError: Error { case timeout(String) }
+
+// This bridge must return at its deadline even when an awaited native callback
+// ignores cancellation. Its Foundation-only checks run without loading AppKit.
+@MainActor private final class LiveMediaDeadlineReply<Value> {
+    var continuation: CheckedContinuation<Value, Error>?
+    var operation: Task<Void, Never>?
+    var deadline: Task<Void, Never>?
+    init(_ continuation: CheckedContinuation<Value, Error>) { self.continuation = continuation }
+    func finish(_ result: Result<Value, Error>) {
+        guard let continuation else { return }
+        self.continuation = nil
+        operation?.cancel(); operation = nil
+        deadline?.cancel(); deadline = nil
+        continuation.resume(with: result)
+    }
+}
+
+@MainActor private func withLiveMediaDeadline<Value>(
+    _ stage: String, timeout: Duration = .seconds(12),
+    operation: @escaping @MainActor () async throws -> Value
+) async throws -> Value {
+    try await withCheckedThrowingContinuation { continuation in
+        let reply = LiveMediaDeadlineReply(continuation)
+        reply.operation = Task { @MainActor in
+            do { reply.finish(.success(try await operation())) }
+            catch { reply.finish(.failure(error)) }
+        }
+        // Deliberately unstructured: a task group would wait for a native
+        // callback that ignores cancellation before propagating its timeout.
+        reply.deadline = Task { @MainActor in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            reply.finish(.failure(LiveMediaFixtureError.timeout(stage)))
+        }
+    }
+}
+
+#if ALCOVE_LIVE_MEDIA_DEADLINE_CHECKS
+@main struct EaselLiveMediaDeadlineChecks {
+    private enum ProbeError: Error { case expected }
+    @MainActor private final class Reply {
+        var continuation: CheckedContinuation<Int, Never>?
+    }
+    @MainActor static func main() async throws {
+        setbuf(stdout, nil)
+        var checks = 0, failures = 0
+        func check(_ value: Bool, _ label: String) {
+            checks += 1
+            print("\(value ? "PASS" : "FAIL"): \(label)")
+            if !value { failures += 1 }
+        }
+        let immediate = try await withLiveMediaDeadline("immediate", timeout: .milliseconds(20)) { 42 }
+        check(immediate == 42, "An immediate successful reply preserves its value")
+        let delayed = try await withLiveMediaDeadline("delayed", timeout: .seconds(1)) {
+            try await Task.sleep(for: .milliseconds(5)); return 7
+        }
+        check(delayed == 7, "An asynchronous reply before the deadline preserves its value")
+        do {
+            let _: Int = try await withLiveMediaDeadline("error", timeout: .milliseconds(20)) { throw ProbeError.expected }
+            check(false, "A callback error is propagated")
+        } catch ProbeError.expected { check(true, "A callback error is propagated") }
+        let reply = Reply()
+        var expired = false, lateSuccess = false
+        let request = Task { @MainActor in
+            do {
+                let _: Int = try await withLiveMediaDeadline("missing native callback", timeout: .milliseconds(20)) {
+                    await withCheckedContinuation { reply.continuation = $0 }
+                }
+                lateSuccess = true
+            } catch LiveMediaFixtureError.timeout(let stage) {
+                expired = stage == "missing native callback"
+            } catch {}
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        check(expired && !lateSuccess, "A missing callback fails at its own deadline without awaiting cancellation")
+        // Complete the original request after timeout. The fixture must retain
+        // its failure and never resume the caller twice or crash.
+        reply.continuation?.resume(returning: 99); reply.continuation = nil
+        await request.value
+        try await Task.sleep(for: .milliseconds(30))
+        check(expired && !lateSuccess, "A late callback cannot replace the timeout result")
+        try await Task.sleep(for: .milliseconds(30))
+        let next = try await withLiveMediaDeadline("next", timeout: .milliseconds(20)) { 11 }
+        check(next == 11, "Completed requests leave no deadline that affects a later request")
+        print("Live media deadline checks: \(checks) checked, \(failures) failed")
+        exit(failures == 0 ? 0 : 1)
+    }
+}
+#else
 
 /// Actual WebKit audio and browser playback actions in owned windows. Starting
 /// the player uses a webpage API; this does not qualify physical user input.
@@ -18,26 +109,33 @@ private enum LiveMediaFixtureError: Error { case timeout }
         func trace(_ stage: String) {
             if ProcessInfo.processInfo.environment["ALCOVE_LIVE_MEDIA_TRACE"] == "1" { print("TRACE live media: \(stage)") }
         }
-        func wait(_ condition: () async -> Bool) async throws {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(12))
-            while ContinuousClock.now < deadline { if await condition() { return }; try await Task.sleep(for: .milliseconds(15)) }
-            throw LiveMediaFixtureError.timeout
+        func wait(_ condition: @escaping @MainActor () async throws -> Bool) async throws {
+            try await withLiveMediaDeadline("polling condition") {
+                while true {
+                    if try await condition() { return }
+                    try await Task.sleep(for: .milliseconds(15))
+                }
+            }
         }
-        func state(_ web: WKWebView) async -> WKMediaPlaybackState {
+        func state(_ web: WKWebView) async throws -> WKMediaPlaybackState {
             let identity = ObjectIdentifier(web)
             trace("native state request \(identity)")
-            return await withCheckedContinuation { reply in
-                web.requestMediaPlaybackState { state in
-                    trace("native state reply \(identity): \(state.rawValue)")
-                    reply.resume(returning: state)
+            return try await withLiveMediaDeadline("native media state \(identity)") {
+                await withCheckedContinuation { reply in
+                    web.requestMediaPlaybackState { state in
+                        trace("native state reply \(identity): \(state.rawValue)")
+                        reply.resume(returning: state)
+                    }
                 }
             }
         }
         func play(_ web: WKWebView) async throws {
             trace("JavaScript play begin \(ObjectIdentifier(web))")
-            _ = try await web.callAsyncJavaScript("const a=document.getElementById('player'); a.volume=0; await a.play(); return true;", contentWorld: .page)
+            try await withLiveMediaDeadline("JavaScript play \(ObjectIdentifier(web))") {
+                _ = try await web.callAsyncJavaScript("const a=document.getElementById('player'); a.volume=0; await a.play(); return true;", contentWorld: .page)
+            }
             trace("JavaScript play replied \(ObjectIdentifier(web))")
-            try await wait { await state(web) == .playing }
+            try await wait { try await state(web) == .playing }
             trace("native playing observed \(ObjectIdentifier(web))")
         }
         func exercise(isPrivate: Bool) async throws {
@@ -95,7 +193,7 @@ private enum LiveMediaFixtureError: Error { case timeout }
             trace("\(scope) first play complete; second play begin")
             try await play(secondWeb)
             trace("\(scope) second play complete; initial states begin")
-            let firstPlayback = await state(firstWeb), secondPlayback = await state(secondWeb)
+            let firstPlayback = try await state(firstWeb), secondPlayback = try await state(secondWeb)
             check(firstPlayback == .playing && secondPlayback == .playing, "\(scope) two independently registered live captures play actual decoded audio")
             let firstID = store.liveCaptureID(for: firstWeb)!, secondID = store.liveCaptureID(for: secondWeb)!
             let entries = await store.playingSidebarTabs()
@@ -103,9 +201,9 @@ private enum LiveMediaFixtureError: Error { case timeout }
             guard let firstEntry = entries.first(where: { $0.id == firstID }), let secondEntry = entries.first(where: { $0.id == secondID }) else { return }
             check(store.makeDocument().session == session && store.easelContext(for: tab)!.easel == board, "\(scope) media inventory never inserts capture children into saved sidebar tabs")
             let paused = store.pausePlaybackTab(firstEntry)
-            try await wait { await state(firstWeb) != .playing }
+            try await wait { try await state(firstWeb) != .playing }
             let actualPaused = try await firstWeb.evaluateJavaScript("document.getElementById('player').paused") as? Bool
-            let retainedPlayback = await state(secondWeb)
+            let retainedPlayback = try await state(secondWeb)
             check(paused && actualPaused == true && retainedPlayback == .playing, "\(scope) Pause affects only the selected capture's actual player")
             check(await store.playingSidebarTabs().map(\.id) == [secondID], "\(scope) refreshed Playing Tabs excludes the paused capture")
             let document = store.documentIdentity(for: secondWeb)
@@ -114,7 +212,7 @@ private enum LiveMediaFixtureError: Error { case timeout }
             let next = address.appendingPathComponent("next")
             store.loadWebsite(secondWeb, to: next)
             try await wait { !secondWeb.isLoading && secondWeb.url == next }; try await play(secondWeb)
-            let stalePaused = store.pausePlaybackTab(secondEntry), staleShown = store.showPlaybackTab(secondEntry), newPlayback = await state(secondWeb)
+            let stalePaused = store.pausePlaybackTab(secondEntry), staleShown = store.showPlaybackTab(secondEntry), newPlayback = try await state(secondWeb)
             check(!stalePaused && !staleShown && newPlayback == .playing, "\(scope) a retained media row cannot pause or select a newer capture document")
             let refreshed = await store.playingSidebarTabs()
             guard let latest = refreshed.first(where: { $0.id == secondID }) else { check(false, "\(scope) a newly navigated live player remains discoverable"); return }
@@ -140,19 +238,19 @@ private enum LiveMediaFixtureError: Error { case timeout }
                 let movedWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650), styleMask: [.titled, .closable], backing: .buffered, defer: false)
                 movedWindow.isReleasedWhenClosed = false; extraWindow = movedWindow
                 let movedCanvas = EaselCanvasView(store: destination, tabID: tab); movedCanvas.frame = movedWindow.contentLayoutRect; movedWindow.contentView = movedCanvas; movedWindow.orderFrontRegardless()
-                let movedPlayback = await state(secondWeb)
+                let movedPlayback = try await state(secondWeb)
                 check(destination.views[secondID] === secondWeb && destination.documentIdentity(for: secondWeb) === secondDocument && secondWeb.window === movedWindow && movedPlayback == .playing, "Protected normal handoff preserves the same actual playing capture and document")
                 // The native media reply can precede the presentation-change
                 // acknowledgement. Observe the settled result without pausing
                 // or otherwise changing either page after the actual handoff.
-                try await wait { await state(firstWeb) != .playing }
-                let firstState = await state(firstWeb)
+                try await wait { try await state(firstWeb) != .playing }
+                let firstState = try await state(firstWeb)
                 check(destination.views[firstID] === firstWeb && destination.documentIdentity(for: firstWeb) === firstDocument && firstState != .playing, "Protected normal handoff also preserves the independently paused sibling capture")
                 let destinationRows = await destination.playingSidebarTabs(), formerRows = await store.playingSidebarTabs()
                 check(destinationRows.map(\.id) == [secondID] && formerRows.isEmpty && !store.pausePlaybackTab(latest) && !store.showPlaybackTab(latest), "Protected normal media ownership follows the moved parent and revokes former-window rows")
                 guard let movedEntry = destinationRows.first else { return }
                 let movedPaused = destination.pausePlaybackTab(movedEntry)
-                try await wait { await state(secondWeb) != .playing }
+                try await wait { try await state(secondWeb) != .playing }
                 let isPaused = try await secondWeb.evaluateJavaScript("document.getElementById('player').paused") as? Bool
                 check(movedPaused && isPaused == true && destination.showPlaybackTab(movedEntry) && destination.focusedID == tab, "Protected normal fresh media actions pause and show the moved capture in its new owner")
                 try await play(secondWeb)
@@ -175,3 +273,5 @@ private enum LiveMediaFixtureError: Error { case timeout }
         exit(failures == 0 ? 0 : 1)
     }
 }
+
+#endif

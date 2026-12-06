@@ -24,7 +24,9 @@ import BrowserCore
               backend.findDocumentID == document else { return false }
         return model()
     }
-    func stop() { _ = backend.stopFinding(expectedDocument: document, expectedContext: context) }
+    func stop(validating: @MainActor () -> Bool) {
+        _ = backend.stopFinding(expectedDocument: document, expectedContext: context, validating: validating)
+    }
 }
 
 extension BrowserStore {
@@ -32,14 +34,17 @@ extension BrowserStore {
         nativeFindRequest = UUID()
         let original = nativeFindTarget; nativeFindTarget = nil
         findResult = ""
-        if EngineNativeEvents.isDelivering {
-            EngineNativeEvents.scheduleAfterDelivery { [weak self] in
-                guard let self, let original else { return }
-                if let newer = self.nativeFindTarget, newer.context == original.context,
-                   newer.document == original.document { return }
-                original.stop()
+        let stopOriginal: @MainActor () -> Void = { [weak self] in
+            guard let self, let original else { return }
+            original.stop {
+                // SDK ownership/document reads can reopen Find. Check the
+                // replacement session at the final native mutation boundary.
+                guard let newer = self.nativeFindTarget else { return true }
+                return newer.context != original.context || newer.document != original.document
             }
-        } else { original?.stop() }
+        }
+        if EngineNativeEvents.isDelivering { EngineNativeEvents.scheduleAfterDelivery(stopOriginal) }
+        else { stopOriginal() }
     }
     func reconcileNativePageFind() {
         if EngineNativeEvents.isDelivering {

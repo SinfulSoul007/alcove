@@ -7,6 +7,7 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
     var isReady: Bool { get }
     var isAlive: Bool { get }
     var reservedPrivateStorage: Set<UUID> { get }
+    var pendingNativeStorage: Set<UUID> { get }
     func observe(_ callback: @escaping @MainActor () -> Void) -> UUID
     func removeObserver(_ id: UUID)
     /// Cache-only, including when called during native event delivery.
@@ -17,7 +18,12 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
     func releaseSource(ownerID: UUID)
     func reservePrivateStorage(excluding: Set<UUID>) throws -> UUID
     func retirePrivateStorage(_ id: UUID)
+    func privateDownloadsNamespace(storageID:UUID,validating:@escaping @MainActor()->Bool)->EnginePrivateDownloadsNamespace?
     func stop()
+}
+extension BrowserProfileBindingRuntime {
+    var pendingNativeStorage: Set<UUID> { [] }
+    func privateDownloadsNamespace(storageID:UUID,validating:@escaping @MainActor()->Bool)->EnginePrivateDownloadsNamespace? {nil}
 }
 
 /// Converts durable metadata authority into exact native-window bindings. It
@@ -34,6 +40,8 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
         let ownerID: UUID, modelID: ObjectIdentifier, isPrivate: Bool
         var storeObservation: UUID?, writerObservation: UUID?
         var privateParent: UUID?, generation = UUID()
+        var borrowsPrivateParent = false
+        var prepareSource: (@MainActor (any BrowserPageSource) throws -> Void)?
         var snapshot: Snapshot?, completed: Snapshot?, failed: Snapshot?
         var task: Task<Void, Never>?
         var draining: Task<Void, Never>?
@@ -56,7 +64,8 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
         runtimeObservation = runtime.observe { [weak self] in self?.reconcile() }
         operationObservation = ProfileDataOperations.shared.observe { [weak self] in self?.reconcile() }
     }
-    func register(store: BrowserStore, ownerID: UUID) throws {
+    func register(store: BrowserStore, ownerID: UUID, nativePrivateBinding: EngineWindowBinding? = nil,
+                  prepareSource: (@MainActor (any BrowserPageSource) throws -> Void)? = nil) throws {
         guard !stopped, runtime.isAlive, store.pageEngine == .chromium, store.acceptsNewRuntimeWork,
               entries[ownerID] == nil, !entries.values.contains(where: { $0.store === store }),
               runtime.windowState(ownerID: ownerID, isPrivate: store.isPrivate) == .open,
@@ -67,6 +76,12 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
             normalDomain = domain
         }
         let entry = Entry(store: store, ownerID: ownerID)
+        if let binding = nativePrivateBinding {
+            guard store.isPrivate, binding.key.isPrivate, binding.profileID == BrowserProfile.defaultID,
+                  binding.key.storageID != zero else { throw BrowserPageSourceError.wrongScope }
+            entry.privateParent = binding.key.storageID; entry.borrowsPrivateParent = true
+        }
+        entry.prepareSource = prepareSource
         store.nativeProfileBindingReady = false; store.nativeProfileAuthorityValid = false
         entries[ownerID] = entry
         entry.storeObservation = store.observeProfileState { [weak self] in self?.reconcile() }
@@ -79,6 +94,11 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
         guard let entry = entries[ownerID], entry.store === store else { return }
         entries.removeValue(forKey: ownerID); dispose(entry); reconcile()
     }
+    func retry(ownerID: UUID) {
+        guard !stopped, let entry = entries[ownerID], !EngineNativeEvents.isDelivering else { return }
+        entry.failed = nil; entry.completed = nil; reconcile()
+    }
+    func refresh() { reconcile() }
     func stop() {
         guard !stopped else { return }; stopped = true
         if let runtimeObservation { runtime.removeObserver(runtimeObservation) }; runtimeObservation = nil
@@ -90,13 +110,36 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
         if EngineNativeEvents.isDelivering { EngineNativeEvents.scheduleAfterDelivery { runtime.stop() } }
         else { runtime.stop() }
     }
+    /// Only the exact private owner may attest its fresh reserved parent group.
+    /// Borrowed native children must seed the same privateParent and keep that
+    /// reservation active until the group's last owner retires.
+    func privateDownloadsNamespace(ownerID:UUID,profileID:UUID)->EnginePrivateDownloadsNamespace? {
+        guard !EngineNativeEvents.isDelivering,!stopped,let entry=entries[ownerID],entry.isPrivate,
+              let store=entry.store,store.isPrivate,store.activeProfileID==profileID,
+              let expected=entry.snapshot,entry.completed==expected,expected.ready,
+              let parent=entry.privateParent,!knownNormalIDs.contains(parent) else{return nil}
+        let generation=entry.generation
+        let current:@MainActor()->Bool = {[weak self,weak entry,weak store] in
+            guard let self,let entry,let store,!self.stopped,self.entries[ownerID] === entry,entry.store === store,
+                  entry.isPrivate,store.isPrivate,store.activeProfileID==profileID,entry.privateParent==parent,
+                  entry.completed==expected,entry.snapshot==expected,!self.knownNormalIDs.contains(parent) else{return false}
+            // Callback-safe group authority: snapshot uses cached logical
+            // models/window phases only. Do not use current(), whose command
+            // fence deliberately rejects native event delivery.
+            return entry.generation==generation && self.runtime.isReady &&
+                store.nativeProfileAuthorityValid && store.nativeProfileBindingReady &&
+                self.snapshot(entry,accounts:[])==expected
+        }
+        guard current() else{return nil}
+        return runtime.privateDownloadsNamespace(storageID:parent,validating:current)
+    }
     private func dispose(_ entry: Entry) {
         entry.generation = UUID(); entry.task?.cancel(); entry.task = nil
         entry.draining?.cancel(); entry.draining = nil
         entry.store?.nativeProfileAuthorityValid = false; entry.store?.nativeProfileBindingReady = false
         if let id = entry.storeObservation { entry.store?.removeProfileStateObserver(id) }
         if let id = entry.writerObservation { entry.writer?.removeProfileStateObserver(id) }
-        let runtime = runtime, owner = entry.ownerID, parent = entry.privateParent
+        let runtime = runtime, owner = entry.ownerID, parent = entry.borrowsPrivateParent ? nil : entry.privateParent
         let cleanup: @MainActor () -> Void = { [weak store = entry.store] in
             if store?.pageSourceOwnerID == owner { store?.detachPageSource() }
             runtime.releaseSource(ownerID: owner)
@@ -129,7 +172,7 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
         let state = runtime.windowState(ownerID: entry.ownerID, isPrivate: entry.isPrivate)
         let ownerMatches = BrowserNativeWindowHost.currentOwner(for: store).map({ $0 == entry.ownerID }) ?? true
         let modelMatches = ObjectIdentifier(entry.isPrivate ? store : store.metadataWriter) == entry.modelID
-        let accountMatches = entry.isPrivate ? (entry.privateParent.map { !knownNormalIDs.contains($0) } ?? true) :
+        let accountMatches = entry.isPrivate ? (entry.borrowsPrivateParent || (entry.privateParent.map { !knownNormalIDs.contains($0) } ?? true)) :
             accounts.contains(store.activeProfileID) && targets.allSatisfy(accounts.contains)
         let authorized = runtime.isAlive && store.acceptsNewRuntimeWork && writer.acceptsNewRuntimeWork &&
             ownerMatches && modelMatches && store.isPrivate == entry.isPrivate &&
@@ -165,6 +208,7 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
                 else if entry.completed == next { entry.store?.nativeProfileBindingReady = true }
                 else if entry.task == nil && entry.failed != next { schedule(entry, snapshot: next) }
             }
+            available.formUnion(runtime.pendingNativeStorage)
             if published != available {
                 published = available
                 do { try runtime.publishStorage(available) }
@@ -235,6 +279,8 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
             let source = try runtime.source(ownerID: owner, modelID: entry.modelID, isPrivate: entry.isPrivate)
             guard current(owner, generation: generation, expected: expected) else { return }
             try store.attachPageSource(source, ownerID: owner)
+            guard current(owner, generation: generation, expected: expected) else { return }
+            try entry.prepareSource?(source)
             guard current(owner, generation: generation, expected: expected) else { return }
             entry.completed = expected; entry.task = nil
             store.nativeProfileBindingReady = true; store.resumeNativeInitialClaim(); store.scheduleNativePages()

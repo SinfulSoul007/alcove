@@ -275,6 +275,38 @@ extension EngineWindowSurface {
         return EngineExtensionCatalogScope(profile:profile,directory:directory,isCurrent:current)
     }
 
+    /// The C download service resolves the loaded regular parent by path and
+    /// lists that parent plus its OTR contexts. A private caller must supply the
+    /// fresh reserved namespace for this exact held private binding.
+    public func downloadsScope(profileID:UUID,privateNamespace:EnginePrivateDownloadsNamespace?=nil)->EngineDownloadsScope<Profile>? {
+        guard !EngineNativeEvents.isDelivering,phase == .open,
+              let binding=bindings[profileID],binding.value.key.isPrivate==isPrivate,
+              let profile=binding.lease.profile,let parent=pool.downloadsParent(for:binding.value.key) else{return nil}
+        let storage=binding.value.key.storageID,directory=parent.engineProfileState.storageURL.path
+        if isPrivate {
+            guard let privateNamespace,privateNamespace.storageID==storage,privateNamespace.directory==directory,
+                  privateNamespace.isCurrent() else{return nil}
+        } else if privateNamespace != nil {return nil}
+        let current:@MainActor()->Bool = {[weak self,weak profile,weak parent] in
+            guard let self,let profile,let parent,!EngineNativeEvents.isDelivering,self.phase == .open,
+                  let version=self.pool.presentationAuthorityVersion,self.bindings[profileID]?.lease === binding.lease,
+                  binding.lease.profile === profile,self.pool.downloadsParent(for:binding.value.key) === parent else{return false}
+            let selected=profile.engineProfileState,original=parent.engineProfileState
+            guard !selected.isDestroyed,selected.isPrivate==self.isPrivate,selected.storageURL.path==directory,
+                  !original.isDestroyed,!original.isPrivate,original.storageURL.path==directory,
+                  self.pool.presentationAuthorityVersion==version else{return false}
+            if self.isPrivate {
+                guard let privateNamespace,privateNamespace.storageID==storage,privateNamespace.directory==directory,
+                      privateNamespace.isCurrent() else{return false}
+            }
+            return self.phase == .open && self.bindings[profileID]?.lease === binding.lease &&
+                self.bindings[profileID]?.value==binding.value && self.pool.presentationAuthorityVersion==version
+        }
+        guard current() else{return nil}
+        return EngineDownloadsScope(profile:profile,parent:parent,storageID:storage,directory:directory,isPrivate:isPrivate,
+                                    privateNamespace:privateNamespace,isCurrent:current)
+    }
+
     /// This preflight installs no profile binding and creates no native page.
     private func adoptionScope(_ page: Page, from source: EngineWindowSession<Provider,Surface>, expected: PageContext,
                                validating: @MainActor () -> Bool) -> (EngineWindowBinding,Profile)? {

@@ -21,6 +21,16 @@ public enum EngineTransientProfileError: Error { case unsafeDirectory, exhausted
     }
     deinit { if let descriptor { close(descriptor) } }
     public func contains(_ id: UUID) -> Bool { claims[id] != nil }
+    public func privateDownloadsNamespace(_ id:UUID,validating:@escaping @MainActor()->Bool)->EnginePrivateDownloadsNamespace? {
+        guard !EngineNativeEvents.isDelivering,validating(),(try? validate(id)) != nil,
+              let directory=try? directories.url(for:EngineProfileKey(storageID:id,isPrivate:false)).path else{return nil}
+        let current:@MainActor()->Bool = {[weak self] in
+            guard let self,validating(),(try? self.validate(id)) != nil else{return false}
+            return validating()
+        }
+        guard current() else{return nil}
+        return EnginePrivateDownloadsNamespace(storageID:id,directory:directory,ownerCurrent:validating,validate:current)
+    }
     public func claim(excluding: Set<UUID>, makeID: () -> UUID = UUID.init) throws -> UUID {
         let descriptor = try currentRoot()
         for _ in 0..<64 {

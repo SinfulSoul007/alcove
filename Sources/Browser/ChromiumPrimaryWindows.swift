@@ -12,6 +12,8 @@ import BrowserCore
         var presentation: ChromiumWindowPresentation?
         var observations: [NSObjectProtocol] = []
         var confirmedClosed = false
+        var profilesRegistered = false
+        var retryAttachment: (@MainActor () throws -> Void)?
         init(runtime: ChromiumWindowRuntime, store: BrowserStore, callbacks: BrowserPrimaryWindowCallbacks) {
             self.runtime = runtime; self.store = store; self.callbacks = callbacks
         }
@@ -19,6 +21,13 @@ import BrowserCore
     let engine = BrowserPageEngine.chromium
     private let runtime: ChromiumApplicationRuntime
     private let profiles: BrowserProfileBindings
+    private let profileRuntime: ChromiumProfileBindingsRuntime
+    private struct Reserved {
+        let runtime: ChromiumWindowRuntime
+        let binding: EngineWindowBinding
+        let prepareSource: @MainActor (any BrowserPageSource) throws -> Void
+    }
+    private var reserved: [ObjectIdentifier: Reserved] = [:]
     private var entries: [NSWindow: Entry] = [:]
     private var stopped = false
     private lazy var extensionCatalog=ChromiumExtensionCatalog(runtime:runtime,locate:{[weak self] page in
@@ -28,7 +37,36 @@ import BrowserCore
     private lazy var extensionControls=ChromiumExtensionControls(runtime:runtime,windows:self)
     init(runtime: ChromiumApplicationRuntime) {
         self.runtime = runtime
-        profiles = BrowserProfileBindings(runtime: ChromiumProfileBindingsRuntime(runtime: runtime))
+        profileRuntime = ChromiumProfileBindingsRuntime(runtime: runtime)
+        profiles = BrowserProfileBindings(runtime: profileRuntime)
+    }
+    func reserveNativeWindow(_ native: ChromiumWindowRuntime, binding: EngineWindowBinding, store: BrowserStore,
+                             prepareSource: @escaping @MainActor (any BrowserPageSource) throws -> Void) throws {
+        guard !stopped, !EngineNativeEvents.isDelivering, native.session.phase == .open,
+              native.session.isPrivate == store.isPrivate, reserved[ObjectIdentifier(store)] == nil,
+              entries[native.window] == nil else { throw BrowserPrimaryWindowError.unavailable }
+        try profileRuntime.registerNativeBinding(binding, ownerID: native.session.pageBackendOwnerID)
+        reserved[ObjectIdentifier(store)] = Reserved(runtime: native, binding: binding, prepareSource: prepareSource)
+    }
+    func discardNativeReservation(store: BrowserStore) {
+        if let value = reserved.removeValue(forKey: ObjectIdentifier(store)) {
+            profileRuntime.releaseSource(ownerID: value.runtime.session.pageBackendOwnerID)
+        }
+    }
+    func retainNativePrivateParent(_ hold: EngineProfileLease<ArdiaCoreProfile>) -> UUID? {
+        profileRuntime.retainNativePrivateParent(hold)
+    }
+    func releasePendingPrivateParent(_ token: UUID) {
+        profileRuntime.releasePendingPrivateParent(token)
+        if EngineNativeEvents.isDelivering { EngineNativeEvents.scheduleAfterDelivery { [weak self] in self?.profiles.refresh() } }
+        else { profiles.refresh() }
+    }
+    func refreshNativeProfileAuthority() { profiles.refresh() }
+    func retryNativeWindow(_ window: NSWindow, store: BrowserStore) throws {
+        guard let entry = entries[window], entry.store === store, !entry.confirmedClosed,
+              entry.runtime.session.phase == .open, !EngineNativeEvents.isDelivering else { throw BrowserPrimaryWindowError.unavailable }
+        try entry.retryAttachment?()
+        profiles.retry(ownerID: entry.runtime.session.pageBackendOwnerID)
     }
 
     /// This first pass reads cached model identities only. It is safe on the
@@ -249,7 +287,8 @@ import BrowserCore
         guard !stopped, store.pageEngine == .chromium, store.acceptsNewRuntimeWork,
               !EngineNativeEvents.isDelivering else { throw BrowserPrimaryWindowError.unavailable }
         let compact = store.extensionPopupProfileID != nil
-        let native = try runtime.createStartupWindow(isPrivate: store.isPrivate,
+        let supplied = reserved.removeValue(forKey: ObjectIdentifier(store))
+        let native = try supplied?.runtime ?? runtime.createStartupWindow(isPrivate: store.isPrivate,
             contentRect: NSRect(x: 0, y: 0, width: compact ? 760 : 1260, height: compact ? 600 : 820))
         let window = native.window, entry = Entry(runtime: native, store: store, callbacks: callbacks)
         entries[window] = entry
@@ -273,15 +312,27 @@ import BrowserCore
         }
         do {
             try callbacks.register(window)
-            entry.presentation = try ChromiumWindowPresentation(runtime: native, store: store, updates: updates)
-            guard owns(window, store: store), entry.presentation?.host.isMounted == true else { throw BrowserPrimaryWindowError.unavailable }
-            if let anchor=entry.presentation?.host.extensionShortcutAnchor{extensionControls.registerShortcut(anchor:anchor,store:store)}
-            try profiles.register(store: store, ownerID: native.session.pageBackendOwnerID)
-            store.chromiumDownloads=ChromiumDownloads(runtime:runtime,session:native.session,store:store)
+            entry.retryAttachment = { [weak self, weak entry] in
+                guard let self, let entry, self.entries[window] === entry else { throw BrowserPrimaryWindowError.unavailable }
+                if entry.presentation == nil { entry.presentation = try ChromiumWindowPresentation(runtime: native, store: store, updates: updates) }
+                guard self.owns(window, store: store), entry.presentation?.host.isMounted == true else { throw BrowserPrimaryWindowError.unavailable }
+                if let anchor = entry.presentation?.host.extensionShortcutAnchor { self.extensionControls.registerShortcut(anchor: anchor, store: store) }
+                if !entry.profilesRegistered {
+                    try self.profiles.register(store: store, ownerID: native.session.pageBackendOwnerID,
+                        nativePrivateBinding: supplied?.binding.key.isPrivate == true ? supplied?.binding : nil,
+                        prepareSource: supplied?.prepareSource)
+                    entry.profilesRegistered = true
+                }
+                if store.chromiumDownloads == nil {
+                    store.chromiumDownloads = ChromiumDownloads(runtime: self.runtime, session: native.session, store: store,
+                        privateNamespace: { [weak profiles = self.profiles] owner, profile in profiles?.privateDownloadsNamespace(ownerID: owner, profileID: profile) })
+                }
+            }
+            try entry.retryAttachment?()
             return window
         } catch {
             if native.session.phase == .closed || native.session.phase == .stopped { retireWindow(window) }
-            else { _ = native.session.requestClose() }
+            else if supplied == nil { _ = native.session.requestClose() }
             throw error
         }
     }
@@ -304,6 +355,7 @@ import BrowserCore
         profiles.retire(store: entry.store, ownerID: entry.runtime.session.pageBackendOwnerID)
         entry.observations.forEach(NotificationCenter.default.removeObserver); entry.observations.removeAll()
         entry.runtime.session.surface.shouldClose = nil
+        entry.retryAttachment = nil
         entry.presentation?.unmount(); entry.presentation = nil
     }
     func shutdown() {
@@ -312,6 +364,7 @@ import BrowserCore
         extensionManagers.stop()
         extensionCatalog.stop()
         profiles.stop()
+        reserved.removeAll()
         for window in Array(entries.keys) { retireWindow(window) }
     }
 }

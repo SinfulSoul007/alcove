@@ -7,7 +7,7 @@ struct NativeDownloadsUnavailable: View {
         VStack(alignment:.leading,spacing:12) {
             Text(isPrivate ? "Download controls are unavailable in this private window." : "Download controls aren’t ready for this profile.")
                 .accessibilityIdentifier("native-download-capability")
-            Text("Files you save stay on disk. Chromium manages these downloads separately from WebKit downloads.")
+            Text("Files you save stay on disk.")
                 .font(.caption).foregroundStyle(.secondary)
             Spacer()
         }.frame(maxWidth:.infinity,alignment:.leading)
@@ -69,7 +69,9 @@ struct ChromiumDownloadsPanel: View {
                     perform:{downloads.perform($0,item:$1,profileID:profileID)},
                     reveal:{downloads.reveal($0,profileID:profileID)})
             }
-            Text("Chromium keeps this profile’s download history. Files remain on disk. Opening downloaded files from Alcove is unavailable in this preview.")
+            Text(downloads.isPrivate
+                 ? "This private window group’s download list is temporary. Files remain on disk. Opening downloaded files from Alcove is unavailable in this preview."
+                 : "Chromium keeps this profile’s download history. Files remain on disk. Opening downloaded files from Alcove is unavailable in this preview.")
                 .font(.caption).foregroundStyle(.secondary)
         }.task(id:profileID) {
             let token=downloads.show(profileID:profileID)

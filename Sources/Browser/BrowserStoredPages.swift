@@ -50,8 +50,13 @@ enum BrowserPageSourceError: Error { case unavailable, wrongScope, busy }
         }
     }
     @discardableResult func stopFinding(expectedDocument: UUID, expectedContext: PageContext) -> Bool {
+        stopFinding(expectedDocument: expectedDocument, expectedContext: expectedContext, validating: { true })
+    }
+    @discardableResult func stopFinding(expectedDocument: UUID, expectedContext: PageContext,
+                                        validating: @MainActor () -> Bool) -> Bool {
         guard !EngineNativeEvents.isDelivering, expectedContext == binding.context, current, inner.findDocumentID == expectedDocument, current else { return false }
-        return inner.stopFinding(expectedDocument: expectedDocument, expectedContext: expectedContext, validating: { self.currentFindModel })
+        return inner.stopFinding(expectedDocument: expectedDocument, expectedContext: expectedContext,
+                                 validating: { self.currentFindModel && validating() })
     }
     var zoomFactor: Double? {
         guard current, inner.navigationSnapshot?.context == binding.context,

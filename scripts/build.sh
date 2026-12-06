@@ -85,9 +85,16 @@ run_legacy_update_checks() {
     "$MANUAL/legacy-update-checks"
 }
 if [[ "${1:-}" == "update-legacy-test" ]]; then run_legacy_update_checks; exit; fi
+run_live_media_deadline_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -D ALCOVE_LIVE_MEDIA_DEADLINE_CHECKS scripts/EaselLiveMediaChecks.swift -o "$MANUAL/live-media-deadline-checks"
+    "$MANUAL/live-media-deadline-checks"
+}
+if [[ "${1:-}" == "live-media-deadline-test" ]]; then run_live_media_deadline_checks; exit; fi
 run_chromium_downloads_core_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/ChromiumDownloadsChecks.swift -o "$MANUAL/chromium-downloads-checks"
     "$MANUAL/chromium-downloads-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/PrivateDownloadsChecks.swift -o "$MANUAL/private-downloads-checks"
+    "$MANUAL/private-downloads-checks"
 }
 if [[ "${1:-}" == "chromium-downloads-core-test" ]]; then run_chromium_downloads_core_checks; exit; fi
 run_page_find_session_checks() {
@@ -100,6 +107,8 @@ run_native_window_adoption_core_checks() {
     "$MANUAL/engine-native-window-adoption-checks"
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineNativeWindowHoldChecks.swift -o "$MANUAL/engine-native-window-hold-checks"
     "$MANUAL/engine-native-window-hold-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EnginePrivateParentOwnershipChecks.swift -o "$MANUAL/private-parent-ownership-checks"
+    "$MANUAL/private-parent-ownership-checks"
 }
 if [[ "${1:-}" == "native-window-adoption-core-test" ]]; then run_native_window_adoption_core_checks; exit; fi
 if [[ "${1:-}" == "chromium-policy-test" ]]; then
@@ -1067,6 +1076,7 @@ if [[ "${1:-}" == "profile-store-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "test" ]]; then
+    run_live_media_deadline_checks
     run_chromium_downloads_core_checks
     run_page_find_session_checks
     run_native_window_adoption_core_checks

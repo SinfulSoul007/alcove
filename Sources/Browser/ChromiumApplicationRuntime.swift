@@ -74,6 +74,20 @@ enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyIn
     func makeStoredPages(isPrivate: Bool) -> ChromiumStoredPages {
         ChromiumStoredPages(application: application, isPrivate: isPrivate)
     }
+    /// The delegate must return an empty host synchronously. No Browser,
+    /// profile preparation, tab or model is created on this callback path.
+    func createNativeBrowserSurface(contentRect: NSRect) throws -> ChromiumWindowSurface {
+        guard inRunLoop, application.engineIsReady, let engine,
+              ArdiaCoreEngine.shared === engine else { throw ChromiumApplicationError.unavailable }
+        return try ChromiumWindowSurface(engine: engine, authority: application, contentRect: contentRect)
+    }
+    func adoptNativeBrowserSurface(_ surface: ChromiumWindowSurface, binding: EngineWindowBinding,
+                                   profile: ArdiaCoreProfile) throws -> ChromiumWindowRuntime {
+        guard !EngineNativeEvents.isDelivering, inRunLoop, application.engineIsReady,
+              let engine, ArdiaCoreEngine.shared === engine, surface.isAvailable,
+              !surface.isClosed else { throw ChromiumApplicationError.unavailable }
+        return ChromiumWindowRuntime(try application.createNativeWindow(binding: binding, profile: profile) { surface })
+    }
     /// The engine will attach its already-created Browser after the native UI
     /// callback returns this window. Ownership/handlers must exist first.
     func createWindowForNativeBrowser(binding: EngineWindowBinding, profile: ArdiaCoreProfile,

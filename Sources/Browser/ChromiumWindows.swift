@@ -28,6 +28,12 @@ extension ArdiaCoreTab {
     var eventHandler: (@MainActor (EngineWindowEvent<ArdiaCoreTab>) -> Void)?
     var confirmDownloadClose: (@MainActor (Int, @escaping @MainActor (Bool) -> Void) -> Void)?
     var shouldClose: (@MainActor (NSWindow) -> Bool)?
+    var didChangeNativeState: (@MainActor () -> Void)?
+    private(set) var lastActivatedTab: ArdiaCoreTab?
+    private(set) var requestedShowActive: Bool?
+    func consumeShowRequest() -> Bool? {
+        let requested = requestedShowActive; requestedShowActive = nil; return requested
+    }
 
     init(engine: ArdiaCoreEngine, authority: any EngineWindowAuthority, contentRect: NSRect) throws {
         guard authority.engineIsReady, authority.engineIsAlive, ArdiaCoreEngine.shared === engine else { throw EngineWindowError.unavailable }
@@ -38,7 +44,7 @@ extension ArdiaCoreTab {
         closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nativeWindow, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, !self.isClosed else { return }
-                self.isClosed = true; self.eventHandler?(.closed)
+                self.isClosed = true; self.eventHandler?(.closed); self.didChangeNativeState?()
             }
         }
     }
@@ -83,16 +89,24 @@ extension ArdiaCoreTab {
     func window(_ window: ArdiaCoreWindow, didInsert tab: ArdiaCoreTab, opener: ArdiaCoreTab?, disposition: String) {
         guard window === owner, isAvailable else { return }
         eventHandler?(.inserted(tab, opener: opener))
+        didChangeNativeState?()
     }
     func window(_ window: ArdiaCoreWindow, didRemove tab: ArdiaCoreTab) {
         guard window === owner, !isClosed else { return }
         eventHandler?(.removed(tab))
+        if lastActivatedTab === tab { lastActivatedTab = nil }
+        didChangeNativeState?()
     }
     func window(_ window: ArdiaCoreWindow, didActivate tab: ArdiaCoreTab) {
         guard window === owner, isAvailable else { return }
         // This callback is per profile Browser. The shared session compares
         // activeProfile before treating it as physical window activation.
-        eventHandler?(.activated(tab))
+        lastActivatedTab = tab
+        eventHandler?(.activated(tab)); didChangeNativeState?()
+    }
+    func window(_ window: ArdiaCoreWindow, showRequestedActive active: Bool) {
+        guard window === owner, !isClosed else { return }
+        requestedShowActive = active; didChangeNativeState?()
     }
     func windowShouldClose(_ window: ArdiaCoreWindow) -> Bool {
         guard window === owner, isAvailable else { return false }
@@ -105,6 +119,7 @@ extension ArdiaCoreTab {
     func windowDidCancelClose(_ window: ArdiaCoreWindow) {
         guard window === owner, isAvailable else { return }
         eventHandler?(.closeCancelled)
+        didChangeNativeState?()
     }
     func windowCanTakeTabs(_ window: ArdiaCoreWindow) {
         guard window === owner, isAvailable else { return }

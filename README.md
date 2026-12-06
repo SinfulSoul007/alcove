@@ -1,6 +1,6 @@
 # Alcove
 
-A native, open-source WebKit browser for Mac, inspired by Arc’s sidebar, Spaces and focused browsing workflow. Independent project; no Arc code, trademarks or assets are included.
+A native, open-source browser for Mac, inspired by Arc’s sidebar, Spaces and focused browsing workflow. The public preview uses system WebKit; a separate Chromium app is being developed. Independent project; no Arc code, trademarks or assets are included.
 
 **Status: experimental, unsigned preview.** Useful for testing, not yet recommended as your primary browser. No account or subscription is required. macOS 14 or newer; Apple Silicon and Intel.
 
@@ -17,6 +17,8 @@ Open the DMG and drag **Alcove.app** to Applications, or unzip it and move the a
 The preview also includes Reader, bookmark HTML export, native Easels with drawings/live webpages, and noninteractive automatic Keychain startup. Both optimized architectures and the universal installers are verified. It uses system WebKit; full uBlock Origin remains unsupported and the separate experimental engine is not included. Metadata format remains **11**. Full Arc parity, broader extension/site compatibility, accessibility, visual polish and hardware performance remain ongoing work.
 
 ## Developing source
+
+The Chromium target now builds a separate **Alcove Chromium Preview.app** with Alcove’s native interface, isolated profile storage, Chrome extension installation controls, native navigation, Find and page zoom. Its update feed and installer names are separated from the WebKit preview. The build is currently unsealed: native engine startup, original uBlock behavior inside Alcove, code signing and public installation still need qualification. **The DMG above does not contain this development target.** See the [Chromium build instructions and verification scope](docs/research/2026-12-05-chromium-delivery.md).
 
 The development branch adds opt-in, on-device pinned-title cleanup with undo in tab and Favorite menus. It is off by default and requires an available Apple Intelligence model on macOS 26 or newer; the browser still targets macOS 14. This is **not included in the 0.24.0 download above**. Native control checks pass, while integration, supported-device model output and release checks remain open. See the [source checkpoint](docs/research/2026-12-05-local-title-ui-checkpoint.md).
 

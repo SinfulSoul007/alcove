@@ -12,8 +12,11 @@ import BrowserCore
     private var stopped = false
     private var generation: UInt64 = 0
     private var devices: Set<Int32> = [], casts: Set<Int32> = []
+    private let nativeWindows: ChromiumNativeWindowRequests
     init(runtime: ChromiumApplicationRuntime, ui: BrowserApplicationUI) {
-        self.runtime = runtime; self.ui = ui; super.init()
+        self.runtime = runtime; self.ui = ui
+        nativeWindows = ChromiumNativeWindowRequests(runtime: runtime, ui: ui)
+        super.init()
     }
     static func open(_ urls: [URL], in host: AppDelegate) {
         host.openIncomingHTTPLinks(urls)
@@ -35,17 +38,15 @@ import BrowserCore
     private func stop() {
         guard !stopped else { return }
         stopped = true; generation &+= 1; devices.removeAll(); casts.removeAll()
+        nativeWindows.stop()
     }
     func engineDidStart() {}
     func engineWillShutDown() { stop() }
-    func engineQuitCancelled() {}
+    func engineQuitCancelled() { nativeWindows.retry() }
     func engineRunReturned() { stop() }
 
     func engineWindowForNewBrowser(of profile: ArdiaCoreProfile, type: String) -> ArdiaCoreWindow? {
-        enqueue { $0.report("This window uses Chromium’s own window interface in this preview. Alcove’s interface for engine-created windows is still being integrated.") }
-        // nil requests the vendor's original window for this exact supplied
-        // profile. It is not a denial; do not substitute any profile or path.
-        return nil
+        nativeWindows.receive(profile: profile, type: type)
     }
     func engine(_ engine: ArdiaCoreEngine, deviceChooser chooser: [String: Any], tab: ArdiaCoreTab) {
         do {

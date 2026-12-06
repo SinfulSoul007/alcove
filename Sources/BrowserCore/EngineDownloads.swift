@@ -9,13 +9,13 @@ public enum EngineDownloadCommand: String, Equatable, Sendable { case cancel, pa
 public enum EngineDownloadsRequest: Equatable, Sendable { case list, command(id:String,command:EngineDownloadCommand) }
 public enum EngineDownloadState: String, Equatable, Sendable { case downloading, finished, cancelled, failed }
 
-/// Only explicitly regular rows are represented. Native paths and source URLs
+/// Rows retain their explicit native scope flag. Native paths and source URLs
 /// never become navigation or Open authority. No private context is inferred.
 public struct EngineDownloadEntry: Equatable, Sendable, Identifiable {
     public let id:String, filename:String, path:String
     public let state:EngineDownloadState
     public let received:Double, total:Double?, speed:Double
-    public let paused:Bool, dangerous:Bool
+    public let paused:Bool, dangerous:Bool,isPrivate:Bool
     public let error:String?
     public var progress:Double? {total.map{min(1,max(0,received/$0))}}
     public var canReveal:Bool {state == .finished && !dangerous && !path.isEmpty}
@@ -30,6 +30,7 @@ public struct EngineDownloadEntry: Equatable, Sendable, Identifiable {
     fileprivate init(_ row:[String:Any],id:String)throws {
         let f=DownloadFields(row)
         self.id=id
+        isPrivate=try f.flag("offTheRecord")
         filename=try f.text("filename",limit:4096)
         guard !filename.contains("/"),filename != ".",filename != ".." else{throw EngineDownloadsFailure.invalidReply}
         path=try f.text("path",limit:32768)
@@ -55,7 +56,7 @@ public struct EngineDownloadEntry: Equatable, Sendable, Identifiable {
 public struct EngineDownloadsSnapshot: Equatable, Sendable {
     public static let maximumReplyBytes=8*1024*1024
     public let entries:[EngineDownloadEntry]
-    public init(data:Data)throws {
+    public init(data:Data,expectedPrivate:Bool=false)throws {
         guard !data.isEmpty,data.count <= Self.maximumReplyBytes,String(data:data,encoding:.utf8) != nil,
               let row=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] else{throw EngineDownloadsFailure.invalidReply}
         if row["error"] != nil {throw EngineDownloadsFailure.engine(try DownloadFields(row).text("error",limit:4096))}
@@ -65,9 +66,9 @@ public struct EngineDownloadsSnapshot: Equatable, Sendable {
             let fields=DownloadFields(row)
             let id=try fields.text("id",limit:36)
             guard id.utf8.count==36,UUID(uuidString:id) != nil,ids.insert(id.lowercased()).inserted else{throw EngineDownloadsFailure.invalidReply}
-            // Check the scope flag before reading any private filename/path.
+            // Check the scope flag before reading any mismatched filename/path.
             // The source service returns the parent and all OTR managers.
-            if try fields.flag("offTheRecord") {continue}
+            if try fields.flag("offTheRecord") != expectedPrivate {continue}
             entries.append(try EngineDownloadEntry(row,id:id))
         }
         self.entries=entries
@@ -103,7 +104,7 @@ private struct DownloadFields {
     }
 }
 
-/// A visible collection owns one original normal-profile capability. A revoked
+/// A collection owns one normal profile or reserved private group. A revoked
 /// session never becomes valid again; the host must acquire a fresh capability.
 @MainActor public final class EngineDownloadsSession {
     public typealias Cancel=@MainActor()->Void
@@ -119,23 +120,24 @@ private struct DownloadFields {
     public var busy:Bool {active != nil}
     public private(set) var isStopped=false
     private let isPrivate:Bool
+    private let privateNamespace:EnginePrivateDownloadsNamespace?
     private let isCurrent:@MainActor()->Bool
     private let schedule:@MainActor(@escaping @MainActor()->Void)->Void
     private let invoke:@MainActor(EngineDownloadsRequest,@escaping @MainActor()->Bool,@escaping Answer)->Cancel
     private let changed:@MainActor()->Void
     private var active:Work?
-    public init(isPrivate:Bool,isCurrent:@escaping @MainActor()->Bool,schedule:@escaping @MainActor(@escaping @MainActor()->Void)->Void,
+    public init(isPrivate:Bool,privateNamespace:EnginePrivateDownloadsNamespace?=nil,isCurrent:@escaping @MainActor()->Bool,schedule:@escaping @MainActor(@escaping @MainActor()->Void)->Void,
                 invoke:@escaping @MainActor(EngineDownloadsRequest,@escaping @MainActor()->Bool,@escaping Answer)->Cancel,changed:@escaping @MainActor()->Void) {
-        self.isPrivate=isPrivate;self.isCurrent=isCurrent;self.schedule=schedule;self.invoke=invoke;self.changed=changed
-        failure=isPrivate ? .privateScopeUnavailable:nil
+        self.isPrivate=isPrivate;self.privateNamespace=privateNamespace;self.isCurrent=isCurrent;self.schedule=schedule;self.invoke=invoke;self.changed=changed
+        failure=isPrivate && privateNamespace == nil ? .privateScopeUnavailable:nil
     }
     private func authorized()->Bool {
-        guard !isStopped,!isPrivate,isCurrent() else{return false}
-        return !isStopped && !isPrivate
+        guard !isStopped,(!isPrivate || privateNamespace?.isCurrent()==true),isCurrent() else{return false}
+        return !isStopped
     }
-    public func refresh(){guard !isPrivate,!isStopped,active == nil else{return};_ = begin(.list)}
+    public func refresh(){guard !(isPrivate && privateNamespace == nil),!isStopped,active == nil else{return};_ = begin(.list)}
     @discardableResult public func perform(_ command:EngineDownloadCommand,id:String)->Bool {
-        guard !isPrivate,!isStopped,active == nil,authorized(),
+        guard !(isPrivate && privateNamespace == nil),!isStopped,active == nil,authorized(),
               let entry=entries.first(where:{$0.id==id}),entry.allows(command) else{return false}
         return begin(.command(id:entry.id,command:command))
     }
@@ -162,7 +164,7 @@ private struct DownloadFields {
         var next:[EngineDownloadEntry]?,problem:EngineDownloadsFailure?
         do {
             let data=try result.get()
-            switch request {case .list:next=try EngineDownloadsSnapshot(data:data).entries
+            switch request {case .list:next=try EngineDownloadsSnapshot(data:data,expectedPrivate:isPrivate).entries
             case .command:try EngineDownloadsSnapshot.commandSucceeded(data)}
         } catch let failure as EngineDownloadsFailure {problem=failure}
         catch {problem = .invalidReply}
@@ -177,7 +179,7 @@ private struct DownloadFields {
         changed()
         if case .command=request,problem == nil{refresh()}
     }
-    public func reconcile(){if !isPrivate && !isStopped && !authorized(){stop()}}
+    public func reconcile(){if !(isPrivate && privateNamespace == nil) && !isStopped && !authorized(){stop()}}
     public func stop() {
         guard !isStopped else{return};isStopped=true
         let work=active;active=nil;entries=[];failure = .cancelled

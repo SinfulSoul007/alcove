@@ -294,6 +294,16 @@ extension EngineProfileProvider {
         return true
     }
     var presentationAuthorityVersion: UInt64? { !stopped ? authority?.authorityVersion : nil }
+    /// Existing identities only. The held private lease prevents eviction of
+    /// this storage while a download scope uses its loaded regular parent.
+    func downloadsParent(for key:EngineProfileKey)->Profile? {
+        let parentKey=EngineProfileKey(storageID:key.storageID,isPrivate:false)
+        guard (try? requireAvailable(key)) != nil,(try? requireAvailable(parentKey)) != nil,
+              let selected=ready[key],valid(selected,for:key),
+              let parent=ready[parentKey],valid(parent,for:parentKey),
+              ready[key] === selected,ready[parentKey] === parent else{return nil}
+        return parent
+    }
     private func permitsPresentation(_ key: EngineProfileKey) -> Bool {
         !stopped && authority?.engineIsAlive == true && provider.isPresentationAvailable && authority?.isStoragePresentable(key) == true
     }

@@ -30,6 +30,11 @@ import ApplicationServices
             guard let object = node as? NSObject, object.responds(to: selector) else { return nil }
             return object.perform(selector, with: name.rawValue)?.takeUnretainedValue()
         }
+        func modern(_ node:AnyObject,_ property:String)->Any? {
+            let selector=NSSelectorFromString(property)
+            guard let object=node as? NSObject,object.responds(to:selector) else{return nil}
+            return object.perform(selector)?.takeUnretainedValue()
+        }
         func elements(_ root: Any) -> [AnyObject] {
             var result: [AnyObject] = [], visited: Set<ObjectIdentifier> = []
             func walk(_ value: Any) {
@@ -60,10 +65,26 @@ import ApplicationServices
             try await Task.sleep(for: .milliseconds(300)); hosting.layoutSubtreeIfNeeded()
             let nodes = elements(hosting)
             let nativeStatus = nodes.first { (attribute($0, .identifier) as? String ?? $0.accessibilityIdentifier?()) == "native-download-capability" }
-            let labels = nodes.flatMap { node in
+            let legacyLabels = nodes.flatMap { node in
                 [attribute(node, .value) as? String, attribute(node, .title) as? String,
                  attribute(node, .description) as? String, node.accessibilityLabel?()].compactMap { $0 }
             }.joined(separator: " ")
+            // NSAccessibilityStaticText requires accessibilityValue, not Label.
+            // SwiftUI elements may implement only the modern protocol and have
+            // no legacy accessibilityAttributeValue: selector.
+            let modernLabels = nodes.flatMap { node in
+                [modern(node,"accessibilityValue") as? String, modern(node,"accessibilityTitle") as? String,
+                 modern(node,"accessibilityLabel") as? String].compactMap { $0 }
+            }.joined(separator: " ")
+            let labels = legacyLabels + " " + modernLabels
+            if engine == .webKit {
+                let diagnostic:[String:Any] = ["section":store.librarySection.rawValue,
+                    "visibleDownloads":store.downloadsForActiveProfile.count,"nodes":nodes.count,
+                    "nativeStatus":nativeStatus != nil,"legacyText":String(legacyLabels.prefix(2000)),
+                    "modernText":String(modernLabels.prefix(2000))]
+                let data=try JSONSerialization.data(withJSONObject:diagnostic,options:[.sortedKeys])
+                print("DOWNLOAD_AX_DIAGNOSTIC",String(decoding:data,as:UTF8.self))
+            }
             if engine == .chromium {
                 check(nativeStatus != nil, "\(label): Downloads explains the unavailable engine capability")
                 check(!labels.contains("Downloads from this window will appear here."), "\(label): Downloads does not promise a WebKit list will populate")

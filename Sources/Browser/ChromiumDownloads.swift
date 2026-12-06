@@ -9,15 +9,18 @@ private func chromiumDownloadsReply(_ context:UnsafeMutableRawPointer?,_ json:Un
     EngineServiceReplyTokens.shared.receive(UInt(bitPattern:context),bytes:json)
 }
 
-/// One physical host window. It never asks a directory-only service to act as
-/// an OTR manager, and never takes over Chromium's process-global event sink.
+/// One physical host window. Private calls use its exclusive, reserved regular
+/// parent namespace and explicitly OTR rows, never an ordinary account path.
+/// The process-global engine event sink is preserved.
 @MainActor final class ChromiumDownloads: ObservableObject {
+    let isPrivate:Bool
     @Published private(set) var entries:[EngineDownloadEntry]=[]
     @Published private(set) var busy=false
     @Published private(set) var notice:String?
     private weak var runtime:ChromiumApplicationRuntime?
     private weak var windowSession:ChromiumWindowRuntime.Session?
     private weak var store:BrowserStore?
+    private let privateNamespace:@MainActor(UUID,UUID)->EnginePrivateDownloadsNamespace?
     private var session:EngineDownloadsSession?
     private var visible:UUID?,profileID:UUID?
     private var current:(@MainActor()->Bool)?,cachedCurrent:(@MainActor()->Bool)?
@@ -25,8 +28,9 @@ private func chromiumDownloadsReply(_ context:UnsafeMutableRawPointer?,_ json:Un
     private var scopeCleanup:(@MainActor()->Void)?
     private var files:[String:(String,DownloadFileIdentity)]=[:]
     private var stopped=false,reconcileScheduled=false
-    init(runtime:ChromiumApplicationRuntime,session:ChromiumWindowRuntime.Session,store:BrowserStore) {
-        self.runtime=runtime;windowSession=session;self.store=store
+    init(runtime:ChromiumApplicationRuntime,session:ChromiumWindowRuntime.Session,store:BrowserStore,
+         privateNamespace:@escaping @MainActor(UUID,UUID)->EnginePrivateDownloadsNamespace? = {_,_ in nil}) {
+        self.runtime=runtime;windowSession=session;self.store=store;isPrivate=store.isPrivate;self.privateNamespace=privateNamespace
         let callback:@MainActor()->Void = {[weak self] in self?.reconcile()}
         let s=store.observeProfileState(callback),w=session.observe(callback),a=runtime.application.observe(callback)
         let op=ProfileDataOperations.shared.observe(callback)
@@ -42,41 +46,46 @@ private func chromiumDownloadsReply(_ context:UnsafeMutableRawPointer?,_ json:Un
     func hide(_ token:UUID){guard visible==token else{return};visible=nil;discardSession()}
     func tick(_ token:UUID) {
         guard !stopped,visible==token,let profileID else{return}
-        guard store?.isPrivate == false else {
-            notice="Download controls are unavailable in this private window. Saved files remain on disk."
-            return
-        }
         if session?.isStopped == true {discardSession()}
         if session == nil {prepare(profileID:profileID,token:token)}
         session?.refresh()
     }
     private func prepare(profileID:UUID,token:UUID) {
         guard !EngineNativeEvents.isDelivering,let runtime,let windowSession,let store,
-              !stopped,visible==token,!store.isPrivate,store.activeProfileID==profileID,
-              let scope=windowSession.extensionManagementScope(profileID:profileID),
-              let lease=store.metadataWriter.metadataOwnership else {
+              !stopped,visible==token,store.isPrivate==isPrivate,store.activeProfileID==profileID else {
             notice="Download controls aren’t ready for this profile."
             return
         }
+        let namespace=isPrivate ? privateNamespace(windowSession.pageBackendOwnerID,profileID):nil
+        guard !isPrivate || namespace != nil,
+              let scope=windowSession.downloadsScope(profileID:profileID,privateNamespace:namespace),scope.isPrivate==isPrivate else{
+            notice=isPrivate ? "Download controls aren’t ready for this private window group.":"Download controls aren’t ready for this profile."
+            return
+        }
         let writer=store.metadataWriter,owner=windowSession.pageBackendOwnerID,attachment=store.pageSourceAttachmentID
+        let lease=writer.metadataOwnership
+        guard isPrivate || lease != nil else{notice="Download controls aren’t ready for this profile.";return}
         // This fence is deliberately cache-only so observer callbacks can latch
         // revocation before a scope becomes valid again.
         let cached:@MainActor()->Bool = {[weak self,weak runtime,weak windowSession,weak store,weak writer,weak lease] in
-            guard let self,let runtime,let windowSession,let store,let writer,let lease else{return false}
-            return !self.stopped && self.visible==token && self.profileID==profileID && runtime.application.engineIsReady &&
-                windowSession.phase == .open && store.pageEngine == .chromium && !store.isPrivate &&
+            guard let self,let runtime,let windowSession,let store,let writer else{return false}
+            guard !self.stopped && self.visible==token && self.profileID==profileID && runtime.application.engineIsReady &&
+                windowSession.phase == .open && store.pageEngine == .chromium && store.isPrivate==self.isPrivate &&
                 store.activeProfileID==profileID && store.acceptsNewRuntimeWork && store.metadataWriter === writer &&
-                writer.acceptsNewRuntimeWork && writer.metadataOwnership === lease && writer.savingEnabled && writer.vault != nil &&
-                !writer.awaitingInitialMetadata && !writer.profileInUse && store.savingEnabled && !store.awaitingInitialMetadata &&
+                writer.acceptsNewRuntimeWork && !writer.awaitingInitialMetadata && !writer.profileInUse && !store.awaitingInitialMetadata &&
                 !store.profileInUse && !store.profileUnavailable(profileID) && store.nativeProfileAuthorityValid && store.nativeProfileBindingReady &&
                 store.pageSourceAttachmentID==attachment && store.pageSourceOwnerID==owner &&
                 BrowserNativeWindowHost.currentOwner(for:store)==owner &&
-                runtime.application.isStorageAvailable(EngineProfileKey(storageID:profileID,isPrivate:false)) &&
+                runtime.application.isStorageAvailable(EngineProfileKey(storageID:scope.storageID,isPrivate:self.isPrivate)) else{return false}
+            if self.isPrivate {return writer.isPrivate && namespace?.isOwnerCurrent()==true}
+            return lease != nil && writer.metadataOwnership === lease && writer.savingEnabled && writer.vault != nil && store.savingEnabled &&
                 writer.persistedProfileIDs.contains(profileID) && writer.profiles.contains(where:{$0.id==profileID})
         }
         let current:@MainActor()->Bool = {[weak lease] in
-            guard !EngineNativeEvents.isDelivering,cached(),let lease else{return false}
-            do{try lease.validate()}catch{return false}
+            guard !EngineNativeEvents.isDelivering,cached() else{return false}
+            if !scope.isPrivate {
+                guard let lease else{return false};do{try lease.validate()}catch{return false}
+            }
             guard scope.isCurrent() else{return false}
             return cached()
         }
@@ -86,7 +95,7 @@ private func chromiumDownloadsReply(_ context:UnsafeMutableRawPointer?,_ json:Un
             let observer=writer.observeProfileState{[weak self] in self?.reconcile()}
             scopeCleanup={ [weak writer] in writer?.removeProfileStateObserver(observer) }
         }
-        session=EngineDownloadsSession(isPrivate:false,isCurrent:current,schedule:EngineNativeEvents.scheduleAfterDelivery,
+        session=EngineDownloadsSession(isPrivate:isPrivate,privateNamespace:namespace,isCurrent:current,schedule:EngineNativeEvents.scheduleAfterDelivery,
             invoke:{[weak self] request,gate,answer in self?.invoke(request,directory:scope.directory,gate:gate,answer:answer) ?? {}},
             changed:{[weak self] in self?.publish()})
         publish()
@@ -99,7 +108,8 @@ private func chromiumDownloadsReply(_ context:UnsafeMutableRawPointer?,_ json:Un
         case .list:function=alcove_downloads_list_function();arguments="{}"
         case .command(let id,let command):
             function=alcove_downloads_command_function()
-            guard let entry=session?.entries.first(where:{$0.id==id}),let value=entry.commandArguments(command) else{answer(.failure(.cancelled));return {}}
+            guard let entry=session?.entries.first(where:{$0.id==id}),entry.isPrivate==isPrivate,
+                  let value=entry.commandArguments(command) else{answer(.failure(.cancelled));return {}}
             arguments=value
         }
         guard let function else{answer(.failure(.unavailable));return {}}

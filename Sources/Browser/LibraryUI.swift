@@ -71,9 +71,8 @@ struct LibraryPanel: View {
                 else { List(archivedTabs) { tab in archiveRow(tab, profileID: store.activeProfileID) } }
             } else if store.pageEngine == .chromium {
                 #if canImport(ArdiaCore)
-                if store.isPrivate {NativeDownloadsUnavailable(isPrivate:true)}
-                else if let downloads=store.chromiumDownloads {ChromiumDownloadsPanel(downloads:downloads,profileID:store.activeProfileID)}
-                else {NativeDownloadsUnavailable(isPrivate:false)}
+                if let downloads=store.chromiumDownloads {ChromiumDownloadsPanel(downloads:downloads,profileID:store.activeProfileID)}
+                else {NativeDownloadsUnavailable(isPrivate:store.isPrivate)}
                 #else
                 NativeDownloadsUnavailable(isPrivate:store.isPrivate)
                 #endif

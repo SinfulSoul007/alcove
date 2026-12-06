@@ -275,6 +275,20 @@ extension BrowserStore {
             guard nativePageWorkGeneration == generation,matchesNativeNavigationSource(source,ownerID:ownerID,attachmentID:attachmentID) else { return }
             guard nativeTabCloseRequests[id] == nil, let value = tab(id), !value.url.isEmpty,
                   !EaselRoute.isNative(value.url), let profile = profileID(for:id),ownsNativeTab(id,profileID:profile) else { continue }
+            // A native-created document already owns its navigation, including
+            // script-written about:blank and internal engine pages. Selecting
+            // an exact prepared page does not load its address through this UI.
+            if case .prepared(let existing) = source.pageLocation(tabID: id, profileID: profile),
+               existing.context.ownerID == ownerID, existing.context.profileID == profile,
+               existing.context.isPrivate == isPrivate, source.isCurrent(existing),
+               matchesNativeNavigationSource(source,ownerID:ownerID,attachmentID:attachmentID),
+               nativePageWorkGeneration == generation,
+               URL(string: value.url).map(BrowserNativeURLPolicy.permits) != true {
+                if id == focused { _ = source.selectPage(existing) }
+                guard matchesNativeNavigationSource(source,ownerID:ownerID,attachmentID:attachmentID),
+                      nativePageWorkGeneration == generation else { return }
+                prepared = true; continue
+            }
             guard let url = URL(string:value.url),BrowserNativeURLPolicy.permits(url) else {
                 message = BrowserNativeURLNavigationError.invalidAddress.localizedDescription; continue
             }
