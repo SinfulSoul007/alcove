@@ -20,6 +20,7 @@ import UniformTypeIdentifiers
     let lease: UUID
     var observations: [NSObjectProtocol] = []
     var presenting = false, completed = false, accepted = false, cancelled = false
+    var dispatched = false
     var unclassifiedSheetEvents = 0
     init(window: NSWindow, store: BrowserStore, source: any BrowserPageSource,
          hostOwner: BrowserWindowOwner, lease: UUID, panel: NSOpenPanel,
@@ -91,7 +92,7 @@ extension AppDelegate {
         }
         if let binding = job.binding {
             guard let documentGeneration = job.documentGeneration,
-                  source.documentGeneration(for: binding) == documentGeneration,
+                  (job.dispatched || source.documentGeneration(for: binding) == documentGeneration),
                   source.pageLocation(tabID: job.original.id, profileID: job.request.profileID) == .prepared(binding),
                   let view = job.view, view.window === window else { return false }
         }
@@ -169,7 +170,8 @@ extension AppDelegate {
             job.accepted = true
             self.finishLocalFileChoice(job)
             let selection = BrowserSelectedLocalFile(url: file, original: acceptedOriginal, binding: job.binding,
-                validating: { [weak self, job] in self?.currentLocalFileOpen(job) == true })
+                validating: { [weak self, job] in self?.currentLocalFileOpen(job) == true },
+                didDispatch: { [job] in job.dispatched = true })
             do { try store.navigateNativePage(userSelectedFile: selection, request: job.request, generation: job.generation) }
             catch { if store.acceptsNewRuntimeWork { store.message = error.localizedDescription } }
         }

@@ -18,6 +18,7 @@ import BrowserCore
     let original: BrowserCore.Tab
     let binding: StoredPageBinding?
     let validating: @MainActor () -> Bool
+    let didDispatch: @MainActor () -> Void
 }
 @MainActor struct BrowserPendingNativeURLNavigation {
     let id = UUID()
@@ -225,6 +226,7 @@ extension BrowserStore {
                     validating:{ self.matchesPendingNativeURL(pending) })
             }
             dispatched = loaded
+            if loaded { pending.selectedFile?.didDispatch() }
             if loaded,pendingNativeURLNavigation?.id == pending.id { pendingNativeURLNavigation = nil }
             guard loaded,matchesNativeURLIntent(pending),source.isCurrent(binding),matchesNativeURLIntent(pending) else {
                 throw BrowserNativeURLNavigationError.unavailable
