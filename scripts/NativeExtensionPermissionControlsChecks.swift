@@ -73,13 +73,20 @@ import BrowserCore
                 let node = value as AnyObject
                 guard result.count < 3000, visited.insert(ObjectIdentifier(node)).inserted else { return }
                 result.append(node)
-                ((attribute(node, .children) as? [Any] ?? []) + (node.accessibilityChildren?() ?? [])).forEach(walk)
+                // SwiftUI exposes some AppKit controls outside its in-process
+                // AX child list. Traverse the public native view hierarchy too;
+                // still require this exact control's stable identity below.
+                let nativeChildren=(node as? NSView)?.subviews ?? []
+                ((attribute(node, .children) as? [Any] ?? []) + (node.accessibilityChildren?() ?? []) + nativeChildren).forEach(walk)
             }
             walk(root); return result
         }
         func toggle(in window: NSWindow?) -> AnyObject? {
             guard let view = window?.contentView else { return nil }
-            return elements(view).first { (attribute($0, .identifier) as? String ?? $0.accessibilityIdentifier?()) == "AlcoveExtensionUserScripts-" + id }
+            return elements(view).first {
+                let identifier=attribute($0,.identifier) as? String ?? modern($0,"accessibilityIdentifier") as? String ?? ($0 as? NSView)?.identifier?.rawValue
+                return identifier == "AlcoveExtensionUserScripts-" + id
+            }
         }
         func modern(_ node: AnyObject, _ property: String) -> Any? {
             let selector=NSSelectorFromString(property)
@@ -98,7 +105,7 @@ import BrowserCore
             var views:[String]=[]
             func walk(_ view:NSView) {
                 guard views.count<30 else { return }
-                views.append("\(String(describing:type(of:view))) frame=\(view.frame) subviews=\(view.subviews.count) axChildren=\((modern(view,"accessibilityChildren") as? [Any])?.count ?? -1)")
+                views.append("\(String(describing:type(of:view))) frame=\(view.frame) subviews=\(view.subviews.count) axChildren=\((modern(view,"accessibilityChildren") as? [Any])?.count ?? -1) id=\(String(describing:modern(view,"accessibilityIdentifier")).prefix(100)) label=\(String(describing:modern(view,"accessibilityLabel")).prefix(100)) buttonTitle=\((view as? NSButton)?.title ?? "none")")
                 view.subviews.forEach(walk)
             }
             walk(root)
@@ -106,6 +113,7 @@ import BrowserCore
         }
         func value(_ node: AnyObject?) -> Int? {
             guard let node else { return nil }
+            if let button=node as? NSButton { return button.state.rawValue }
             if let value=attribute(node, .value) as? NSNumber { return value.intValue }
             let selector=NSSelectorFromString("accessibilityValue")
             guard let object=node as? NSObject,object.responds(to:selector) else { return nil }
@@ -113,6 +121,7 @@ import BrowserCore
         }
         func press(_ node: AnyObject?) {
             guard let node else { return }
+            if let button=node as? NSButton { button.performClick(nil); return }
             let names = NSSelectorFromString("accessibilityActionNames"), perform = NSSelectorFromString("accessibilityPerformAction:")
             if let object = node as? NSObject, object.responds(to: names), object.responds(to: perform),
                let actions = object.perform(names)?.takeUnretainedValue() as? [String], actions.contains(NSAccessibility.Action.press.rawValue) {
