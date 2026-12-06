@@ -1,8 +1,12 @@
 # Chromium preview entry and package route
 
-The current package is retained at the task workspace's
+The [current checkpoint and verification scope](2026-12-06-chromium-preview-checkpoint.md)
+track subsequent command and interface work. The older package below is retained
+as historical evidence.
+
+That earlier package is retained at the task workspace's
 `work/chromium-review-fix-integration/final-package/AlcoveChromiumPreview.app`.
-It contains the material review fixes described below and is bound to source
+It contains the material review fixes from that earlier stage and is bound to source
 `cd1c71694fecf2dbdd84dbba7146738617a8ee75`. This is compile/link/package evidence;
 the actual Chromium app remains unexecuted and unsealed.
 
@@ -40,9 +44,11 @@ shortcut routing. Open device choosers and cast dialogs are cancelled/closed
 through their actual SDK IDs after native callback delivery, with visible
 unsupported-state messages. Extension side panels are reported unavailable;
 the public SDK exposes no side-panel cancellation method, and the host opens no
-panel. Engine-created windows intentionally retain Chromium's own supplied-
-profile window fallback. A nil return requests that fallback; it does not deny
-window creation. Those windows do not yet have Alcove's custom interface.
+panel. The supplied-profile native-window adoption path now composes Alcove’s
+host with the existing page and exact profile ownership. Unsupported cases can
+still use Chromium’s supplied-profile window fallback: returning nil requests
+that fallback rather than denying creation. Actual engine-created window
+behavior remains part of native runtime qualification.
 
 ## Reproduce without launching
 
@@ -90,9 +96,9 @@ The experimental iteration defaults to `-Onone -whole-module-optimization`;
 `--optimize` selects `-O`. The receipt explicitly records the build as
 unqualified for performance and release.
 
-## Current package and qualified checks
+## Earlier compiled package and qualified checks
 
-Both current compiler/link commands exited 0 with empty logs. Independent
+At that earlier source, both compiler/link commands exited 0 with empty logs. Independent
 binding matched all 285 frozen inputs and the complete membership of 259 Swift
 files to source `cd1c71694fecf2dbdd84dbba7146738617a8ee75`. The package preserves
 all 531 original framework members and the inventory for 16 native images.

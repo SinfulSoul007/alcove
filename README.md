@@ -18,7 +18,7 @@ The preview also includes Reader, bookmark HTML export, native Easels with drawi
 
 ## Developing source
 
-The Chromium target now builds a separate **Alcove Chromium Preview.app** with Alcove’s native interface, isolated profile storage, Chrome extension installation controls, native navigation, Find and page zoom. Its update feed and installer names are separated from the WebKit preview. The build is currently unsealed: native engine startup, original uBlock behavior inside Alcove, code signing and public installation still need qualification. **The DMG above does not contain this development target.** See the [Chromium build instructions and verification scope](docs/research/2026-12-05-chromium-delivery.md).
+The Chromium target builds a separate **Alcove Chromium Preview.app** with Alcove’s native interface, separate metadata and engine directories, Chrome extension installation controls, native navigation, Find, zoom, Print, Save, tab audio, committed-page bookmarks and user-selected local files. Its update feed and installer names are separated from the WebKit preview. The build is currently unsealed: native engine startup, original uBlock behavior inside Alcove, code signing and public installation still need qualification. **The DMG above does not contain this development target.** See the [current Chromium checkpoint and remaining work](docs/research/2026-12-06-chromium-preview-checkpoint.md) and [build instructions](docs/research/2026-12-05-chromium-delivery.md).
 
 The development branch adds opt-in, on-device pinned-title cleanup with undo in tab and Favorite menus. It is off by default and requires an available Apple Intelligence model on macOS 26 or newer; the browser still targets macOS 14. This is **not included in the 0.24.0 download above**. Native control checks pass, while integration, supported-device model output and release checks remain open. See the [source checkpoint](docs/research/2026-12-05-local-title-ui-checkpoint.md).
 
@@ -31,6 +31,8 @@ Alcove opens with its own skippable greeting, followed by theme and browsing pre
 This is an unedited capture of the final downloaded app on macOS 15. The [opening greeting](docs/media/0.24/welcome.png) and [capture provenance](docs/media/0.24/provenance.json) come from the same installed-app qualification.
 
 ## Features
+
+These describe the downloadable WebKit preview. Chromium’s implemented source and remaining qualification are tracked in the development checkpoint above.
 
 - Compact, resizable Arc-style sidebar with Favorites tiles, pinned tabs/folders, Today and named Spaces.
 - Twelve per-Space themes, custom gradients and accent colors, color intensity, grain, Space icons, and a live appearance preview.
