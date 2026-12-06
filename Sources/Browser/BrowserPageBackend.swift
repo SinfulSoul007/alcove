@@ -25,6 +25,10 @@ enum BrowserNativeURLPolicy {
     var canPrintPage: Bool { get }
     @discardableResult func printPage(expectedContext: PageContext,
                                       validating: @MainActor () -> Bool) -> Bool
+    /// Host ownership/readiness only; native save policy is checked on dispatch.
+    var canSavePage: Bool { get }
+    @discardableResult func savePage(expectedContext: PageContext,
+                                     validating: @MainActor () -> Bool) -> Bool
     var nativeView: NSView? { get }
     /// Exact physical document identity; nil when native Find is unavailable.
     var findDocumentID: UUID? { get }
@@ -46,6 +50,9 @@ extension BrowserPageBackend {
     var canPrintPage: Bool { false }
     @discardableResult func printPage(expectedContext: PageContext,
                                       validating: @MainActor () -> Bool) -> Bool { false }
+    var canSavePage: Bool { false }
+    @discardableResult func savePage(expectedContext: PageContext,
+                                     validating: @MainActor () -> Bool) -> Bool { false }
     var tabAudioState: (audible: Bool, muted: Bool)? { nil }
     @discardableResult func setTabMuted(_ muted: Bool, expectedContext: PageContext,
                                        validating: @MainActor () -> Bool) -> Bool { false }

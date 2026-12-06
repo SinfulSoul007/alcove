@@ -11,6 +11,7 @@ import BrowserCore
     let context: PageContext
     var available = true
     var requests: [PageContext] = []
+    var saveRequests: [PageContext] = []
     var onCapabilityRead: (() -> Void)?
     var beforePrint: (() -> Void)?
     init(_ context: PageContext) { self.context = context }
@@ -28,6 +29,11 @@ import BrowserCore
         let action = beforePrint; beforePrint = nil; action?()
         guard available, context == expectedContext, validating() else { return false }
         requests.append(expectedContext); return true
+    }
+    var canSavePage: Bool { available }
+    func savePage(expectedContext: PageContext, validating: @MainActor () -> Bool) -> Bool {
+        guard available, context == expectedContext, validating() else { return false }
+        saveRequests.append(expectedContext); return true
     }
 }
 
@@ -202,13 +208,13 @@ private enum PrintCheckError: Error { case missingWindow, missingMenu, focusTime
         privateSource.current = true
         let pdf = NSMenuItem(title: "Export as PDF…", action: #selector(AppDelegate.exportPDF), keyEquivalent: "")
         let save = NSMenuItem(title: "Save Page As…", action: #selector(AppDelegate.savePage), keyEquivalent: "")
-        check(!app.validateMenuItem(pdf) && !app.validateMenuItem(save), "Print capability does not enable unrelated native PDF or archive output")
+        check(!app.validateMenuItem(pdf) && app.validateMenuItem(save), "Native Save capability enables Save while unrelated native PDF output stays unavailable")
         stage("before-other-output-actions")
         app.exportPDF(); app.savePage()
         stage("after-other-output-actions")
-        check(privateSource.page.requests.count == before && normal.store.views.isEmpty && privateEntry.store.views.isEmpty &&
-              normal.store.namedDataStores.isEmpty && privateEntry.store.privateDataStore == nil,
-              "Document commands create no fallback WebKit page, website store, or fabricated print export")
+        check(privateSource.page.requests.count == before && privateSource.page.saveRequests == [privateSource.page.context] &&
+              normal.store.views.isEmpty && privateEntry.store.views.isEmpty && normal.store.namedDataStores.isEmpty && privateEntry.store.privateDataStore == nil,
+              "Native Save leaves Print requests unchanged and creates no fallback WebKit page, website store, or fabricated PDF export")
         let overlays: [(String, @MainActor (Bool) -> Void)] = [
             ("command palette", { privateEntry.store.commandVisible = $0 }),
             ("onboarding", { privateEntry.store.onboardingVisible = $0 }),

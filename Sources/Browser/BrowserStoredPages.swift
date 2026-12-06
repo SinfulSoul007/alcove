@@ -70,6 +70,18 @@ enum BrowserPageSourceError: Error { case unavailable, wrongScope, busy }
         return inner.printPage(expectedContext: expectedContext,
                                validating: { self.currentFindModel && validating() })
     }
+    var canSavePage: Bool {
+        guard !EngineNativeEvents.isDelivering, current,
+              inner.navigationSnapshot?.context == binding.context,
+              inner.canSavePage, currentFindModel else { return false }
+        return true
+    }
+    @discardableResult func savePage(expectedContext: PageContext,
+                                      validating: @MainActor () -> Bool) -> Bool {
+        guard !EngineNativeEvents.isDelivering, expectedContext == binding.context, current else { return false }
+        return inner.savePage(expectedContext: expectedContext,
+                               validating: { self.currentFindModel && validating() })
+    }
     var tabAudioState: (audible: Bool, muted: Bool)? {
         guard !EngineNativeEvents.isDelivering, current,
               let state = inner.tabAudioState, currentFindModel else { return nil }

@@ -123,6 +123,17 @@ import BrowserCore
         // native print policy/dialog checks; no SDK read follows the model fence.
         return tab.executeChromeCommand(35003)
     }
+    var canSavePage: Bool {
+        !EngineNativeEvents.isDelivering && ownedTab(presentation: true) != nil
+    }
+    @discardableResult func savePage(expectedContext: PageContext,
+                                      validating: @MainActor () -> Bool) -> Bool {
+        guard !EngineNativeEvents.isDelivering, expectedContext == context,
+              let tab = ownedTab(presentation: true), validating() else { return false }
+        // Pinned Chromium IDC_SAVE_PAGE. The public exact-tab selector performs
+        // native save policy/dialog checks; no SDK read follows the model fence.
+        return tab.executeChromeCommand(35004)
+    }
     func markTabAudioChanged() { tabAudioRevision &+= 1; tabAudioNeedsRefresh = true }
     func refreshTabAudioState() {
         let revision = tabAudioRevision

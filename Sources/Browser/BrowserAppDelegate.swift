@@ -146,6 +146,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             _ = target.backend.printPage(expectedContext: target.context, validating: target.isCurrent)
             return
         }
+        if pageEngine == .chromium, case .webArchive = command, outputTarget(in: window) == nil {
+            guard let target = nativeSaveTarget(in: window) else { return }
+            _ = target.backend.savePage(expectedContext: target.context, validating: target.isCurrent)
+            return
+        }
         guard let target = outputTarget(in: window) else { return }
         if deferFullscreenCommand(in: window, documentBound: true, perform: { [weak self, weak window = target.window] in
             self?.performPageOutput(command, in: window)
@@ -735,6 +740,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if pageEngine == .chromium, action == #selector(printPage) {
                 menuItem.title = "Print…"
                 return nativePrintTarget(in: activeBrowserWindow) != nil
+            }
+            if pageEngine == .chromium, action == #selector(savePage), outputTarget(in: activeBrowserWindow) == nil {
+                menuItem.title = "Save Page As…"
+                return nativeSaveTarget(in: activeBrowserWindow) != nil
             }
             guard let target = outputTarget(in: activeBrowserWindow) else { return false }
             let reading = target.store.readerSession(for: target.web) != nil
