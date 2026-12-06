@@ -776,7 +776,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(newQuick), #selector(newSpace), #selector(newFolder), #selector(newEasel): return store.canModifyLocalMetadata && !store.profileDataOperationInProgress && available
         case #selector(pin), #selector(reopen): return store.canModifyLocalMetadata && available
         case #selector(duplicateTab): return quick == nil && (store.focusedID.map(store.canDuplicateSidebarTab) ?? false)
-        case #selector(bookmark): return !store.isPrivate && store.savingEnabled && available && activeWebView?.url != nil
+        case #selector(bookmark):
+            if store.pageEngine == .chromium { return nativeBookmarkAction(in: activeBrowserWindow) != nil }
+            return !store.isPrivate && store.savingEnabled && available && activeWebView?.url != nil
         case #selector(importBookmarks): return store.canImportBookmarkHTML
         case #selector(exportBookmarks): return activeBrowserWindow.map { bookmarkExports.canBegin(store: store, window: $0) } ?? false
         case #selector(importSession): return !store.isPrivate && store.savingEnabled && available
@@ -982,6 +984,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         } catch { store.message = error.localizedDescription }
     }
     @objc func bookmark() {
+        if pageEngine == .chromium { nativeBookmarkAction(in: activeBrowserWindow)?(); return }
         guard let store = activeStore, let web = activeWebView else { return }
         do { try store.bookmarkWebsite(web) } catch { store.message = error.localizedDescription }
     }
