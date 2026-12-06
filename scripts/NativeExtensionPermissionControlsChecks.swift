@@ -53,10 +53,14 @@ import BrowserCore
     @MainActor static func run() async throws -> Int32 {
         var checks = 0, failures = 0
         func check(_ value: Bool, _ name: String) { checks += 1; if !value { failures += 1 }; print("\(value ? "PASS" : "FAIL"): \(name)") }
-        func wait(_ condition: @MainActor () -> Bool) async throws {
+        func wait(_ stage: String = "permission control", diagnostics: @MainActor () -> String = { "" },
+                  _ condition: @MainActor () -> Bool) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-            guard condition() else { throw CocoaError(.userCancelled) }
+            guard condition() else {
+                print("TRACE: wait timeout stage=\(stage) \(diagnostics())")
+                throw CocoaError(.userCancelled)
+            }
         }
         func attribute(_ node: AnyObject, _ name: NSAccessibility.Attribute) -> Any? {
             let selector = NSSelectorFromString("accessibilityAttributeValue:")
@@ -76,6 +80,29 @@ import BrowserCore
         func toggle(in window: NSWindow?) -> AnyObject? {
             guard let view = window?.contentView else { return nil }
             return elements(view).first { (attribute($0, .identifier) as? String ?? $0.accessibilityIdentifier?()) == "AlcoveExtensionUserScripts-" + id }
+        }
+        func modern(_ node: AnyObject, _ property: String) -> Any? {
+            let selector=NSSelectorFromString(property)
+            guard let object=node as? NSObject,object.responds(to:selector) else { return nil }
+            return object.perform(selector)?.takeUnretainedValue()
+        }
+        func treeSummary(in window: NSWindow?) -> String {
+            guard let window,let root=window.contentView else { return "window or content missing" }
+            let ax=elements(root)
+            let nodes=ax.prefix(40).map { node in
+                let identifier=attribute(node,.identifier) ?? modern(node,"accessibilityIdentifier")
+                let role=attribute(node,.role) ?? modern(node,"accessibilityRole")
+                let title=attribute(node,.title) ?? modern(node,"accessibilityTitle") ?? modern(node,"accessibilityLabel")
+                return "type=\(String(describing:type(of:node))) id=\(String(describing:identifier).prefix(100)) role=\(String(describing:role).prefix(60)) title=\(String(describing:title).prefix(100))"
+            }
+            var views:[String]=[]
+            func walk(_ view:NSView) {
+                guard views.count<30 else { return }
+                views.append("\(String(describing:type(of:view))) frame=\(view.frame) subviews=\(view.subviews.count) axChildren=\((modern(view,"accessibilityChildren") as? [Any])?.count ?? -1)")
+                view.subviews.forEach(walk)
+            }
+            walk(root)
+            return "active=\(NSApp.isActive) key=\(NSApp.keyWindow?.windowNumber ?? -1) manager=\(window.windowNumber) visible=\(window.isVisible) frame=\(window.frame) axCount=\(ax.count) AX=[\(nodes.joined(separator:" | "))] VIEWS=[\(views.joined(separator:" | "))]"
         }
         func value(_ node: AnyObject?) -> Int? {
             guard let node else { return nil }
@@ -98,24 +125,27 @@ import BrowserCore
         let controller = BrowserNativeExtensionManagerWindow(model: fixture.model, sourceWindow: source, closed: {})
         defer { controller.close() }
         controller.surface(); NSApp.activate(ignoringOtherApps: true)
-        try await wait { toggle(in: controller.window) != nil }
+        print("TRACE: manager before checkbox lookup entries=\(fixture.model.catalog?.entries.count ?? -1) available=\(fixture.model.catalog?.entries.first?.userScriptsAvailable ?? false) busy=\(fixture.model.busy) closed=\(fixture.model.isClosed) queued=\(fixture.queue.count) loads=\(fixture.loads)")
+        try await wait("initial checkbox lookup", diagnostics: {
+            "entries=\(fixture.model.catalog?.entries.count ?? -1) available=\(fixture.model.catalog?.entries.first?.userScriptsAvailable ?? false) busy=\(fixture.model.busy) closed=\(fixture.model.isClosed) error=\(String(describing:fixture.model.errorMessage)) \(treeSummary(in:controller.window))"
+        }) { toggle(in: controller.window) != nil }
         check(value(toggle(in: controller.window)) == 0 && fixture.mutations.isEmpty,
               "The actual native manager shows available user-script access off without auto-enabling it")
         fixture.deferCatalog = true
-        press(toggle(in: controller.window)); try await wait { fixture.model.busy }; fixture.flush()
+        press(toggle(in: controller.window)); try await wait("checkbox action starts mutation", diagnostics: { treeSummary(in:controller.window) }) { fixture.model.busy }; fixture.flush()
         check(fixture.mutations == [.setUserScripts(id, true)] && fixture.model.catalog == off,
               "Pressing the real opt-in control dispatches one original-profile grant without claiming changed access")
         fixture.mutationReply?(.success(())); fixture.flush()
         check(fixture.loads == 2 && fixture.model.busy && fixture.model.catalog == off,
               "The native control waits for refreshed registry state after acknowledgement")
         fixture.catalogReply?(.success(on))
-        try await wait { value(toggle(in: controller.window)) == 1 && !fixture.model.busy }
+        try await wait("refreshed checkbox enabled state", diagnostics: { "catalogAllowed=\(fixture.model.catalog?.entries.first?.userScripts ?? false) busy=\(fixture.model.busy) \(treeSummary(in:controller.window))" }) { value(toggle(in: controller.window)) == 1 && !fixture.model.busy }
         check(fixture.model.catalog == on, "The actual native checkbox reflects the refreshed enabled state")
-        press(toggle(in: controller.window)); try await wait { fixture.model.busy }; fixture.flush()
+        press(toggle(in: controller.window)); try await wait("checkbox action starts mutation", diagnostics: { treeSummary(in:controller.window) }) { fixture.model.busy }; fixture.flush()
         check(fixture.mutations == [.setUserScripts(id, true), .setUserScripts(id, false)],
               "Pressing the same real control explicitly revokes user-script access")
         fixture.mutationReply?(.success(())); fixture.flush(); fixture.catalogReply?(.success(off))
-        try await wait { value(toggle(in: controller.window)) == 0 && !fixture.model.busy }
+        try await wait("refreshed checkbox revoked state", diagnostics: { "catalogAllowed=\(fixture.model.catalog?.entries.first?.userScripts ?? false) busy=\(fixture.model.busy) \(treeSummary(in:controller.window))" }) { value(toggle(in: controller.window)) == 0 && !fixture.model.busy }
         check(fixture.model.catalog == off, "Refreshed native state confirms the revoked permission")
         controller.close()
         let unavailable = Fixture(try catalog(available: false)); unavailable.start()
@@ -130,7 +160,7 @@ import BrowserCore
         let policy = Fixture(try catalog(modifiable: false)); policy.start()
         let policyWindow = BrowserNativeExtensionManagerWindow(model: policy.model, sourceWindow: source, closed: {})
         defer { policyWindow.close() }; policyWindow.surface()
-        try await wait { toggle(in: policyWindow.window) != nil }
+        try await wait("policy checkbox lookup", diagnostics: { treeSummary(in:policyWindow.window) }) { toggle(in: policyWindow.window) != nil }
         press(toggle(in: policyWindow.window)); policy.flush()
         check(!policy.model.canChangeUserScripts(policy.catalog.entries[0]) && policy.mutations.isEmpty,
               "The actual policy-disabled user-script control cannot modify the extension")
