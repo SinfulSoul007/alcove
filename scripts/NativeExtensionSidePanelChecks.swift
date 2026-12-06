@@ -112,6 +112,10 @@ private struct SidePanelFixturePane:NSViewRepresentable {
                 print("SIDE_PANEL_TOOLBAR_DIAGNOSTIC "+String(data:json,encoding:.utf8)!)
             }
             diagnoseToolbar("immediately-after-replacement")
+            // Detachment is synchronous; allow Cocoa's deferred references to
+            // drain before asserting destruction of the removed NSButton.
+            await settle()
+            diagnoseToolbar("after-actor-yield")
             check(originalToolbar.button==nil && resolver.resolve(owner:window) === activePage,"Actual toolbar replacement leaves the stable window-root source available")
             activePage=SidePanelActivePage(url)
             check(refresh() && model.resource === originalResource && renewals==0,"New active tab with the same URL keeps its actual panel after toolbar replacement")
@@ -119,8 +123,6 @@ private struct SidePanelFixturePane:NSViewRepresentable {
             check(refresh() && model.resource != nil && model.resource !== originalResource && renewals==1,"New active tab with different options renews its actual panel after toolbar replacement")
             activePage=SidePanelActivePage(nil)
             check(refresh() && model.resource==nil,"New active tab disabling its panel closes the actual model after toolbar replacement")
-            await settle()
-            diagnoseToolbar("after-actor-yield")
             stableRootAnchor.removeFromSuperview();replacementToolbar.removeFromSuperview()
         }
         do {

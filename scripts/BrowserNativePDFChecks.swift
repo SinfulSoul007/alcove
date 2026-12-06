@@ -20,7 +20,9 @@ private final class PDFStageTrace: @unchecked Sendable {
 }
 
 /// The real menu, stored-page wrapper, controller and Save panel run here.
-/// Only the vendor PDF callback and accepted-file writer are controlled.
+/// Vendor PDF callbacks and the accepted-file writer are controlled. Actual
+/// panels cover display/cancel/revocation; acceptance uses the controller's
+/// existing controlled chooser boundary, never a fabricated native user click.
 @MainActor private final class PDFBoundaryPage: BrowserPageBackend {
     let engine = BrowserPageEngine.chromium
     let view = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
@@ -215,25 +217,39 @@ private final class PDFStageTrace: @unchecked Sendable {
         guard newHost.bind(presentation, ownerID: UUID()) else { throw CocoaError(.userCancelled) }
         check(try await settle({ normal.window.attachedSheet == nil }) && writes.isEmpty,
               "Actual native-host remount notification dismisses the old Save panel without a source event")
+        // NSSavePanel.ok(_:) cannot be invoked programmatically on macOS 10.15+.
+        // Keep the actual-panel checks above, then control destination consent
+        // through the existing chooser seam to test host authorization and IO.
+        // https://developer.apple.com/documentation/appkit/nssavepanel/ok(_:)
+        var choiceWindows: [ObjectIdentifier] = []
+        var choiceNames: [String] = []
+        var chooseReplies: [@MainActor (URL?) -> Void] = []
+        app.nativePDFExports = BrowserNativePDFExportController(output: output, choose: { window, name, reply in
+            trace.mark("controlled-chooser.enter")
+            choiceWindows.append(ObjectIdentifier(window)); choiceNames.append(name); chooseReplies.append(reply)
+            return { trace.mark("controlled-chooser.dismiss") }
+        })
         trace.mark("accepted-export.dispatch.before")
         app.exportPDF()
         trace.mark("accepted-export.dispatch.after requests=\(source.page.requests.count)")
         trace.mark("accepted-export.reply.before")
         source.page.pending?(.success(document))
         trace.mark("accepted-export.reply.after")
-        guard try await settle({ normal.window.attachedSheet is NSSavePanel }), let acceptedPanel = normal.window.attachedSheet as? NSSavePanel else { throw CocoaError(.userCancelled) }
-        trace.mark("accepted-panel.directory.before")
-        acceptedPanel.directoryURL = root
-        trace.mark("accepted-panel.directory.after")
-        trace.mark("accepted-panel.name.before")
-        acceptedPanel.nameFieldStringValue = "accepted.pdf"
-        trace.mark("accepted-panel.name.after")
-        trace.mark("accepted-panel.ok.before")
-        acceptedPanel.ok(nil)
-        trace.mark("accepted-panel.ok.after")
+        guard try await settle({ chooseReplies.count == 1 }) else { throw CocoaError(.userCancelled) }
+        let revokedChoice = chooseReplies[0]
+        source.replaceDocument(); revokedChoice(root.appendingPathComponent("revoked.pdf"))
+        check(writes.isEmpty && !app.nativePDFExports.isBusy(in: normal.window),
+              "A delayed controlled destination choice cannot commit a revoked source document")
+        app.exportPDF(); source.page.pending?(.success(document))
+        guard try await settle({ chooseReplies.count == 2 }) else { throw CocoaError(.userCancelled) }
+        check(choiceWindows == [ObjectIdentifier(normal.window), ObjectIdentifier(normal.window)] && choiceNames.allSatisfy({ $0.hasSuffix(".pdf") }) && normal.window.attachedSheet == nil,
+              "Controlled destination consent receives the original source window and PDF filename")
+        trace.mark("controlled-acceptance.before")
+        chooseReplies[1](root.appendingPathComponent("accepted.pdf"))
+        trace.mark("controlled-acceptance.after")
         guard try await settle({ writes.count == 1 }) else { throw CocoaError(.userCancelled) }
         check(writes[0].0 == bytes && writes[0].1 == root.appendingPathComponent("accepted.pdf"),
-              "Only explicit native Save acceptance commits the frozen bytes to that chosen file")
+              "Controlled chooser acceptance commits the frozen bytes only to its supplied destination")
         check(output.pendingWriteCount == 1 && output.pendingOutputCount == 1, "An accepted PDF participates in the existing Quit drain")
         var drained: Bool?
         output.waitForPendingOutput { drained = $0 }

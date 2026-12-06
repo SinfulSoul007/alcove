@@ -14,7 +14,7 @@ on:
       page_command:
         description: Focus one native page command; all runs every page-command fixture
         type: choice
-        options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, browser-local-file-open-test, browser-local-file-acceptance-test, stored-page-source-test, browser-native-reader-test]
+        options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, browser-local-file-open-test, browser-local-file-acceptance-test, stored-page-source-test, browser-native-reader-test, browser-native-pdf-test, browser-native-easel-capture-test, native-extension-sidepanel-test]
         default: all
       motion_geometry:
         description: Collect read-only viewport and compositor geometry during sidebar checks
@@ -687,6 +687,11 @@ jobs:
         run: |
           set -o pipefail
           bash scripts/build.sh reader-mode-test 2>&1 | tee .build/chromium-sprint-evidence/reader-regression.log
+      - name: Verify existing WebKit capture and publication
+        if: matrix.mode == 'browser-native-easel-capture-test'
+        run: |
+          set -o pipefail
+          bash scripts/build.sh easel-static-capture-test 2>&1 | tee .build/chromium-sprint-evidence/capture-regression.log
       - name: Verify inputs stayed unchanged
         if: always()
         run: |
