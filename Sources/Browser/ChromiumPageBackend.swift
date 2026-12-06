@@ -112,6 +112,17 @@ import BrowserCore
             self.findNeedsReset = false; tab.stopFinding()
         }
     }
+    var canPrintPage: Bool {
+        !EngineNativeEvents.isDelivering && ownedTab(presentation: true) != nil
+    }
+    @discardableResult func printPage(expectedContext: PageContext,
+                                      validating: @MainActor () -> Bool) -> Bool {
+        guard !EngineNativeEvents.isDelivering, expectedContext == context,
+              let tab = ownedTab(presentation: true), validating() else { return false }
+        // Pinned Chromium IDC_PRINT. The public exact-tab selector performs
+        // native print policy/dialog checks; no SDK read follows the model fence.
+        return tab.executeChromeCommand(35003)
+    }
     func markTabAudioChanged() { tabAudioRevision &+= 1; tabAudioNeedsRefresh = true }
     func refreshTabAudioState() {
         let revision = tabAudioRevision

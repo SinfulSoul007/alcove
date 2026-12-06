@@ -209,6 +209,30 @@ private enum PrintCheckError: Error { case missingWindow, missingMenu, focusTime
         check(privateSource.page.requests.count == before && normal.store.views.isEmpty && privateEntry.store.views.isEmpty &&
               normal.store.namedDataStores.isEmpty && privateEntry.store.privateDataStore == nil,
               "Document commands create no fallback WebKit page, website store, or fabricated print export")
+        let overlays: [(String, @MainActor (Bool) -> Void)] = [
+            ("command palette", { privateEntry.store.commandVisible = $0 }),
+            ("onboarding", { privateEntry.store.onboardingVisible = $0 }),
+            ("browser panel", { privateEntry.store.presentedPanel = $0 ? .library : nil }),
+        ]
+        for (label, show) in overlays {
+            let beforeOverlay = privateSource.page.requests.count
+            show(true)
+            check(!app.validateMenuItem(printItem), "An open \(label) disables native Print")
+            printAction("overlay " + label)
+            check(privateSource.page.requests.count == beforeOverlay && privateSource.page.view.window === privateEntry.window,
+                  "Direct Print is blocked while the \(label) covers a still-mounted native page")
+            show(false)
+        }
+        let beforeOverlayReentry = privateSource.page.requests.count
+        privateSource.page.beforePrint = { privateEntry.store.commandVisible = true }
+        printAction("overlay-reentry")
+        check(privateSource.page.requests.count == beforeOverlayReentry,
+              "Final native Print authorization rejects an overlay opened during SDK resolution")
+        privateEntry.store.commandVisible = false
+        let beforeRestored = privateSource.page.requests.count
+        printAction("overlays-dismissed")
+        check(app.validateMenuItem(printItem) && privateSource.page.requests.count == beforeRestored + 1,
+              "Dismissing overlays restores Print for the same mounted native page")
         stage("all-assertions-completed")
         print("\(checks) native Print checks, \(failures) failures")
         return failures == 0 ? 0 : 1

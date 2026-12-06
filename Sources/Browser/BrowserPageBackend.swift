@@ -21,6 +21,10 @@ enum BrowserNativeURLPolicy {
     var tabAudioState: (audible: Bool, muted: Bool)? { get }
     @discardableResult func setTabMuted(_ muted: Bool, expectedContext: PageContext,
                                        validating: @MainActor () -> Bool) -> Bool
+    /// Host ownership/readiness only; native policy is checked when Print runs.
+    var canPrintPage: Bool { get }
+    @discardableResult func printPage(expectedContext: PageContext,
+                                      validating: @MainActor () -> Bool) -> Bool
     var nativeView: NSView? { get }
     /// Exact physical document identity; nil when native Find is unavailable.
     var findDocumentID: UUID? { get }
@@ -39,6 +43,9 @@ enum BrowserNativeURLPolicy {
 }
 
 extension BrowserPageBackend {
+    var canPrintPage: Bool { false }
+    @discardableResult func printPage(expectedContext: PageContext,
+                                      validating: @MainActor () -> Bool) -> Bool { false }
     var tabAudioState: (audible: Bool, muted: Bool)? { nil }
     @discardableResult func setTabMuted(_ muted: Bool, expectedContext: PageContext,
                                        validating: @MainActor () -> Bool) -> Bool { false }

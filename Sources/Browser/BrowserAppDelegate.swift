@@ -141,6 +141,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return true
     }
     func performPageOutput(_ command: PageOutputCommand, in window: NSWindow?) {
+        if pageEngine == .chromium, case .printPage = command {
+            guard let target = nativePrintTarget(in: window) else { return }
+            _ = target.backend.printPage(expectedContext: target.context, validating: target.isCurrent)
+            return
+        }
         guard let target = outputTarget(in: window) else { return }
         if deferFullscreenCommand(in: window, documentBound: true, perform: { [weak self, weak window = target.window] in
             self?.performPageOutput(command, in: window)
@@ -727,6 +732,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         let outputActions: Set<Selector> = [#selector(printPage), #selector(exportPDF), #selector(savePage)]
         if let action = menuItem.action, outputActions.contains(action) {
+            if pageEngine == .chromium, action == #selector(printPage) {
+                menuItem.title = "Print…"
+                return nativePrintTarget(in: activeBrowserWindow) != nil
+            }
             guard let target = outputTarget(in: activeBrowserWindow) else { return false }
             let reading = target.store.readerSession(for: target.web) != nil
             if action == #selector(printPage) { menuItem.title = reading ? "Print Original Page…" : "Print…" }
