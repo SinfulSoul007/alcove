@@ -141,11 +141,16 @@ import BrowserCore
         try await wait("initial checkbox lookup", diagnostics: {
             "entries=\(fixture.model.catalog?.entries.count ?? -1) available=\(fixture.model.catalog?.entries.first?.userScriptsAvailable ?? false) busy=\(fixture.model.busy) closed=\(fixture.model.isClosed) error=\(String(describing:fixture.model.errorMessage)) \(treeSummary(in:controller.window))"
         }) { toggle(in: controller.window) != nil }
-        check(value(toggle(in: controller.window)) == 0 && fixture.mutations.isEmpty,
+        guard let permissionControl=toggle(in:controller.window) else{throw CocoaError(.userCancelled)}
+        check((permissionControl as? NSButton)?.title == "Allow user scripts" &&
+              modern(permissionControl,"accessibilityLabel") as? String == "Allow user scripts" &&
+              modern(permissionControl,"accessibilityRole") as? String == NSAccessibility.Role.checkBox.rawValue,
+              "The real permission checkbox exposes its native title, accessible label and checkbox role")
+        check(value(permissionControl) == 0 && fixture.mutations.isEmpty,
               "The actual native manager shows available user-script access off without auto-enabling it")
         fixture.deferCatalog = true
         press(toggle(in: controller.window)); try await wait("checkbox action starts mutation", diagnostics: { treeSummary(in:controller.window) }) { fixture.model.busy }; fixture.flush()
-        check(fixture.mutations == [.setUserScripts(id, true)] && fixture.model.catalog == off,
+        check(fixture.mutations == [.setUserScripts(id, true)] && fixture.model.catalog == off && value(toggle(in:controller.window)) == 0,
               "Pressing the real opt-in control dispatches one original-profile grant without claiming changed access")
         fixture.mutationReply?(.success(())); fixture.flush()
         check(fixture.loads == 2 && fixture.model.busy && fixture.model.catalog == off,

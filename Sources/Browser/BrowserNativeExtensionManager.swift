@@ -263,9 +263,9 @@ private struct NativeExtensionManagerView:View {
                             }
                             if entry.userScriptsAvailable {
                                 VStack(alignment:.leading,spacing:4){
-                                    Toggle("Allow user scripts",isOn:Binding(get:{entry.userScripts},set:{model.perform(.setUserScripts(entry.id,$0))}))
-                                        .toggleStyle(.checkbox).disabled(!model.canChangeUserScripts(entry))
-                                        .accessibilityIdentifier("AlcoveExtensionUserScripts-"+entry.id)
+                                    NativeExtensionUserScriptsCheckbox(extensionID:entry.id,allowed:entry.userScripts,
+                                        enabled:model.canChangeUserScripts(entry),request:{model.perform(.setUserScripts(entry.id,$0))})
+                                        .fixedSize(horizontal:false,vertical:true)
                                     Text("Let this extension run scripts you add to it.").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
@@ -284,5 +284,40 @@ private struct NativeExtensionManagerView:View {
                 }
             }
         }.padding(20).frame(minWidth:520,minHeight:350)
+    }
+}
+
+/// Keep this permission control's native identity, label and action explicit.
+/// The registry remains authoritative while its asynchronous mutation runs.
+private struct NativeExtensionUserScriptsCheckbox:NSViewRepresentable {
+    let extensionID:String,allowed:Bool,enabled:Bool
+    let request:(Bool)->Void
+    @MainActor final class Coordinator:NSObject {
+        var allowed=false,enabled=false
+        var request:(Bool)->Void
+        init(request:@escaping (Bool)->Void){self.request=request}
+        @objc func changed(_ button:NSButton){
+            let requested=button.state == .on
+            button.state=allowed ? .on:.off
+            guard enabled else{return}
+            request(requested)
+        }
+    }
+    func makeCoordinator()->Coordinator{Coordinator(request:request)}
+    func makeNSView(context:Context)->NSButton {
+        let button=NSButton(checkboxWithTitle:"Allow user scripts",target:context.coordinator,action:#selector(Coordinator.changed(_:)))
+        button.setAccessibilityElement(true)
+        button.setAccessibilityRole(.checkBox)
+        button.setAccessibilityLabel("Allow user scripts")
+        return button
+    }
+    func updateNSView(_ button:NSButton,context:Context){
+        let identifier="AlcoveExtensionUserScripts-"+extensionID
+        button.identifier=NSUserInterfaceItemIdentifier(identifier)
+        button.setAccessibilityIdentifier(identifier)
+        button.state=allowed ? .on:.off
+        button.isEnabled=enabled
+        context.coordinator.allowed=allowed;context.coordinator.enabled=enabled
+        context.coordinator.request=request
     }
 }
