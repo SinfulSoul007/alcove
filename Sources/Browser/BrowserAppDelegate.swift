@@ -47,15 +47,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let pageEngine: BrowserPageEngine
     let primaryWindows: (any BrowserPrimaryWindowProviding)?
     let makePrimaryStore: @MainActor (Bool, BrowserPageEngine) -> BrowserStore
+    let makeOpenFilePanel: @MainActor () -> NSOpenPanel
     var lastPrimaryWindowError: Error?
     private var fullscreenWindowCloseRequests: [ObjectIdentifier: UUID] = [:]
     override convenience init() { self.init(pageOutput: PageOutputCoordinator()) }
     init(pageOutput: PageOutputCoordinator? = nil, quitPresenter: PageOutputQuitPresenter? = nil,
          primaryWindows: (any BrowserPrimaryWindowProviding)? = nil,
+         makeOpenFilePanel: @escaping @MainActor () -> NSOpenPanel = { NSOpenPanel() },
          makeStore: (@MainActor (Bool, BrowserPageEngine) -> BrowserStore)? = nil) {
         let resolvedOutput = pageOutput ?? PageOutputCoordinator()
         self.pageOutput = resolvedOutput
         self.primaryWindows = primaryWindows; pageEngine = primaryWindows?.engine ?? .webKit
+        self.makeOpenFilePanel = makeOpenFilePanel
         updates = UpdateController(installedTag: Bundle.main.object(forInfoDictionaryKey: "AlcoveReleaseTag") as? String ?? "unknown", product: pageEngine == .chromium ? .chromiumPreview : .webKit)
         makePrimaryStore = makeStore ?? { BrowserStore(isPrivate: $0, pageEngine: $1) }
         outputTermination = PageOutputTermination(output: resolvedOutput, presenter: quitPresenter ?? PageOutputNative().quitPresenter)
