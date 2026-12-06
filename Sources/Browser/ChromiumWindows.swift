@@ -30,6 +30,7 @@ extension ArdiaCoreTab {
     var shouldClose: (@MainActor (NSWindow) -> Bool)?
     var didChangeNativeState: (@MainActor () -> Void)?
     var developerToolsChanged:(@MainActor(ArdiaCoreTab)->Void)?
+    var autofillPromptReceived:(@MainActor([String:Any],ArdiaCoreTab)->Void)?
     private(set) var lastActivatedTab: ArdiaCoreTab?
     private(set) var requestedShowActive: Bool?
     func consumeShowRequest() -> Bool? {
@@ -104,6 +105,10 @@ extension ArdiaCoreTab {
         // activeProfile before treating it as physical window activation.
         lastActivatedTab = tab
         eventHandler?(.activated(tab)); didChangeNativeState?()
+    }
+    func window(_ window:ArdiaCoreWindow,autofillPrompt prompt:[String:Any],for tab:ArdiaCoreTab) {
+        guard window === owner,!isClosed else{return}
+        EngineNativeEvents.perform { autofillPromptReceived?(prompt,tab) }
     }
     func window(_ window:ArdiaCoreWindow,devToolsDidChangeFor tab:ArdiaCoreTab,view:NSView?) {
         guard window === owner,!isClosed else{return}

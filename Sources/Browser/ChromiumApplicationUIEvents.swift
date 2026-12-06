@@ -8,7 +8,9 @@ import BrowserCore
 /// or unqualified URL/profile routing are supplied by this integration layer.
 @MainActor final class ChromiumApplicationUIEvents: NSObject, @preconcurrency ArdiaCoreEngineDelegate, ChromiumApplicationRunLoopObserving {
     let ui: BrowserApplicationUI
+    private let casts: ChromiumCastDialogs
     private let permissions: ChromiumPermissionRequests
+    private let deviceChoosers: ChromiumDeviceChoosers
     private let extensionConsent: ChromiumExtensionConsent
     private let services: any ArdiaCoreEngineDelegate
     init(runtime: ChromiumApplicationRuntime,
@@ -32,6 +34,12 @@ import BrowserCore
         permissions = ChromiumPermissionRequests(runtime:runtime,locate:{ [weak ui] page in
             (ui?.host?.primaryWindows as? ChromiumPrimaryWindows)?.permissionLocator(for:page)
         })
+        deviceChoosers = ChromiumDeviceChoosers(runtime:runtime,locate:{ [weak ui] page in
+            (ui?.host?.primaryWindows as? ChromiumPrimaryWindows)?.permissionLocator(for:page)
+        })
+        casts = ChromiumCastDialogs(runtime:runtime,locate:{ [weak ui] page in
+            (ui?.host?.primaryWindows as? ChromiumPrimaryWindows)?.permissionLocator(for:page)
+        })
         extensionConsent = ChromiumExtensionConsent(runtime:runtime,locate:{ [weak ui] profile,page in
             (ui?.host?.primaryWindows as? ChromiumPrimaryWindows)?.extensionConsentLocator(for:page,profile:profile)
         })
@@ -39,10 +47,10 @@ import BrowserCore
         super.init()
     }
     func engineDidStart() { ui.engineDidStart(); services.engineDidStart() }
-    func engineWillShutDown() { permissions.stop(); extensionConsent.stop(); ui.engineWillShutDown(); services.engineWillShutDown() }
+    func engineWillShutDown() { deviceChoosers.stop(); casts.stop(); permissions.stop(); extensionConsent.stop(); ui.engineWillShutDown(); services.engineWillShutDown() }
     func engineQuitCancelled() { ui.engineQuitCancelled(); services.engineQuitCancelled() }
     func engineRunReturned() {
-        permissions.stop(); extensionConsent.stop(); ui.engineRunReturned()
+        deviceChoosers.stop(); casts.stop(); permissions.stop(); extensionConsent.stop(); ui.engineRunReturned()
         (services as? any ChromiumApplicationRunLoopObserving)?.engineRunReturned()
     }
     func engineWindowForNewBrowser(of profile: ArdiaCoreProfile, type: String) -> ArdiaCoreWindow? {
@@ -79,10 +87,10 @@ import BrowserCore
         services.engine(engine, extensionInstallFailed: message, tab: tab)
     }
     func engine(_ engine: ArdiaCoreEngine, deviceChooser chooser: [String:Any], tab: ArdiaCoreTab) {
-        services.engine(engine, deviceChooser: chooser, tab: tab)
+        deviceChoosers.receive(chooser,tab:tab,engine:engine)
     }
     func engine(_ engine: ArdiaCoreEngine, castDialog dialog: [String:Any], tab: ArdiaCoreTab) {
-        services.engine(engine, castDialog: dialog, tab: tab)
+        casts.receive(dialog,tab:tab)
     }
     func engine(_ engine: ArdiaCoreEngine, castRoutes routes: [[String:String]], profile: ArdiaCoreProfile) {
         services.engine(engine, castRoutes: routes, profile: profile)

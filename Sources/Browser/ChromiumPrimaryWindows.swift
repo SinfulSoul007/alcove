@@ -21,6 +21,9 @@ import BrowserCore
     }
     let engine = BrowserPageEngine.chromium
     private let runtime: ChromiumApplicationRuntime
+    private lazy var autofillPrompts = ChromiumAutofillPrompts(runtime:runtime,locate:{ [weak self] page in
+        self?.permissionLocator(for:page)
+    })
     private let profiles: BrowserProfileBindings
     private let profileRuntime: ChromiumProfileBindingsRuntime
     private struct Reserved {
@@ -253,10 +256,12 @@ import BrowserCore
                   !entry.confirmedClosed, let source = entry.store.pageSource as? ChromiumStoredPages,
                   let attachment = entry.store.pageSourceAttachmentID,
                   let ticket = source.permissionTicket(for:page,ownerID:entry.runtime.session.pageBackendOwnerID) else { continue }
+            let identity = BrowserPagePresentationIdentity(source:ObjectIdentifier(source),attachment:attachment,binding:ticket.binding)
+            guard let originalMount = NativePageHost.cachedPermissionLease(identity:identity,window:window) else { continue }
             let writerID = ObjectIdentifier(entry.store.metadataWriter)
             return { [weak self,weak entry,weak source,weak page,weak window] in
                 guard let self,let entry,let source,let page,let window,
-                      !EngineNativeEvents.isDelivering, self.entries[window] === entry,
+                      !EngineNativeEvents.isDelivering, self.entries[window] === entry, originalMount.isCurrent(),
                       source.permissionPage(ticket) === page, let profile = page.profile, !profile.destroyed,
                       profileScope.map({ $0.matches(page:profile,storeIsPrivate:entry.store.isPrivate,pageIsPrivate:profile.offTheRecord,destroyed:profile.destroyed) }) ?? true else { return nil }
                 let document = page.committedDocumentCount, store = entry.store
@@ -282,7 +287,7 @@ import BrowserCore
                     // End on the original cached document/model/owner identity.
                     return authorized && ObjectIdentifier(store.metadataWriter) == writerID &&
                         source.permissionTicketIsCurrent(ticket,page:page) &&
-                        (profileScope == nil || store.metadataWriter.profiles.first(where:{$0.id == ticket.binding.context.profileID})?.name == profileName) && !self.stopped &&
+                        (profileScope == nil || store.metadataWriter.profiles.first(where:{$0.id == ticket.binding.context.profileID})?.name == profileName) && originalMount.isCurrent() && !self.stopped &&
                         self.runtime.application.engineIsReady && self.entries[window] === entry &&
                         !entry.confirmedClosed && entry.runtime.session.phase == .open
                 }
@@ -327,6 +332,10 @@ import BrowserCore
             contentRect: NSRect(x: 0, y: 0, width: compact ? 760 : 1260, height: compact ? 600 : 820))
         let window = native.window, entry = Entry(runtime: native, store: store, callbacks: callbacks)
         entries[window] = entry
+        native.session.surface.autofillPromptReceived = { [weak self,weak owner = native.session.surface.owner] payload,page in
+            guard let owner else{return}
+            self?.autofillPrompts.receive(payload,tab:page,window:owner)
+        }
         store.nativeExtensionControls=extensionControls
         native.session.surface.shouldClose = { [weak self, weak entry] window in
             guard let self, let entry, self.entries[window] === entry, !entry.confirmedClosed else { return false }
@@ -409,10 +418,12 @@ import BrowserCore
         entry.runtime.session.surface.shouldClose = nil
         entry.retryAttachment = nil
         entry.runtime.session.surface.developerToolsChanged=nil
+        entry.runtime.session.surface.autofillPromptReceived=nil
         entry.presentation?.unmount(); entry.presentation = nil
     }
     func shutdown() {
         guard !stopped else { return }; stopped = true
+        autofillPrompts.stop()
         extensionSidePanels.stop()
         extensionControls.stop()
         extensionManagers.stop()

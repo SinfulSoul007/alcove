@@ -315,7 +315,13 @@ def main():
     info.update(CFBundleExecutable='AlcoveChromiumPreview', CFBundleIdentifier='dev.openbrowser.chromium-preview',
                 CFBundleName='Alcove Chromium Preview', CFBundleDisplayName='Alcove Chromium Preview',
                 NSPrincipalClass='BrowserCrApplication', AlcoveChromiumEngineSource=SOURCE,
-                AlcovePreviewRuntimeQualified=False, AlcoveUpdateProduct='dev.openbrowser.chromium-preview')
+                AlcovePreviewRuntimeQualified=False, AlcoveUpdateProduct='dev.openbrowser.chromium-preview',
+                NSBluetoothAlwaysUsageDescription='Websites can request a Bluetooth device. Alcove lets you choose the device before connecting.',
+                NSLocalNetworkUsageDescription='Alcove uses the local network to find casting devices and connect websites to devices you choose.',
+                NSBonjourServices=['_googlecast._tcp'],
+                NSLocationUsageDescription='Websites can request your location. Alcove asks before sharing it.',
+                NSLocationWhenInUseUsageDescription='Websites can request your location. Alcove asks before sharing it.',
+                NSAudioCaptureUsageDescription='Websites you share a tab, window or screen with may request its audio.')
     info.pop('CFBundleIconFile', None)
     (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info, sort_keys=True))
     (app_resources / 'Chromium-preview-inputs.json').write_text(json.dumps({

@@ -201,6 +201,14 @@ import BrowserCore
         }
         return true
     }
+    var canShowCastDialog:Bool {
+        !EngineNativeEvents.isDelivering && ownedTab(presentation:true) != nil
+    }
+    @discardableResult func showCastDialog(expectedContext:PageContext,validating:@MainActor()->Bool)->Bool {
+        guard !EngineNativeEvents.isDelivering,expectedContext==context,
+              let tab=ownedTab(presentation:true),validating() else{return false}
+        return tab.showCastDialog()
+    }
     var canShowDeveloperTools:Bool {
         !EngineNativeEvents.isDelivering && ownedTab(presentation:true) != nil
     }

@@ -73,8 +73,9 @@ import BrowserCore
         } catch { enqueue(engine: engine) { $0.runtime?.reportUIStartupFailure(error) } }
     }
     func engine(_ engine: ArdiaCoreEngine, castRoutes routes: [[String: String]], profile: ArdiaCoreProfile) {
-        guard !routes.isEmpty else { return }
-        enqueue(engine: engine) { $0.report("Chromium is managing active cast routes. Alcove’s casting controls are unavailable in this preview.") }
+        // Dialog-bound casting controls are owned by application UIEvents.
+        // Preserve service callback composition without an obsolete warning;
+        // this fallback does not provide a profile-global route manager.
     }
     func engine(_ engine: ArdiaCoreEngine, extensionSidePanel panel: [String: Any], tab: ArdiaCoreTab) {
         guard panel["open"] as? Bool == true else { return }

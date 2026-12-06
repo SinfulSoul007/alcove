@@ -42,6 +42,8 @@ enum BrowserNativeURLPolicy {
     @discardableResult func capturePagePNG(expectedDocument: UUID, expectedContext: PageContext,
         validating: @escaping @MainActor () -> Bool,
         completion: @escaping @MainActor (Result<Data, BrowserPageCaptureFailure>) -> Void) -> Bool
+    var canShowCastDialog:Bool { get }
+    @discardableResult func showCastDialog(expectedContext:PageContext,validating:@MainActor()->Bool)->Bool
     var canShowDeveloperTools:Bool { get }
     @discardableResult func performDeveloperTools(_ command:BrowserDeveloperToolsCommand,expectedContext:PageContext,
                                                    validating:@MainActor()->Bool)->Bool
@@ -63,6 +65,8 @@ enum BrowserNativeURLPolicy {
 }
 
 extension BrowserPageBackend {
+    var canShowCastDialog:Bool { false }
+    @discardableResult func showCastDialog(expectedContext:PageContext,validating:@MainActor()->Bool)->Bool { false }
     var canShowDeveloperTools:Bool { false }
     @discardableResult func performDeveloperTools(_ command:BrowserDeveloperToolsCommand,expectedContext:PageContext,
                                                    validating:@MainActor()->Bool)->Bool { false }

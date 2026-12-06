@@ -125,6 +125,36 @@ run_original_ublock_installation_checks() {
     if [[ -n "${ALCOVE_UBLOCK_RELEASE_ARCHIVE:-}" ]]; then "$MANUAL/original-ublock-installation-checks" "$ALCOVE_UBLOCK_RELEASE_ARCHIVE"; else "$MANUAL/original-ublock-installation-checks"; fi
 }
 if [[ "${1:-}" == "original-ublock-installation-test" ]]; then run_original_ublock_installation_checks; exit; fi
+run_device_chooser_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineDeviceChooserChecks.swift -o "$MANUAL/device-chooser-core-checks"
+    "$MANUAL/device-chooser-core-checks"
+}
+if [[ "${1:-}" == "device-chooser-core-test" ]]; then run_device_chooser_core_checks; exit; fi
+run_autofill_prompt_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineAutofillPromptChecks.swift -o "$MANUAL/autofill-prompt-core-checks"
+    "$MANUAL/autofill-prompt-core-checks"
+}
+if [[ "${1:-}" == "autofill-prompt-core-test" ]]; then run_autofill_prompt_core_checks; exit; fi
+run_cast_dialog_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineCastDialogChecks.swift -o "$MANUAL/engine-cast-dialog-checks"
+    "$MANUAL/engine-cast-dialog-checks"
+}
+if [[ "${1:-}" == "engine-cast-dialog-test" ]]; then run_cast_dialog_core_checks; exit; fi
+if [[ "${1:-}" == "device-chooser-native-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserDeviceChooserPrompt.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserDeviceChooserChecks.swift -o "$MANUAL/device-chooser-native-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/device-chooser-native-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "autofill-prompt-native-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserAutofillPrompt.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserAutofillPromptChecks.swift -o "$MANUAL/autofill-prompt-native-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/autofill-prompt-native-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-cast-dialog-native-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserCastDialog.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserCastDialogNativeChecks.swift -o "$MANUAL/browser-cast-dialog-native-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-cast-dialog-native-checks"; fi
+    exit
+fi
 run_extension_options_policy_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionOptionsChecks.swift -o "$MANUAL/extension-options-policy-checks"
     "$MANUAL/extension-options-policy-checks"
@@ -178,6 +208,9 @@ if [[ "${1:-}" == "chromium-policy-test" ]]; then
     "$MANUAL/selected-local-file-url-checks" 2>&1 | tee "$evidence/selected-local-file-policy.log"
     run_chromium_downloads_core_checks 2>&1 | tee "$evidence/downloads-core.log"
     run_chromium_reader_article_checks 2>&1 | tee "$evidence/reader-article.log"
+    run_device_chooser_core_checks 2>&1 | tee "$evidence/device-chooser-core.log"
+    run_autofill_prompt_core_checks 2>&1 | tee "$evidence/autofill-prompt-core.log"
+    run_cast_dialog_core_checks 2>&1 | tee "$evidence/cast-dialog-core.log"
     run_extension_options_policy_checks 2>&1 | tee "$evidence/extension-options-policy.log"
     run_extension_management_core_checks 2>&1 | tee "$evidence/extension-management-core.log"
     run_developer_tools_geometry_checks 2>&1 | tee "$evidence/developer-tools-geometry.log"
@@ -1232,6 +1265,9 @@ if [[ "${1:-}" == "test" ]]; then
     run_live_media_deadline_checks
     run_chromium_downloads_core_checks
     run_chromium_reader_article_checks
+    run_device_chooser_core_checks
+    run_autofill_prompt_core_checks
+    run_cast_dialog_core_checks
     run_extension_options_policy_checks
     run_extension_management_core_checks
     run_developer_tools_geometry_checks

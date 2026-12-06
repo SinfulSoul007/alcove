@@ -742,6 +742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let view = submenu("View")
         add(view, "Reload", #selector(reload), "r"); add(view, "Toggle Sidebar", #selector(sidebar), "s")
         add(view, "Toggle Split View", #selector(split), "D"); add(view, "Pin / Unpin Tab", #selector(pin), "p", [.command, .shift])
+        if pageEngine == .chromium {add(view,"Cast…",#selector(showCastDialog),"")}
         add(view, "Show Reader", #selector(toggleReader), "")
         add(view, "Close Peek", #selector(closePeek), "\u{1b}", [])
         add(view, "Next Recent Tab", #selector(nextTab), "\t", .control); add(view, "Previous Recent Tab", #selector(previousTab), "\t", [.control, .shift])
@@ -774,6 +775,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if ExtensionManagerWindowController.active != nil || BrowserNativeExtensionManagerWindow.active != nil {
             return [#selector(closeTab),#selector(quit),#selector(about),#selector(manageExtensions)].contains(menuItem.action)
         }
+        if menuItem.action == #selector(showCastDialog) {return nativeCastTarget(in:activeBrowserWindow) != nil}
         if menuItem.action == #selector(manageExtensions) {return activeStore != nil}
         if [#selector(showDeveloperTools),#selector(showJavaScriptConsole),#selector(closeDeveloperTools)].contains(menuItem.action) {
             return nativeDeveloperToolsTarget(in:activeBrowserWindow) != nil
