@@ -12,8 +12,10 @@ enum ChromiumPreviewConfigurationError: LocalizedError {
     }
 }
 
-/// The preview has separate metadata, Keychain namespace (bundle identifier)
-/// and engine directories. Public Alcove profiles are never imported implicitly.
+/// The preview isolates metadata and engine directories; MetadataKey's service
+/// uses its bundle identifier. The pinned engine uses the fixed "Ardia Safe
+/// Storage" / "Ardia" item across normal profiles, not a bundle-specific item.
+/// Public Alcove profiles are never imported implicitly.
 struct ChromiumPreviewConfiguration {
     let metadataRoot: URL
     let engineRoot: URL

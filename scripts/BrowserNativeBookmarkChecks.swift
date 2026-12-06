@@ -154,6 +154,9 @@ private enum BookmarkCheckError: Error { case missingWindow, missingMenu, focusT
                 "space": store.space.id.uuidString,
                 "groupRevision": store.windowGroup?.revision.uuidString ?? "<nil>",
                 "presentationOwned": (store.windowGroup?.presentation(tabID: id, in: store) ?? .owned) == .owned,
+                "selectedMatches": store.selectedID == id,
+                "activePaneMatches": store.activePaneID == id,
+                "splitPaneCount": store.splitLayout?.tabIDs.count ?? 0,
                 "nativeViewMounted": source.page.view.window === normal.window,
             ]
             let data = try! JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
@@ -170,6 +173,33 @@ private enum BookmarkCheckError: Error { case missingWindow, missingMenu, focusT
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: normal.window.windowNumber,
             context: nil, characters: "d", charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2)!
+        func dItems(_ menu: NSMenu?) -> [[String: Any]] {
+            (menu?.items ?? []).flatMap { child in
+                var found = child.submenu.map { dItems($0) } ?? []
+                if child.keyEquivalent.lowercased() == "d" {
+                    found.append(["title": child.title, "key": child.keyEquivalent,
+                        "mask": child.keyEquivalentModifierMask.rawValue,
+                        "userKey": child.userKeyEquivalent,
+                        "selector": child.action.map(NSStringFromSelector) ?? "<nil>"])
+                }
+                return found
+            }
+        }
+        print("BOOKMARK_MENU_ITEMS", String(decoding: try JSONSerialization.data(withJSONObject: dItems(NSApp.mainMenu), options: [.sortedKeys]), as: UTF8.self))
+        print("BOOKMARK_EVENT", event.modifierFlags.rawValue, event.characters ?? "<nil>", event.charactersIgnoringModifiers ?? "<nil>")
+        let menuObservers = [NSMenu.willSendActionNotification, NSMenu.didSendActionNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { notification in
+                MainActor.assumeIsolated {
+                    let chosen = notification.userInfo?["MenuItem"] as? NSMenuItem
+                    print("BOOKMARK_MENU_ACTION", name.rawValue, chosen?.title ?? "<nil>",
+                        chosen?.action.map(NSStringFromSelector) ?? "<nil>",
+                        "focusedMatches", normal.store.focusedID == id,
+                        "splitPanes", normal.store.splitLayout?.tabIDs.count ?? 0)
+                    fflush(stdout)
+                }
+            }
+        }
+        defer { menuObservers.forEach(NotificationCenter.default.removeObserver) }
         diagnostic("before-cmd-d")
         print("BOOKMARK_STAGE before-cmd-d")
         let accepted = NSApp.mainMenu?.performKeyEquivalent(with: event) == true

@@ -14,7 +14,23 @@ packaging route. `Sources/ChromiumPreview/main.swift` composes the existing
 The preview uses `Application Support/Alcove Chromium Preview/Metadata` for
 Alcove metadata and the sibling `Chromium` directory for engine storage. The
 preview bundle identifier also gives the existing MetadataKey implementation a
-separate Keychain namespace. There is no automatic import of public profiles.
+separate service name (`dev.openbrowser.chromium-preview.metadata`, account
+`local-v1`). This applies to Alcove metadata. The pinned native engine instead
+uses the fixed `Ardia Safe Storage` service and `Ardia` account, independent of
+`CFBundleIdentifier`, `CFBundleName` and the user-data directory. Sharing a product
+key across normal profiles is expected; this does not create separate Safe
+Storage names for different embedding products. Removing vendor Keychain access
+groups does not rename that item. Its actual macOS ACL, startup authorization,
+access-refusal handling and prompt behavior across restart/update remain runtime
+qualification gates. There is no automatic import of public profiles.
+
+The pinned [Safe Storage name patch](https://github.com/ardia-browser/ardia/blob/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/engine/patches/chromium-safe-storage-name.patch)
+and [one-key policy](https://github.com/ardia-browser/ardia/blob/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/engine/patches/chromium-safe-storage-one-key-for-every-data-dir.patch)
+define that engine behavior. The public ArdiaCore SDK exposes no Safe Storage
+namespace setter. Alcove-specific native names require a reviewed engine-source
+change and rebuilt authenticated engine artifact, preserving the no-silent-reset
+policy and updating its recovery text. No vendor binary or existing key has been
+changed by this source assessment.
 EngineLaunchPlan still owns process-role classification and argv handling;
 helpers retain their engine arguments and do not construct the UI.
 
