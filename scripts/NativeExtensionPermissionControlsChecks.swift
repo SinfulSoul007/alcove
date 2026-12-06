@@ -73,11 +73,14 @@ import BrowserCore
                 let node = value as AnyObject
                 guard result.count < 3000, visited.insert(ObjectIdentifier(node)).inserted else { return }
                 result.append(node)
-                // SwiftUI exposes some AppKit controls outside its in-process
-                // AX child list. Traverse the public native view hierarchy too;
-                // still require this exact control's stable identity below.
+                // NSHostingView vends SwiftUI's semantic elements in navigation
+                // order. Its backing NSButtons can be ignored and unlabeled.
+                // Resolve those public semantic children before inspecting IDs.
+                let children=(attribute(node,.children) as? [Any] ?? []) + (node.accessibilityChildren?() ?? [])
+                let navigation=modern(node,"accessibilityChildrenInNavigationOrder") as? [Any] ?? []
                 let nativeChildren=(node as? NSView)?.subviews ?? []
-                ((attribute(node, .children) as? [Any] ?? []) + (node.accessibilityChildren?() ?? []) + nativeChildren).forEach(walk)
+                let unignored=NSAccessibility.unignoredChildren(from:children + navigation + nativeChildren)
+                (children + navigation + unignored + nativeChildren).forEach(walk)
             }
             walk(root); return result
         }
@@ -105,7 +108,7 @@ import BrowserCore
             var views:[String]=[]
             func walk(_ view:NSView) {
                 guard views.count<30 else { return }
-                views.append("\(String(describing:type(of:view))) frame=\(view.frame) subviews=\(view.subviews.count) axChildren=\((modern(view,"accessibilityChildren") as? [Any])?.count ?? -1) id=\(String(describing:modern(view,"accessibilityIdentifier")).prefix(100)) label=\(String(describing:modern(view,"accessibilityLabel")).prefix(100)) buttonTitle=\((view as? NSButton)?.title ?? "none")")
+                views.append("\(String(describing:type(of:view))) frame=\(view.frame) subviews=\(view.subviews.count) axChildren=\((modern(view,"accessibilityChildren") as? [Any])?.count ?? -1) navigation=\((modern(view,"accessibilityChildrenInNavigationOrder") as? [Any])?.count ?? -1) unignored=\(NSAccessibility.unignoredChildrenForOnlyChild(from:view).count) id=\(String(describing:modern(view,"accessibilityIdentifier")).prefix(100)) label=\(String(describing:modern(view,"accessibilityLabel")).prefix(100)) buttonTitle=\((view as? NSButton)?.title ?? "none")")
                 view.subviews.forEach(walk)
             }
             walk(root)
