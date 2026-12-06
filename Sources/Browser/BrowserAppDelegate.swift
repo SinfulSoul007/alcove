@@ -828,7 +828,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(back): return activePageBackend?.navigationSnapshot?.state.canGoBack == true && available
         case #selector(forward): return activePageBackend?.navigationSnapshot?.state.canGoForward == true && available
         case #selector(reload): return activePageBackend != nil && available
-        case #selector(find): return available && (activeWebView != nil || activePageBackend?.findDocumentID != nil)
+        case #selector(find):
+            if let reader = nativeReaderSession(in: activeBrowserWindow) { return available && reader.state == .ready }
+            return available && (activeWebView != nil || activePageBackend?.findDocumentID != nil)
         case #selector(zoomIn), #selector(zoomOut), #selector(resetZoom): return available && (activeWebView != nil || easelCanvas(in: activeBrowserWindow) != nil || activePageBackend?.zoomFactor != nil)
         default: return true
         }

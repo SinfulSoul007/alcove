@@ -14,7 +14,7 @@ on:
       page_command:
         description: Focus one native page command; all runs every page-command fixture
         type: choice
-        options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, browser-local-file-open-test, browser-local-file-acceptance-test, stored-page-source-test]
+        options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, browser-local-file-open-test, browser-local-file-acceptance-test, stored-page-source-test, browser-native-reader-test]
         default: all
       motion_geometry:
         description: Collect read-only viewport and compositor geometry during sidebar checks
@@ -677,6 +677,11 @@ jobs:
         run: |
           set -o pipefail
           bash scripts/build.sh "${{ matrix.mode }}" 2>&1 | tee .build/chromium-sprint-evidence/native.log
+      - name: Verify the shared WebKit Reader presentation
+        if: matrix.mode == 'browser-native-reader-test'
+        run: |
+          set -o pipefail
+          bash scripts/build.sh reader-mode-test 2>&1 | tee .build/chromium-sprint-evidence/reader-regression.log
       - name: Verify inputs stayed unchanged
         if: always()
         run: |
