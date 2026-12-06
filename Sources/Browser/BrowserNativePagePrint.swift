@@ -25,6 +25,7 @@ extension AppDelegate {
                   window.isVisible, window.attachedSheet == nil, NSApp.keyWindow?.sheetParent == nil,
                   !self.pageOutput.isBusy(in: window), store.acceptsNewRuntimeWork,
                   store.nativeProfileAuthorityValid, !store.awaitingInitialMetadata, !store.profileInUse,
+                  !store.commandVisible, !store.onboardingVisible, store.presentedPanel == nil,
                   store.pageEngine == .chromium, store.focusedID == tabID,
                   store.tabSelectionGeneration == selection, store.activeProfileID == profile,
                   store.profileID(for: tabID) == profile, !store.profileUnavailable(profile),
