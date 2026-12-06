@@ -13,6 +13,7 @@ import WebKit
     var requests: [(UUID, PageContext)] = []
     var pending: (@MainActor (Result<Data, BrowserPageCaptureFailure>) -> Void)?
     var beforeCapture: (() -> Void)?
+    var replyValidationResults: [Bool] = []
     init(_ context: PageContext) { self.context = context }
     var nativeView: NSView? { view }
     var navigationSnapshot: PageNavigationSnapshot? {
@@ -33,7 +34,11 @@ import WebKit
         guard expectedDocument == document, expectedContext == context, validating() else { return false }
         requests.append((expectedDocument, expectedContext))
         pending = { [weak self] result in
-            guard let self, self.document == expectedDocument, self.context == expectedContext, validating() else { return }
+            guard let self else { return }
+            let current = self.document == expectedDocument && self.context == expectedContext && validating()
+            self.replyValidationResults.append(current)
+            print("TRACE: native capture reply current=\(current)")
+            guard current else { return }
             completion(result)
         }
         return true
@@ -103,10 +108,13 @@ import WebKit
         func focus(_ window: NSWindow) async throws {
             window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
             for _ in 0..<300 { if NSApp.isActive && NSApp.keyWindow === window { return }; try await Task.sleep(for: .milliseconds(10)) }
+            print("TRACE: focus timeout requested=\(window.windowNumber) key=\(NSApp.keyWindow?.windowNumber ?? -1) ownSheet=\(window.attachedSheet?.windowNumber ?? -1)")
             throw CocoaError(.userCancelled)
         }
-        func wait(_ condition: @MainActor () -> Bool) async throws {
+        func wait(_ label: String = "native capture", diagnostics: @MainActor () -> String = { "" },
+                  _ condition: @MainActor () -> Bool) async throws {
             for _ in 0..<300 { if condition() { return }; try await Task.sleep(for: .milliseconds(10)) }
+            print("TRACE: wait timeout \(label): \(diagnostics())")
             throw CocoaError(.userCancelled)
         }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("alcove-native-capture-" + UUID().uuidString)
@@ -141,6 +149,7 @@ import WebKit
             },
             preview: { captured, raster, window, accept in
                 previewSource = captured; acceptance = accept
+                print("TRACE: native capture preview presenting window=\(window.windowNumber) sourceCurrent=\(captured.isCurrent)")
                 return live.preview(captured, raster, window, accept)
             })
         let coordinator = EaselCaptureCoordinator(environment: environment)
@@ -156,8 +165,15 @@ import WebKit
         source.page.pending?(.success(png))
         check(coordinator.isBusy(in: normal.window) && previewSource == nil && normal.window.attachedSheet == nil,
               "A valid PNG arriving while another window is active waits for its original preview window")
-        try await focus(normal.window)
-        try await wait { normal.window.attachedSheet != nil && previewSource != nil }
+        // didBecomeKey can synchronously present the completed capture sheet,
+        // making that sheet key before focus() can observe its parent as key.
+        // Assert the intended actual preview instead of waiting for that transient.
+        normal.window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        try await wait("buffered capture preview", diagnostics: {
+            "reply=\(source.page.replyValidationResults.last.map(String.init) ?? "none") targetCurrent=\(target.isCurrent) busy=\(coordinator.isBusy(in: normal.window)) preview=\(previewSource != nil) active=\(NSApp.isActive) key=\(NSApp.keyWindow?.windowNumber ?? -1) parent=\(normal.window.windowNumber) sheet=\(normal.window.attachedSheet?.windowNumber ?? -1) sheetTitle=\(normal.window.attachedSheet?.title ?? "none") message=\(String(describing: normal.store.message).prefix(512))"
+        }) { NSApp.isActive && normal.window.attachedSheet?.title == "Save Page to Easel" && previewSource?.window === normal.window }
+        check(source.page.replyValidationResults.last == true,
+              "The exact native source validates and delivers the PNG while its window is temporarily unfocused")
         check(normal.store.message == messageBeforeFocusChange,
               "Returning to the original window presents the buffered capture without an error or retry")
         source.presentationVersion += 1; source.changed()

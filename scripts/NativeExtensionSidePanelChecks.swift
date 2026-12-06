@@ -68,6 +68,7 @@ private struct SidePanelFixturePane:NSViewRepresentable {
             var toolbar:NSButton?=NSButton(title:"Extensions",target:nil,action:nil)
             toolbar!.frame=NSRect(x:12,y:650,width:100,height:24);hosting.addSubview(toolbar!)
             let originalToolbar=SidePanelWeakToolbar(toolbar)
+            let originalToolbarID=ObjectIdentifier(toolbar!)
             var activePage=SidePanelActivePage(url),displayedURL=url,renewals=0
             let resolver=EngineExtensionSidePanelSourceResolver<NSWindow,NSView,SidePanelActivePage>(rootAnchor:{owner in
                 stableRootAnchor.window === owner ? stableRootAnchor:nil
@@ -92,6 +93,25 @@ private struct SidePanelFixturePane:NSViewRepresentable {
             showNewResource();let originalResource=model.resource
             toolbar?.removeFromSuperview();toolbar=nil
             let replacementToolbar=NSButton(title:"Extensions",target:nil,action:nil);hosting.addSubview(replacementToolbar)
+            func identity(_ value:AnyObject?)->String{value.map{String(describing:ObjectIdentifier($0))} ?? "nil"}
+            func diagnoseToolbar(_ phase:String){
+                let weakGone=originalToolbar.button==nil
+                let resolved=resolver.resolve(owner:window)
+                let details:[String:Any]=[
+                    "phase":phase,"originalID":String(describing:originalToolbarID),
+                    "originalWeakGone":weakGone,"originalCurrentID":identity(originalToolbar.button),
+                    "originalSuperviewID":identity(originalToolbar.button?.superview),
+                    "originalWindowID":identity(originalToolbar.button?.window),
+                    "originalIsFirstResponder":originalToolbar.button.map{window.firstResponder === $0} ?? false,
+                    "rootAnchorID":identity(stableRootAnchor),"rootParentID":identity(stableRootAnchor.superview),
+                    "rootWindowID":identity(stableRootAnchor.window),"expectedWindowID":identity(window),
+                    "replacementID":identity(replacementToolbar),"replacementWindowID":identity(replacementToolbar.window),
+                    "rootResolverMatchesActivePage":resolved === activePage,
+                    "resolvedPageID":identity(resolved),"activePageID":identity(activePage)]
+                let json=try! JSONSerialization.data(withJSONObject:details,options:.sortedKeys)
+                print("SIDE_PANEL_TOOLBAR_DIAGNOSTIC "+String(data:json,encoding:.utf8)!)
+            }
+            diagnoseToolbar("immediately-after-replacement")
             check(originalToolbar.button==nil && resolver.resolve(owner:window) === activePage,"Actual toolbar replacement leaves the stable window-root source available")
             activePage=SidePanelActivePage(url)
             check(refresh() && model.resource === originalResource && renewals==0,"New active tab with the same URL keeps its actual panel after toolbar replacement")
@@ -99,6 +119,8 @@ private struct SidePanelFixturePane:NSViewRepresentable {
             check(refresh() && model.resource != nil && model.resource !== originalResource && renewals==1,"New active tab with different options renews its actual panel after toolbar replacement")
             activePage=SidePanelActivePage(nil)
             check(refresh() && model.resource==nil,"New active tab disabling its panel closes the actual model after toolbar replacement")
+            await settle()
+            diagnoseToolbar("after-actor-yield")
             stableRootAnchor.removeFromSuperview();replacementToolbar.removeFromSuperview()
         }
         do {
@@ -112,6 +134,16 @@ private struct SidePanelFixturePane:NSViewRepresentable {
             let index=f.addWindow();f.outcome="sidePanel";f.open(index);f.flush();f.reply();f.flush()
             f.stores[index].select(f.otherTabs[index]);f.menus.first?.performActionForItem(at:0);f.flush()
             check(f.sidePanels.isEmpty && f.executes==0,"A stale actual extension menu cannot open a panel on a newly selected tab")
+        }
+        do {
+            let f=RequestFixture();defer{f.cleanup()}
+            let index=f.addWindow();f.outcome="sidePanel";f.open(index);f.flush();f.reply();f.flush()
+            let detachedOriginal=f.anchors[index]
+            detachedOriginal.removeFromSuperview()
+            let replacement=NSButton(title:"Extensions",target:nil,action:nil)
+            f.windows[index].contentView!.addSubview(replacement)
+            f.menus.first?.performActionForItem(at:0);f.flush()
+            check(detachedOriginal.window==nil && replacement.window === f.windows[index] && f.sidePanels.isEmpty && f.executes==0,"Detached original toolbar anchor cannot authorize an actual side panel after replacement")
         }
         print("\(count) native side panel checks, \(failures) failures");exit(failures==0 ? 0:1)
     }

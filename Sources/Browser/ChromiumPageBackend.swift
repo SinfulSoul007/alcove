@@ -120,17 +120,18 @@ import BrowserCore
         guard !EngineNativeEvents.isDelivering, expectedContext == context,
               let target = ownedTab(presentation: true), findSession.documentID == expectedDocument else { return false }
         let committed = target.committedDocumentCount
+        let physicalPage = ObjectIdentifier(target)
         guard !target.loading, let url = URL(string: target.url),
               ["http", "https", "file"].contains(url.scheme?.lowercased() ?? ""),
               findSession.documentID == expectedDocument, validating() else { return false }
         let request = UUID(); pdfRequestID = request
         target.devToolsCall("Page.printToPDF", params: ["printBackground": true, "preferCSSPageSize": true,
-            "displayHeaderFooter": false, "transferMode": "ReturnAsBase64"], timeout: 25) { [weak self, weak target] result, error in
+            "displayHeaderFooter": false, "transferMode": "ReturnAsBase64"], timeout: 25) { [weak self] result, error in
             MainActor.assumeIsolated {
                 EngineNativeEvents.scheduleAfterDelivery {
                     guard let self, self.pdfRequestID == request else { return }
-                    guard self.findSession.documentID == expectedDocument, let target,
-                          let current = self.ownedTab(presentation: true), current === target,
+                    guard self.findSession.documentID == expectedDocument,
+                          let current = self.ownedTab(presentation: true), ObjectIdentifier(current) == physicalPage,
                           current.committedDocumentCount == committed, !current.loading,
                           self.findSession.documentID == expectedDocument, validating(),
                           self.pdfRequestID == request else {
@@ -150,17 +151,18 @@ import BrowserCore
     guard !EngineNativeEvents.isDelivering, expectedContext == context,
           let tab = ownedTab(presentation: true), findSession.documentID == expectedDocument else { return false }
     let document = tab.committedDocumentCount
+    let physicalPage = ObjectIdentifier(tab)
     guard !tab.loading, let url = URL(string: tab.url), BrowserPageCaptureURLPolicy.permitsCommitted(url),
           findSession.documentID == expectedDocument, validating() else { return false }
     // Fixed viewport-only screenshot of this exact WebContents. No screen or
     // window capture, emulation, full-page expansion, or caller-supplied CDP.
     tab.devToolsCall("Page.captureScreenshot", params: ["format": "png", "fromSurface": true,
-        "captureBeyondViewport": false], timeout: 12) { [weak self, weak tab] result, error in
+        "captureBeyondViewport": false], timeout: 12) { [weak self] result, error in
         MainActor.assumeIsolated {
             EngineNativeEvents.scheduleAfterDelivery {
-                guard let self, let tab, self.findSession.documentID == expectedDocument,
-                      self.ownedTab(presentation: true) === tab,
-                      tab.committedDocumentCount == document, !tab.loading,
+                guard let self, self.findSession.documentID == expectedDocument,
+                      let current = self.ownedTab(presentation: true), ObjectIdentifier(current) == physicalPage,
+                      current.committedDocumentCount == document, !current.loading,
                       self.findSession.documentID == expectedDocument, validating() else { return }
                 completion(error == nil ? BrowserPageCapturePayload.decode(result) : .failure(.failed))
             }

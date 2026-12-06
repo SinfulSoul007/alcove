@@ -3,6 +3,22 @@ import BrowserCore
 import CryptoKit
 import PDFKit
 
+/// Records only bounded stage names. The watchdog can report the last completed
+/// boundary even when AppKit blocks the main actor before an async wait resumes.
+private final class PDFStageTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sequence = 0
+    private var last = "not-started"
+    func mark(_ name: String) {
+        lock.lock(); sequence += 1; let index = sequence; last = String(name.prefix(240)); let value = last; lock.unlock()
+        print("PDF_STAGE", index, value); fflush(stdout)
+    }
+    var snapshot: String {
+        lock.lock(); defer { lock.unlock() }
+        return "\(sequence) \(last)"
+    }
+}
+
 /// The real menu, stored-page wrapper, controller and Save panel run here.
 /// Only the vendor PDF callback and accepted-file writer are controlled.
 @MainActor private final class PDFBoundaryPage: BrowserPageBackend {
@@ -74,19 +90,27 @@ import PDFKit
     @MainActor static func main() {
         guard CaptureRuntime.qualified() else { fputs("Refusing native PDF checks outside qualified disposable runner\n", stderr); exit(78) }
         setbuf(stdout, nil)
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 90) { fputs("FAIL: Native PDF fixture timeout\n", stderr); _exit(124) }
+        let trace = PDFStageTrace()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 90) {
+            fputs("FAIL: Native PDF fixture timeout; last stage: \(trace.snapshot)\n", stderr); fflush(stderr); _exit(124)
+        }
         NSApplication.shared.setActivationPolicy(.regular)
         Task { @MainActor in
-            do { exit(try await run()) } catch { print("FAIL: Native PDF fixture precondition", error); exit(2) }
+            do { exit(try await run(trace: trace)) } catch { print("FAIL: Native PDF fixture precondition", error, "last stage:", trace.snapshot); exit(2) }
         }
         NSApp.run()
     }
-    @MainActor static func run() async throws -> Int32 {
+    @MainActor private static func run(trace: PDFStageTrace) async throws -> Int32 {
+        trace.mark("run.begin pid=\(ProcessInfo.processInfo.processIdentifier)")
         var count = 0, failures = 0
         func check(_ value: Bool, _ label: String) { count += 1; if !value { failures += 1 }; print("\(value ? "PASS" : "FAIL"): \(label)") }
-        func settle(_ condition: () -> Bool) async throws -> Bool {
-            for _ in 0..<400 { if condition() { return true }; try await Task.sleep(for: .milliseconds(10)) }
-            return condition()
+        func settle(_ condition: () -> Bool, line: Int = #line) async throws -> Bool {
+            trace.mark("settle.begin line=\(line)")
+            for _ in 0..<400 {
+                if condition() { trace.mark("settle.ready line=\(line)"); return true }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let ready = condition(); trace.mark("settle.expired line=\(line) ready=\(ready)"); return ready
         }
         func focus(_ window: NSWindow) async throws {
             window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
@@ -105,7 +129,9 @@ import PDFKit
         var writes: [(Data, URL)] = [], writeReplies: [(Result<Void, Error>) -> Void] = []
         let output = PageOutputCoordinator(environment: PageOutputEnvironment(capture: { _, _, reply in reply(.failure(CocoaError(.featureUnsupported))) },
             choose: { _, _, _, _ in {} }, print: { _, _, _ in {} },
-            write: { data, url, reply in writes.append((data, url)); writeReplies.append(reply) },
+            write: { data, url, reply in
+                trace.mark("accepted-writer.enter"); writes.append((data, url)); writeReplies.append(reply); trace.mark("accepted-writer.return")
+            },
             reportError: { _, _ in }, reportOrphanedError: { _ in }))
         let key = SymmetricKey(size: .bits256), provider = PrimaryFixtureProvider()
         let app = AppDelegate(pageOutput: output, primaryWindows: provider, makeStore: { isPrivate, engine in
@@ -115,7 +141,12 @@ import PDFKit
             store.preferences.automaticUpdateChecks = false; store.preferences.quickBrowseArchiveHours = 0
             return store
         })
-        defer { app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)); provider.closeAll() }
+        defer {
+            trace.mark("cleanup.applicationWillTerminate.before")
+            app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+            trace.mark("cleanup.applicationWillTerminate.after")
+            trace.mark("cleanup.provider.closeAll.before"); provider.closeAll(); trace.mark("cleanup.provider.closeAll.after")
+        }
         app.openWindow(isPrivate: false); app.openWindow(isPrivate: true); app.buildMenu()
         guard let normal = provider.history.first(where: { !$0.store.isPrivate }),
               let privateEntry = provider.history.first(where: { $0.store.isPrivate }),
@@ -184,19 +215,33 @@ import PDFKit
         guard newHost.bind(presentation, ownerID: UUID()) else { throw CocoaError(.userCancelled) }
         check(try await settle({ normal.window.attachedSheet == nil }) && writes.isEmpty,
               "Actual native-host remount notification dismisses the old Save panel without a source event")
-        app.exportPDF(); source.page.pending?(.success(document))
+        trace.mark("accepted-export.dispatch.before")
+        app.exportPDF()
+        trace.mark("accepted-export.dispatch.after requests=\(source.page.requests.count)")
+        trace.mark("accepted-export.reply.before")
+        source.page.pending?(.success(document))
+        trace.mark("accepted-export.reply.after")
         guard try await settle({ normal.window.attachedSheet is NSSavePanel }), let acceptedPanel = normal.window.attachedSheet as? NSSavePanel else { throw CocoaError(.userCancelled) }
-        acceptedPanel.directoryURL = root; acceptedPanel.nameFieldStringValue = "accepted.pdf"; acceptedPanel.ok(nil)
+        trace.mark("accepted-panel.directory.before")
+        acceptedPanel.directoryURL = root
+        trace.mark("accepted-panel.directory.after")
+        trace.mark("accepted-panel.name.before")
+        acceptedPanel.nameFieldStringValue = "accepted.pdf"
+        trace.mark("accepted-panel.name.after")
+        trace.mark("accepted-panel.ok.before")
+        acceptedPanel.ok(nil)
+        trace.mark("accepted-panel.ok.after")
         guard try await settle({ writes.count == 1 }) else { throw CocoaError(.userCancelled) }
         check(writes[0].0 == bytes && writes[0].1 == root.appendingPathComponent("accepted.pdf"),
               "Only explicit native Save acceptance commits the frozen bytes to that chosen file")
         check(output.pendingWriteCount == 1 && output.pendingOutputCount == 1, "An accepted PDF participates in the existing Quit drain")
         var drained: Bool?
         output.waitForPendingOutput { drained = $0 }
-        source.replaceDocument(); normal.window.close()
+        trace.mark("accepted-source.replace.before"); source.replaceDocument(); trace.mark("accepted-source.replace.after")
+        trace.mark("accepted-source.close.before"); normal.window.close(); trace.mark("accepted-source.close.after")
         check(output.pendingWriteCount == 1 && drained == nil && writes.count == 1,
               "Closing the source preserves its accepted write without starting another write")
-        writeReplies[0](.success(()))
+        trace.mark("accepted-writer.complete.before"); writeReplies[0](.success(())); trace.mark("accepted-writer.complete.after")
         check(output.pendingOutputCount == 0 && drained == true, "The accepted writer completion releases the global drain exactly once")
         try await focus(privateEntry.window)
         app.exportPDF()
