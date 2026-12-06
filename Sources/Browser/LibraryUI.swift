@@ -186,7 +186,7 @@ struct SettingsPanel: View {
                         Button(store.unlocking ? "Unlocking…" : "Unlock Local Data…") { store.unlockLocalData() }.disabled(store.unlocking)
                         Text("Saving is paused. Existing data is preserved until Keychain access is restored.").foregroundStyle(.orange)
                     }
-                    Text(store.isPrivate ? "Private window: cookies and website storage stay in memory. Sessions and history are not saved." : "Sessions, profile libraries and preferences are encrypted locally with a key held in macOS Keychain. Website storage is managed separately by WebKit.")
+                    Text(store.isPrivate ? "Private window: cookies and website storage stay in memory. Sessions and history are not saved." : "Sessions, profile libraries and preferences are encrypted locally with a key held in macOS Keychain. Website storage is managed separately by \(store.pageEngine == .chromium ? "Chromium" : "WebKit").")
                     if store.isPrivate {
                         Text("This window has temporary website storage, separate from normal profiles. Manage normal profiles using Alcove → Manage Profiles.")
                     } else {

@@ -34,7 +34,7 @@ struct ProfilesPanel: View {
                             if store.profileDataOperationInProgress { ProgressView().controlSize(.small); Text("Finishing profile operation…").font(.caption).foregroundStyle(.secondary) }
                         }
                         ForEach(store.profiles) { profile in profileRow(profile) }
-                        Text("Website storage is managed by WebKit. Clearing a profile keeps its bookmarks and downloaded files. Deleting an unused profile permanently removes its library and website data.").font(.caption).foregroundStyle(.secondary)
+                        Text("Website storage is managed by \(store.pageEngine == .chromium ? "Chromium" : "WebKit"). Clearing a profile keeps its bookmarks and downloaded files. Deleting an unused profile permanently removes its library and website data.").font(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
             }

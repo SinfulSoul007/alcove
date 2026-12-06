@@ -102,7 +102,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [native-url-navigation-test, native-extension-installation-ui-test, chromium-incoming-link-test, native-extension-crx-ui-test, browser-page-zoom-test, browser-page-find-test, native-window-adoption-ui-test, native-downloads-availability-test, browser-page-print-test, browser-tab-audio-test, sidebar-native-rendering-test]
+        mode: [native-url-navigation-test, native-extension-installation-ui-test, chromium-incoming-link-test, native-extension-crx-ui-test, browser-page-zoom-test, browser-page-find-test, native-window-adoption-ui-test, native-downloads-availability-test, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, sidebar-native-rendering-test]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
@@ -635,7 +635,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [browser-page-print-test, browser-tab-audio-test]
+        mode: [browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
