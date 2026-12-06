@@ -20,9 +20,25 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
     }
 }
 
-@MainActor final class ReaderOverlay: NSHostingView<ReaderPresentation> {
+@MainActor protocol ReaderViewSession: ObservableObject {
+    var state: ReaderLoadState.Phase { get }
+    var reader: WKWebView { get }
+    var searchVisible: Bool { get }
+    var searchFocusRequest: Int { get }
+    var searchResult: Bool? { get }
+    var searchText: String { get set }
+    var theme: ReaderTheme { get set }
+    var sansSerif: Bool { get set }
+    var textSize: Double { get set }
+    var lineWidth: Double { get set }
+    func dismiss(restoringFocus: Bool)
+    func dismissFind()
+    func find(backwards: Bool)
+}
+
+@MainActor final class ReaderOverlay: NSHostingView<ReaderPresentation<ReaderSession>> {
     convenience init(session: ReaderSession) { self.init(rootView: ReaderPresentation(session: session)) }
-    required init(rootView: ReaderPresentation) {
+    required init(rootView: ReaderPresentation<ReaderSession>) {
         super.init(rootView: rootView)
         identifier = NSUserInterfaceItemIdentifier("AlcoveReader")
         rootView.session.overlay = self
@@ -30,8 +46,8 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
     @MainActor required dynamic init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 }
 
-struct ReaderPresentation: View {
-    @ObservedObject var session: ReaderSession
+struct ReaderPresentation<Session: ReaderViewSession>: View {
+    @ObservedObject var session: Session
     @State private var appearanceVisible = false
     @FocusState private var searchFocused: Bool
     var body: some View {
@@ -50,11 +66,11 @@ struct ReaderPresentation: View {
             if session.searchVisible {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Find in article", text: $session.searchText).textFieldStyle(.plain).focused($searchFocused).onSubmit { session.find() }
+                    TextField("Find in article", text: $session.searchText).textFieldStyle(.plain).focused($searchFocused).onSubmit { session.find(backwards: false) }
                         .accessibilityLabel("Find in article")
                     if session.searchResult == false { Text("No matches").font(.caption).foregroundStyle(.secondary) }
                     Button { session.find(backwards: true) } label: { Image(systemName: "chevron.up") }.accessibilityLabel("Previous match")
-                    Button { session.find() } label: { Image(systemName: "chevron.down") }.accessibilityLabel("Next match")
+                    Button { session.find(backwards: false) } label: { Image(systemName: "chevron.down") }.accessibilityLabel("Next match")
                     Button { session.dismissFind() } label: { Image(systemName: "xmark") }.accessibilityLabel("Close article search")
                 }.buttonStyle(.plain).padding(.horizontal, 16).frame(height: 38)
                 Divider()

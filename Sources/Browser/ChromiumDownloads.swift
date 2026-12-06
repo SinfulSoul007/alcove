@@ -26,11 +26,17 @@ private func chromiumDownloadsReply(_ context:UnsafeMutableRawPointer?,_ json:Un
     private var current:(@MainActor()->Bool)?,cachedCurrent:(@MainActor()->Bool)?
     private var cleanup:[@MainActor()->Void]=[]
     private var scopeCleanup:(@MainActor()->Void)?
-    private var files:[String:(String,DownloadFileIdentity)]=[:]
+    private var files:[String:EngineDownloadedFile<DownloadFileIdentity>]=[:]
+    private var dangerousConfirmation:(approval:EngineDangerousDownloadApproval,presenter:NativeDownloadDangerConfirmation,session:EngineDownloadsSession)?
+    private let openFile:@MainActor(URL)->Bool
+    private let revealFile:@MainActor(URL)->Void
     private var stopped=false,reconcileScheduled=false
     init(runtime:ChromiumApplicationRuntime,session:ChromiumWindowRuntime.Session,store:BrowserStore,
-         privateNamespace:@escaping @MainActor(UUID,UUID)->EnginePrivateDownloadsNamespace? = {_,_ in nil}) {
+         privateNamespace:@escaping @MainActor(UUID,UUID)->EnginePrivateDownloadsNamespace? = {_,_ in nil},
+         openFile:@escaping @MainActor(URL)->Bool = {NSWorkspace.shared.open($0)},
+         revealFile:@escaping @MainActor(URL)->Void = {NSWorkspace.shared.activateFileViewerSelecting([$0])}) {
         self.runtime=runtime;windowSession=session;self.store=store;isPrivate=store.isPrivate;self.privateNamespace=privateNamespace
+        self.openFile=openFile;self.revealFile=revealFile
         let callback:@MainActor()->Void = {[weak self] in self?.reconcile()}
         let s=store.observeProfileState(callback),w=session.observe(callback),a=runtime.application.observe(callback)
         let op=ProfileDataOperations.shared.observe(callback)
@@ -48,7 +54,7 @@ private func chromiumDownloadsReply(_ context:UnsafeMutableRawPointer?,_ json:Un
         guard !stopped,visible==token,let profileID else{return}
         if session?.isStopped == true {discardSession()}
         if session == nil {prepare(profileID:profileID,token:token)}
-        session?.refresh()
+        session?.poll()
     }
     private func prepare(profileID:UUID,token:UUID) {
         guard !EngineNativeEvents.isDelivering,let runtime,let windowSession,let store,
@@ -146,26 +152,83 @@ private func chromiumDownloadsReply(_ context:UnsafeMutableRawPointer?,_ json:Un
             default:notice="Download controls aren’t ready for this profile."
             }
         } else {notice=nil}
-        files=files.filter{key,value in entries.contains(where:{$0.id==key && $0.canReveal && $0.path==value.0})}
+        files=files.filter{key,value in entries.contains(where:{$0.id==key && value.matches($0)})}
         for item in entries where item.canReveal && files[item.id] == nil {
-            if let identity=DownloadFileIdentity(URL(fileURLWithPath:item.path)){files[item.id]=(item.path,identity)}
+            if let identity=DownloadFileIdentity(URL(fileURLWithPath:item.path)) {files[item.id]=EngineDownloadedFile(entry:item,identity:identity)}
+        }
+        if let confirmation=dangerousConfirmation,session !== confirmation.session || !confirmation.session.isDangerousDownloadApprovalCurrent(confirmation.approval) {
+            cancelDangerousConfirmation()
         }
     }
-    func perform(_ command:EngineDownloadCommand,item:EngineDownloadEntry,profileID:UUID) {
-        guard self.profileID==profileID,store?.activeProfileID==profileID else{return}
-        _ = session?.perform(command,id:item.id)
+    func perform(_ command:EngineDownloadCommand,item:EngineDownloadEntry,profileID:UUID,presentation:NativeDownloadPresentationAnchor?=nil) {
+        guard self.profileID==profileID,store?.activeProfileID==profileID,
+              session?.entries.first(where:{$0.id==item.id})==item else{return}
+        if command == .keep {requestKeep(item,profileID:profileID,presentation:presentation)}
+        else {_ = session?.perform(command,id:item.id)}
+    }
+    private func requestKeep(_ item:EngineDownloadEntry,profileID:UUID,presentation:NativeDownloadPresentationAnchor?) {
+        guard dangerousConfirmation == nil,current?()==true,let presentation,let presentationWindow=presentation.window,
+              let session,let windowSession,
+              let approval=session.requestDangerousDownloadApproval(id:item.id),approval.entry==item else{return}
+        let window=windowSession.surface.nativeWindow
+        guard window.isVisible,!window.isMiniaturized,
+              presentationWindow === window || (presentationWindow.sheetParent === window && window.attachedSheet === presentationWindow),
+              current?()==true else {
+            session.cancelDangerousDownloadApproval(approval);return
+        }
+        let presenter=NativeDownloadDangerConfirmation(approval:approval,window:window,presentationWindow:presentationWindow,isCurrent:{[weak self,weak session,weak windowSession,weak window,weak presentation,weak presentationWindow] in
+            guard let self,let session,let windowSession,let window,let presentation,let presentationWindow,
+                  presentation.window === presentationWindow,
+                  self.session === session,self.windowSession === windowSession,
+                  windowSession.surface.nativeWindow === window,self.profileID==profileID,
+                  self.store?.activeProfileID==profileID,self.current?()==true else{return false}
+            return self.session === session && session.isDangerousDownloadApprovalCurrent(approval)
+        },complete:{[weak self,weak session] accepted in
+            guard let session else{return}
+            guard let self,self.dangerousConfirmation?.approval==approval,self.session === session else {
+                session.cancelDangerousDownloadApproval(approval);return
+            }
+            self.dangerousConfirmation=nil
+            if accepted {
+                if !session.confirmDangerousDownload(approval) {
+                    self.notice="This download changed. Review its current status before keeping it."
+                }
+            } else {session.cancelDangerousDownloadApproval(approval)}
+        })
+        dangerousConfirmation=(approval,presenter,session)
+        if !presenter.present() {cancelDangerousConfirmation()}
+    }
+    private func cancelDangerousConfirmation() {
+        guard let confirmation=dangerousConfirmation else{return};dangerousConfirmation=nil
+        confirmation.session.cancelDangerousDownloadApproval(confirmation.approval)
+        confirmation.presenter.cancel()
+    }
+    func open(_ item:EngineDownloadEntry,profileID:UUID) {
+        guard let url=completedFileURL(item,profileID:profileID) else{return}
+        if !openFile(url) {notice="macOS could not open the downloaded file."}
     }
     func reveal(_ item:EngineDownloadEntry,profileID:UUID) {
-        guard self.profileID==profileID,store?.activeProfileID==profileID,current?()==true,
-              let entry=session?.entries.first(where:{$0.id==item.id}),entry.canReveal,entry.path==item.path else{return}
-        guard let saved=files[item.id],saved.0==item.path else{
-            notice="The downloaded file is no longer available at its saved location.";return
+        guard let url=completedFileURL(item,profileID:profileID) else{return};revealFile(url)
+    }
+    private func completedFileURL(_ item:EngineDownloadEntry,profileID:UUID)->URL? {
+        guard !EngineNativeEvents.isDelivering,let session,let windowSession,let saved=files[item.id] else {
+            notice="The downloaded file is no longer available at its saved location.";return nil
         }
-        let url=URL(fileURLWithPath:saved.0)
-        guard DownloadFileIdentity(url)==saved.1,current?()==true else{
-            notice="The original downloaded file is no longer at its saved location.";return
+        let window=windowSession.surface.nativeWindow
+        let gate:@MainActor()->Bool = {[weak self,weak session,weak windowSession,weak window] in
+            guard let self,let session,let windowSession,let window,
+                  self.session === session,self.windowSession === windowSession,
+                  self.profileID==profileID,self.store?.activeProfileID==profileID,
+                  windowSession.surface.nativeWindow === window,window.isVisible,!window.isMiniaturized,
+                  self.current?()==true else{return false}
+            return self.session === session && self.windowSession === windowSession &&
+                session.entries.first(where:{$0.id==item.id})==item && !session.busy &&
+                window.isVisible && !window.isMiniaturized
         }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        guard let url=saved.validatedURL(entry:item,identityAtURL:DownloadFileIdentity.init,isCurrent:gate) else {
+            notice="The original downloaded file is no longer available in this window.";return nil
+        }
+        return url
     }
     private func reconcile() {
         guard !stopped,session != nil else{return}
@@ -177,6 +240,7 @@ private func chromiumDownloadsReply(_ context:UnsafeMutableRawPointer?,_ json:Un
         }
     }
     private func discardSession() {
+        cancelDangerousConfirmation()
         let old=session;session=nil;current=nil;cachedCurrent=nil;files.removeAll()
         let scopeCleanup=scopeCleanup;self.scopeCleanup=nil;scopeCleanup?()
         old?.stop();entries=[];busy=false

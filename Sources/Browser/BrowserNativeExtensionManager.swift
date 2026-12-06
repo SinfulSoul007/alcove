@@ -20,6 +20,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     let browse:@MainActor(EngineExtensionInstallationDestination)->Bool
     let loadUnpacked:@MainActor(NSWindow,@escaping Completion)->Cancel
     var installCRX:(@MainActor(NSWindow,@escaping Completion)->Cancel)?=nil
+    var installOriginalUBlock:(@MainActor(NSWindow,@escaping Completion)->Cancel)?=nil
 }
 
 @MainActor final class BrowserNativeExtensionManagerModel:ObservableObject {
@@ -54,6 +55,11 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     var hasCRXInstallationAction:Bool{installationActions?.installCRX != nil}
     func installCRX(from window:NSWindow){
         guard let choose=installationActions?.installCRX else{return}
+        beginInstallation(from:window,choose:choose)
+    }
+    var hasOriginalUBlockInstallationAction:Bool{installationActions?.installOriginalUBlock != nil}
+    func installOriginalUBlock(from window:NSWindow){
+        guard let choose=installationActions?.installOriginalUBlock else{return}
         beginInstallation(from:window,choose:choose)
     }
     func loadUnpacked(from window:NSWindow){
@@ -164,7 +170,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         super.init(window:window)
         window.title="Extensions · "+model.profileName+" · Alcove";window.minSize=NSSize(width:560,height:400);window.isReleasedWhenClosed=false
         window.delegate=self;Self.registry[ObjectIdentifier(window)]=Weak(self)
-        window.contentView=NSHostingView(rootView:NativeExtensionManagerView(model:model,remove:{[weak self] id in self?.remove(id)},load:{[weak self] in guard let self,let window=self.window else{return};self.model.loadUnpacked(from:window)},installCRX:{[weak self] in guard let self,let window=self.window else{return};self.model.installCRX(from:window)}))
+        window.contentView=NSHostingView(rootView:NativeExtensionManagerView(model:model,remove:{[weak self] id in self?.remove(id)},load:{[weak self] in guard let self,let window=self.window else{return};self.model.loadUnpacked(from:window)},installCRX:{[weak self] in guard let self,let window=self.window else{return};self.model.installCRX(from:window)},installOriginalUBlock:{[weak self] in guard let self,let window=self.window else{return};self.model.installOriginalUBlock(from:window)}))
         sourceObservation=NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:sourceWindow,queue:.main){[weak self] _ in
             MainActor.assumeIsolated{self?.close()}
         }
@@ -207,6 +213,7 @@ private struct NativeExtensionManagerView:View {
     let remove:(String)->Void
     let load:()->Void
     let installCRX:()->Void
+    let installOriginalUBlock:()->Void
     var body:some View {
         VStack(alignment:.leading,spacing:16){
             HStack{
@@ -219,6 +226,7 @@ private struct NativeExtensionManagerView:View {
                 VStack(alignment:.leading,spacing:8){
                     HStack{
                         Button("Chrome Web Store",systemImage:"storefront"){model.browse(.webStore)}
+                        if model.hasOriginalUBlockInstallationAction{Button("Install uBlock Origin…",systemImage:"shield.lefthalf.filled",action:installOriginalUBlock)}
                         Button("Original uBlock Releases",systemImage:"arrow.up.right.square"){model.browse(.originalUBlockReleases)}
                         Spacer(minLength:0)
                     }
@@ -226,7 +234,7 @@ private struct NativeExtensionManagerView:View {
                         if model.hasCRXInstallationAction{Button("Install CRX File…",systemImage:"shippingbox",action:installCRX)}
                         Button("Load Unpacked Extension…",systemImage:"folder.badge.plus",action:load)
                     }
-                    Text("Use Add to Chrome in the Web Store, or choose a local CRX file to review. For original uBlock, extract its Chromium release ZIP and load the unpacked folder.").font(.caption).foregroundStyle(.secondary)
+                    Text("Use Add to Chrome in the Web Store. Install original uBlock Origin from its verified upstream release, or choose a local extension to review.").font(.caption).foregroundStyle(.secondary)
                 }.disabled(model.busy || model.isClosed)
             }
             TextField("Search installed extensions",text:$model.query).textFieldStyle(.roundedBorder)

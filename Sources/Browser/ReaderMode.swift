@@ -2,7 +2,7 @@ import AppKit
 import WebKit
 import SwiftUI
 
-@MainActor final class ReaderSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+@MainActor final class ReaderSession: NSObject, ReaderViewSession, WKNavigationDelegate, WKUIDelegate {
     typealias State = ReaderLoadState.Phase
     @Published private var loadState = ReaderLoadState()
     var state: State { loadState.phase }

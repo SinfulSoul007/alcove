@@ -115,12 +115,24 @@ run_native_window_adoption_core_checks() {
     "$MANUAL/native-window-recovery-checks"
 }
 if [[ "${1:-}" == "native-window-adoption-core-test" ]]; then run_native_window_adoption_core_checks; exit; fi
+run_chromium_reader_article_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/ReaderArticle.swift Sources/Browser/ReaderResources.swift scripts/ChromiumReaderArticleChecks.swift -o "$MANUAL/chromium-reader-article-checks"
+    "$MANUAL/chromium-reader-article-checks"
+}
+if [[ "${1:-}" == "chromium-reader-article-test" ]]; then run_chromium_reader_article_checks; exit; fi
+run_original_ublock_installation_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/OriginalUBlockInstallationChecks.swift -o "$MANUAL/original-ublock-installation-checks"
+    if [[ -n "${ALCOVE_UBLOCK_RELEASE_ARCHIVE:-}" ]]; then "$MANUAL/original-ublock-installation-checks" "$ALCOVE_UBLOCK_RELEASE_ARCHIVE"; else "$MANUAL/original-ublock-installation-checks"; fi
+}
+if [[ "${1:-}" == "original-ublock-installation-test" ]]; then run_original_ublock_installation_checks; exit; fi
 if [[ "${1:-}" == "chromium-policy-test" ]]; then
     evidence="${ALCOVE_POLICY_EVIDENCE_DIR:-$PWD/.build/chromium-policy-evidence}"
     mkdir -p "$evidence"
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/BrowserLocalFileURLPolicy.swift scripts/BrowserLocalFileURLPolicyChecks.swift -o "$MANUAL/selected-local-file-url-checks"
     "$MANUAL/selected-local-file-url-checks" 2>&1 | tee "$evidence/selected-local-file-policy.log"
     run_chromium_downloads_core_checks 2>&1 | tee "$evidence/downloads-core.log"
+    run_chromium_reader_article_checks 2>&1 | tee "$evidence/reader-article.log"
+    run_original_ublock_installation_checks 2>&1 | tee "$evidence/original-ublock.log"
     run_page_find_session_checks 2>&1 | tee "$evidence/find-session.log"
     run_native_window_adoption_core_checks 2>&1 | tee "$evidence/window-adoption-core.log"
     run_chromium_extension_installation_core_checks 2>&1 | tee "$evidence/core.log"
@@ -302,6 +314,16 @@ fi
 if [[ "${1:-}" == "browser-tab-audio-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserTabAudioChecks.swift -o "$MANUAL/browser-tab-audio-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-tab-audio-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-native-reader-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeReaderChecks.swift -o "$MANUAL/browser-native-reader-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-reader-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-download-actions-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/NativeDownloadsUI.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeDownloadActionsChecks.swift -o "$MANUAL/native-download-actions-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-download-actions-checks"; fi
     exit
 fi
 if [[ "${1:-}" == "native-downloads-availability-test" ]]; then
@@ -1133,6 +1155,8 @@ fi
 if [[ "${1:-}" == "test" ]]; then
     run_live_media_deadline_checks
     run_chromium_downloads_core_checks
+    run_chromium_reader_article_checks
+    run_original_ublock_installation_checks
     run_page_find_session_checks
     run_native_window_adoption_core_checks
     run_connection_information_core_checks

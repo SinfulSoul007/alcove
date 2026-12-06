@@ -39,7 +39,8 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
     private weak var runtime:ChromiumApplicationRuntime?
     private var selections:[UUID:Selection]=[:]
     private var stopped=false
-    init(runtime:ChromiumApplicationRuntime){self.runtime=runtime}
+    private var originalUBlock:ChromiumOriginalUBlockInstallation?
+    init(runtime:ChromiumApplicationRuntime){self.runtime=runtime;originalUBlock=ChromiumOriginalUBlockInstallation(runtime:runtime,installer:self)}
     deinit{let selections=Array(selections.values);Task{@MainActor in for selection in selections{selection.finish(.failure(.cancelled))}}}
 
     @discardableResult func chooseLocalPackage(kind:EngineExtensionInstallationCommand.Kind,from window:NSWindow,profileName:String,scope:Scope,
@@ -117,7 +118,7 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
                 return self.invoke(scope:scope,command:command,consentTarget:consentTarget,isCurrent:current,complete:answer)
             })
     }
-    private func invoke(scope:Scope,command:EngineExtensionInstallationCommand,consentTarget:EnginePermissionTarget<NSWindow>,isCurrent:@escaping @MainActor()->Bool,complete:@escaping Completion)->Cancel {
+    func invoke(scope:Scope,command:EngineExtensionInstallationCommand,consentTarget:EnginePermissionTarget<NSWindow>,isCurrent:@escaping @MainActor()->Bool,complete:@escaping Completion)->Cancel {
         guard !stopped,!EngineNativeEvents.isDelivering,let runtime,runtime.application.engineIsReady,
               !scope.profile.destroyed,!scope.profile.offTheRecord,scope.profile.path==scope.directory else{complete(.failure(.unavailable));return {}}
         // Individual public service exports are fixed in the authenticated pin.
@@ -148,7 +149,11 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
         guard selections[selection.id]===selection else{return}
         selections.removeValue(forKey:selection.id);selection.finish(result)
     }
-    func retire(window:NSWindow){for selection in Array(selections.values) where selection.window === window{finish(selection,.failure(.cancelled))}}
-    func stop(){guard !stopped else{return};stopped=true;for selection in Array(selections.values){finish(selection,.failure(.cancelled))}}
+    @discardableResult func installOriginalUBlock(from window:NSWindow,profileID:UUID,profileName:String,scope:Scope,cachedCurrent:@escaping @MainActor()->Bool,observe:@escaping @MainActor(@escaping @MainActor()->Void)->Cancel,complete:@escaping Completion)->Cancel {
+        guard !stopped,let originalUBlock else{complete(.failure(.unavailable));return{}}
+        return originalUBlock.install(from:window,profileID:profileID,profileName:profileName,scope:scope,cachedCurrent:cachedCurrent,observe:observe,complete:complete)
+    }
+    func retire(window:NSWindow){originalUBlock?.retire(window:window);for selection in Array(selections.values) where selection.window === window{finish(selection,.failure(.cancelled))}}
+    func stop(){guard !stopped else{return};stopped=true;originalUBlock?.stop();for selection in Array(selections.values){finish(selection,.failure(.cancelled))}}
 }
 #endif

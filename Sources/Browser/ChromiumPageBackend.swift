@@ -112,6 +112,36 @@ import BrowserCore
             self.findNeedsReset = false; tab.stopFinding()
         }
     }
+    var readerDocumentID: UUID? { findDocumentID }
+    @discardableResult func extractReaderArticle(expectedDocument: UUID, expectedContext: PageContext,
+        validating: @MainActor () -> Bool,
+        completion: @escaping @MainActor (Result<ReaderArticle, ReaderFailure>) -> Void) -> Bool {
+        let script: String
+        do { script = try ReaderResources.extractionScript() }
+        catch { return false }
+        guard !EngineNativeEvents.isDelivering, expectedContext == context,
+              let tab = ownedTab(presentation: true), findSession.documentID == expectedDocument else { return false }
+        let document = tab.committedDocumentCount
+        guard !tab.loading, let parts = URLComponents(string: tab.url),
+              ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
+              parts.host?.isEmpty == false, findSession.documentID == expectedDocument,
+              validating() else { return false }
+        // Pinned SDK Evaluate wraps code in function(post), in the main world.
+        // An ordinary JS return never delivers its result. Native grammar
+        // validation below is required even though Extract.js sanitizes too.
+        tab.evaluate("post((()=>{\n" + script + "\n})());") { [weak self] json in
+            MainActor.assumeIsolated {
+                EngineNativeEvents.scheduleAfterDelivery {
+                    guard let self, self.findSession.documentID == expectedDocument,
+                          let tab = self.ownedTab(presentation: true),
+                          tab.committedDocumentCount == document,
+                          self.findSession.documentID == expectedDocument else { return }
+                    completion(ReaderArticle.decode(json))
+                }
+            }
+        }
+        return true
+    }
     var canPrintPage: Bool {
         !EngineNativeEvents.isDelivering && ownedTab(presentation: true) != nil
     }

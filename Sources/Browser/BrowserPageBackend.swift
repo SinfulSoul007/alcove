@@ -29,6 +29,11 @@ enum BrowserNativeURLPolicy {
     var canSavePage: Bool { get }
     @discardableResult func savePage(expectedContext: PageContext,
                                      validating: @MainActor () -> Bool) -> Bool
+    /// Exact native document, separate from the Reader presentation document.
+    var readerDocumentID: UUID? { get }
+    @discardableResult func extractReaderArticle(expectedDocument: UUID, expectedContext: PageContext,
+        validating: @MainActor () -> Bool,
+        completion: @escaping @MainActor (Result<ReaderArticle, ReaderFailure>) -> Void) -> Bool
     var nativeView: NSView? { get }
     /// Exact physical document identity; nil when native Find is unavailable.
     var findDocumentID: UUID? { get }
@@ -47,6 +52,10 @@ enum BrowserNativeURLPolicy {
 }
 
 extension BrowserPageBackend {
+    var readerDocumentID: UUID? { nil }
+    @discardableResult func extractReaderArticle(expectedDocument: UUID, expectedContext: PageContext,
+        validating: @MainActor () -> Bool,
+        completion: @escaping @MainActor (Result<ReaderArticle, ReaderFailure>) -> Void) -> Bool { false }
     var canPrintPage: Bool { false }
     @discardableResult func printPage(expectedContext: PageContext,
                                       validating: @MainActor () -> Bool) -> Bool { false }

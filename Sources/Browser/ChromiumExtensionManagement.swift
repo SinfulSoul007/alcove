@@ -99,7 +99,10 @@ import AppKit
         }
         let actions=BrowserNativeExtensionInstallationActions(isCurrent:available,browse:{destination in
             guard available() else{return false};return browse(destination)
-        },loadUnpacked:{window,complete in choose(.unpacked,window,complete)},installCRX:{window,complete in choose(.crx,window,complete)})
+        },loadUnpacked:{window,complete in choose(.unpacked,window,complete)},installCRX:{window,complete in choose(.crx,window,complete)},installOriginalUBlock:{[weak installer,weak entry] window,complete in
+            guard let installer,let entry,entry.controller?.window === window,available() else{complete(.failure(.unavailable));return{}}
+            return installer.installOriginalUBlock(from:window,profileID:profileID,profileName:profileName,scope:entry.scope,cachedCurrent:cachedCurrent,observe:observe,complete:complete)
+        })
         let model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:profileName,installationActions:actions,makeSession:{changed in transport.makeSession(scope:entry.scope,changed:changed)})
         let controller=BrowserNativeExtensionManagerWindow(model:model,sourceWindow:source,closed:{[weak self,weak entry] in guard let self,let entry else{return};self.remove(entry)})
         entry.controller=controller;entries[key]=entry

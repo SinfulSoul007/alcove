@@ -11,7 +11,9 @@ extension BrowserStore {
             switch command {
             case .capturePage: return canRequestPageCapture
             case .exportEaselPNG, .exportEaselHTML: return canModifyLocalMetadata && focusedID.flatMap { easelContext(for: $0) } != nil
-            case .reader: return (primaryPeekView ?? currentView).map { canToggleReader(for: $0) } ?? false
+            case .reader:
+                if pageEngine == .chromium { return nativeReaderAvailable?() == true }
+                return (primaryPeekView ?? currentView).map { canToggleReader(for: $0) } ?? false
             case .pin: return canChangeTabMetadata && selectedTab?.url.isEmpty == false
             case .unpin: return canChangeTabMetadata && selectedTab?.pinned == true
             case .favorite: return canChangeTabMetadata && selectedTab?.url.isEmpty == false
@@ -45,7 +47,9 @@ extension BrowserStore {
         case .capturePage: requestPageCapture()
         case .exportEaselPNG: easelExportRequested?(.png)
         case .exportEaselHTML: easelExportRequested?(.html)
-        case .reader: if let web = primaryPeekView ?? currentView { toggleReader(web) }
+        case .reader:
+            if pageEngine == .chromium { nativeReaderRequested?() }
+            else if let web = primaryPeekView ?? currentView { toggleReader(web) }
         case .pin: if let tab = selectedTab, !tab.pinned { togglePin(tab.id) }
         case .unpin: if let tab = selectedTab, tab.pinned { togglePin(tab.id) }
         case .favorite: if let tab = selectedTab, tab.favorite != true { toggleFavorite(tab.id) }

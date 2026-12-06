@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var pendingStartupQuickRequests:[UUID:Int] = [:]
     var quickWindows: [QuickWindowKey: QuickBrowseWindowController] = [:]
     let easelCapture = EaselCaptureCoordinator()
+    var nativeReaderSessions: [ObjectIdentifier: BrowserNativeReaderSession] = [:]
     let pageOutput: PageOutputCoordinator
     lazy var bookmarkExports = BookmarkExportController(output: pageOutput)
     lazy var easelExports = EaselExportController(output: pageOutput)
@@ -181,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func capturePage() { performPageCapture(in: activeBrowserWindow) }
     @objc func toggleReader() {
         if deferFullscreenCommand(documentBound: true, perform: { [weak self] in self?.toggleReader() }) { return }
+        if toggleNativeReader(in: activeBrowserWindow) { return }
         if let target = outputTarget(in: activeBrowserWindow) { target.store.toggleReader(target.web) }
     }
     @objc func printPage() { performPageOutput(.printPage, in: activeBrowserWindow) }
@@ -232,6 +234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if store.presentedPanel == .boosts { Task { @MainActor [weak store] in _ = await store?.finishBoostEditor() } }
         else if store.presentedPanel != nil { store.presentedPanel = nil }
         else if store.commandVisible { store.dismissCommand() }
+        else if let reader = nativeReaderSession(in: window) {
+            if reader.searchVisible { reader.dismissFind() } else { reader.dismiss(restoringFocus: true) }
+        }
         else if store.findVisible { store.findVisible = false }
         else if store.primaryPeekView != nil { store.closePrimaryPeek() }
         else { return false }
@@ -253,6 +258,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return owner
     }
     func configurePrimaryActions(_ store: BrowserStore, owner: BrowserWindowOwner) {
+        store.nativeReaderAvailable = { [weak self, weak store] in
+            guard let self, let store, let window = self.activeBrowserWindow,
+                  self.windows[window] === store else { return false }
+            return self.canShowNativeReader(in: window, allowCommandPalette: true)
+        }
+        store.nativeReaderRequested = { [weak self, weak store] in
+            guard let self, let store, let window = self.activeBrowserWindow,
+                  self.windows[window] === store else { return }
+            _ = self.toggleNativeReader(in: window)
+        }
         store.easelExportRequested = { [weak self, weak store] format in
             guard let self, let store, let window = self.activeBrowserWindow, self.windows[window] === store else { return }
             self.performEaselExport(format, in: window)
@@ -568,6 +583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         fullscreenWindowCloseRequests.removeValue(forKey: ObjectIdentifier(window))
+        nativeReaderSessions[ObjectIdentifier(window)]?.dismiss()
         pageOutput.cancel(in: window)
         let owner = primaryOwners.removeValue(forKey: window); let lease = primaryLeases.removeValue(forKey: window)
         let store = windows.removeValue(forKey: window)
@@ -594,6 +610,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func applicationWillTerminate(_ notification: Notification) {
         guard !terminalCleanupComplete else { return }; terminalCleanupComplete = true
+        for reader in Array(nativeReaderSessions.values) { reader.dismiss() }
+        nativeReaderSessions.removeAll()
         cancelLocalFileOpenChoices()
         invalidateNativeTerminationReply(); outputTermination.cancelDecision()
         for token in Array(cancelledTerminations.keys) { finishNativeTerminationCancellation(token) }
@@ -734,6 +752,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if menuItem.action == #selector(manageExtensions) {return activeStore != nil}
         if menuItem.action == #selector(closePeek), hasMarkedText(in: NSApp.keyWindow) { return false }
         if menuItem.action == #selector(toggleReader) {
+            if browserStore(in: activeBrowserWindow)?.pageEngine == .chromium {
+                menuItem.title = nativeReaderSession(in: activeBrowserWindow) == nil ? "Show Reader" : "Exit Reader"
+                return canShowNativeReader(in: activeBrowserWindow)
+            }
             guard let target = outputTarget(in: activeBrowserWindow) else { return false }
             menuItem.title = target.store.readerSession(for: target.web) == nil ? "Show Reader" : "Exit Reader"
             return target.window.attachedSheet == nil && target.web.window?.attachedSheet == nil && target.store.canToggleReader(for: target.web)
@@ -949,6 +971,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func forward() { activePageBackend?.navigate(.forward) }
     @objc func find() {
         if deferFullscreenCommand(documentBound: true, perform: { [weak self] in self?.find() }) { return }
+        if let reader = nativeReaderSession(in: activeBrowserWindow) { reader.requestFind(); return }
         if let source = activeWebView, let reader = activeStore?.readerSession(for: source) { reader.requestFind(); return }
         if let quick = activeQuick { quick.state.showFind() } else { activeStore?.beginPageFind() }
     }
@@ -971,6 +994,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return true
     }
     func zoom(_ amount: Double) {
+        if let reader = nativeReaderSession(in: activeBrowserWindow) {
+            guard amount.isFinite else { return }
+            reader.reader.pageZoom = min(3, max(0.5, reader.reader.pageZoom + amount)); return
+        }
         if zoomEasel(amount, in: activeBrowserWindow) { return }
         if let source = activeWebView { let web = activeStore?.readerSession(for: source)?.reader ?? source; web.pageZoom = min(3, max(0.5, web.pageZoom + amount)); return }
         guard amount.isFinite, let page = activePageBackend, let context = page.navigationSnapshot?.context,
@@ -980,6 +1007,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func zoomIn() { zoom(0.1) }
     @objc func zoomOut() { zoom(-0.1) }
     @objc func resetZoom() {
+        if let reader = nativeReaderSession(in: activeBrowserWindow) { reader.reader.pageZoom = 1; return }
         if zoomEasel(0, in: activeBrowserWindow, reset: true) { return }
         if let source = activeWebView { (activeStore?.readerSession(for: source)?.reader ?? source).pageZoom = 1; return }
         guard let page = activePageBackend, let context = page.navigationSnapshot?.context,

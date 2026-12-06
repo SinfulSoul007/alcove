@@ -16,6 +16,8 @@ import BrowserCore
     downloads.perform(.pause,item:entry,profileID:store.activeProfileID)
     downloads.perform(.resume,item:entry,profileID:store.activeProfileID)
     downloads.reveal(entry,profileID:store.activeProfileID)
+    downloads.open(entry,profileID:store.activeProfileID)
+    downloads.perform(.keep,item:entry,profileID:store.activeProfileID)
     _ = ChromiumDownloadsPanel(downloads:downloads,profileID:store.activeProfileID)
     downloads.hide(token);downloads.stop()
 }

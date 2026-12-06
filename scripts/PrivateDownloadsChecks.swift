@@ -5,8 +5,8 @@ import BrowserCore
     static var checks=0,failures=0
     static func check(_ value:Bool,_ name:String){checks+=1;if !value{failures+=1};print("\(value ? "PASS":"FAIL"): \(name)")}
     static let ownID="22222222-2222-4222-8222-222222222222",normalID="33333333-3333-4333-8333-333333333333"
-    static func data()->Data {
-        let row:[String:Any]=["id":ownID,"url":"https://owned.example/private","filename":"private.txt","path":"/tmp/private.txt","state":"downloading","paused":false,"received":12.0,"total":48.0,"speed":6.0,"mimeType":"text/plain","dangerous":false,"error":NSNull(),"offTheRecord":true,"startTime":1730000000000.0,"sha256":NSNull()]
+    static func data(dangerous:Bool=false)->Data {
+        let row:[String:Any]=["id":ownID,"url":"https://owned.example/private","filename":"private.txt","path":"/tmp/private.txt","state":"downloading","paused":false,"received":12.0,"total":48.0,"speed":6.0,"mimeType":"text/plain","dangerous":dangerous,"error":NSNull(),"offTheRecord":true,"startTime":1730000000000.0,"sha256":NSNull()]
         var regular=row;regular["id"]=normalID;regular["offTheRecord"]=false;regular["filename"]="regular-history.txt"
         return try! JSONSerialization.data(withJSONObject:["downloads":[regular,row]])
     }
@@ -67,6 +67,15 @@ import BrowserCore
         try FileManager.default.createDirectory(atPath:c.directory,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         late?(.success(data()))
         check(c.session.entries.isEmpty && c.session.isStopped && !c.scope.isCurrent(),"Replacing a reserved parent inode revokes pending private replies and its scope")
+        let keep=try await Fixture(base.appendingPathComponent("keep/Chromium"))
+        defer{keep.close()}
+        keep.session.refresh();keep.flush();keep.answers.last?(.success(data(dangerous:true)))
+        check(!keep.session.perform(.keep,id:ownID),"Private unsafe downloads also require explicit confirmation")
+        let approval=keep.session.requestDangerousDownloadApproval(id:ownID)!
+        check(keep.session.requestDangerousDownloadApproval(id:normalID)==nil,"Private confirmation cannot select its parent's normal history")
+        check(keep.session.confirmDangerousDownload(approval),"Explicit Keep can approve the original private group's unsafe row")
+        keep.flush()
+        check(keep.requests.last?.1 == .command(id:ownID,command:.keep) && keep.requests.last?.0==keep.directory,"Private Keep retains its reserved parent directory and original private GUID")
         let d=try await Fixture(base.appendingPathComponent("d/Chromium"))
         defer{d.close()}
         let captured=d.scope;d.window.surface.confirmClose()

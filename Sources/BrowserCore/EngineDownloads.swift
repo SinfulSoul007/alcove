@@ -5,7 +5,7 @@ public enum EngineDownloadsFailure: Error, Equatable, Sendable {
     case unavailable, invalidReply, cancelled, privateScopeUnavailable, timedOut
     case engine(String)
 }
-public enum EngineDownloadCommand: String, Equatable, Sendable { case cancel, pause, resume }
+public enum EngineDownloadCommand: String, Equatable, Sendable { case cancel, pause, resume, keep }
 public enum EngineDownloadsRequest: Equatable, Sendable { case list, command(id:String,command:EngineDownloadCommand) }
 public enum EngineDownloadState: String, Equatable, Sendable { case downloading, finished, cancelled, failed }
 
@@ -20,8 +20,9 @@ public struct EngineDownloadEntry: Equatable, Sendable, Identifiable {
     public var progress:Double? {total.map{min(1,max(0,received/$0))}}
     public var canReveal:Bool {state == .finished && !dangerous && !path.isEmpty}
     public func allows(_ command:EngineDownloadCommand)->Bool {
+        if command == .keep {return dangerous && (state == .downloading || state == .finished)}
         guard state == .downloading else{return false}
-        switch command {case .cancel:return true;case .pause:return !paused;case .resume:return paused}
+        switch command {case .cancel:return true;case .pause:return !paused;case .resume:return paused;case .keep:return false}
     }
     public func commandArguments(_ command:EngineDownloadCommand)->String? {
         guard allows(command),let bytes=try? JSONSerialization.data(withJSONObject:["id":id,"command":command.rawValue],options:[.sortedKeys]) else{return nil}
@@ -104,6 +105,33 @@ private struct DownloadFields {
     }
 }
 
+/// Saved-file authority retains the regular-file identity captured for a safe,
+/// completed native GUID. A path alone can never become an Open/Reveal action.
+public struct EngineDownloadedFile<Identity:Equatable> {
+    private let id:String,path:String,isPrivate:Bool,identity:Identity
+    public init?(entry:EngineDownloadEntry,identity:Identity) {
+        guard entry.canReveal else{return nil}
+        id=entry.id;path=entry.path;isPrivate=entry.isPrivate;self.identity=identity
+    }
+    public func matches(_ entry:EngineDownloadEntry)->Bool {
+        entry.id==id && entry.path==path && entry.isPrivate==isPrivate && entry.canReveal
+    }
+    @MainActor public func validatedURL(entry:EngineDownloadEntry,identityAtURL:@MainActor(URL)->Identity?,isCurrent:@MainActor()->Bool)->URL? {
+        guard isCurrent(),matches(entry) else{return nil}
+        let url=URL(fileURLWithPath:path)
+        guard identityAtURL(url)==identity,isCurrent() else{return nil}
+        return url
+    }
+}
+
+/// A one-shot confirmation for exactly the unsafe row shown by one session.
+/// Only the owning session can issue it; neither a GUID nor a command is consent.
+public struct EngineDangerousDownloadApproval: Equatable, Sendable, Identifiable {
+    public let id:UUID
+    public let entry:EngineDownloadEntry
+    fileprivate init(entry:EngineDownloadEntry){id=UUID();self.entry=entry}
+}
+
 /// A collection owns one normal profile or reserved private group. A revoked
 /// session never becomes valid again; the host must acquire a fresh capability.
 @MainActor public final class EngineDownloadsSession {
@@ -126,6 +154,7 @@ private struct DownloadFields {
     private let invoke:@MainActor(EngineDownloadsRequest,@escaping @MainActor()->Bool,@escaping Answer)->Cancel
     private let changed:@MainActor()->Void
     private var active:Work?
+    private var dangerousApproval:EngineDangerousDownloadApproval?
     public init(isPrivate:Bool,privateNamespace:EnginePrivateDownloadsNamespace?=nil,isCurrent:@escaping @MainActor()->Bool,schedule:@escaping @MainActor(@escaping @MainActor()->Void)->Void,
                 invoke:@escaping @MainActor(EngineDownloadsRequest,@escaping @MainActor()->Bool,@escaping Answer)->Cancel,changed:@escaping @MainActor()->Void) {
         self.isPrivate=isPrivate;self.privateNamespace=privateNamespace;self.isCurrent=isCurrent;self.schedule=schedule;self.invoke=invoke;self.changed=changed
@@ -135,14 +164,37 @@ private struct DownloadFields {
         guard !isStopped,(!isPrivate || privateNamespace?.isCurrent()==true),isCurrent() else{return false}
         return !isStopped
     }
+    /// Periodic polling must not compete with an outstanding user decision.
+    /// Ownership is still reconciled so a paused poll never extends authority.
+    public func poll(){if dangerousApproval != nil {reconcile();return};refresh()}
     public func refresh(){guard !(isPrivate && privateNamespace == nil),!isStopped,active == nil else{return};_ = begin(.list)}
     @discardableResult public func perform(_ command:EngineDownloadCommand,id:String)->Bool {
-        guard !(isPrivate && privateNamespace == nil),!isStopped,active == nil,authorized(),
+        guard command != .keep,!(isPrivate && privateNamespace == nil),!isStopped,active == nil,authorized(),
               let entry=entries.first(where:{$0.id==id}),entry.allows(command) else{return false}
         return begin(.command(id:entry.id,command:command))
     }
+    public func requestDangerousDownloadApproval(id:String)->EngineDangerousDownloadApproval? {
+        guard active == nil,authorized(),active == nil,
+              let entry=entries.first(where:{$0.id==id}),entry.isPrivate==isPrivate,entry.allows(.keep) else{return nil}
+        let approval=EngineDangerousDownloadApproval(entry:entry)
+        dangerousApproval=approval;return approval
+    }
+    /// Cache-only so the host can dismiss stale UI even during native delivery.
+    public func isDangerousDownloadApprovalCurrent(_ approval:EngineDangerousDownloadApproval)->Bool {
+        !isStopped && dangerousApproval==approval && entries.contains(approval.entry)
+    }
+    public func cancelDangerousDownloadApproval(_ approval:EngineDangerousDownloadApproval) {
+        if dangerousApproval==approval {dangerousApproval=nil}
+    }
+    @discardableResult public func confirmDangerousDownload(_ approval:EngineDangerousDownloadApproval)->Bool {
+        guard isDangerousDownloadApprovalCurrent(approval) else{return false}
+        dangerousApproval=nil
+        guard active == nil,authorized(),active == nil,entries.contains(approval.entry),approval.entry.allows(.keep) else{return false}
+        return begin(.command(id:approval.entry.id,command:.keep))
+    }
     @discardableResult private func begin(_ request:EngineDownloadsRequest)->Bool {
         guard authorized(),active == nil else{reconcile();return false}
+        if case .command=request {dangerousApproval=nil}
         let work=Work();active=work;failure=nil;changed()
         guard active === work,!isStopped else{return false}
         schedule{[weak self,weak work] in
@@ -176,13 +228,14 @@ private struct DownloadFields {
         guard authorized() else{stop();return}
         guard active == nil else{return}
         if let problem{entries=[];failure=problem}else if let next{entries=next;failure=nil}
+        if let approval=dangerousApproval,!entries.contains(approval.entry) {dangerousApproval=nil}
         changed()
         if case .command=request,problem == nil{refresh()}
     }
     public func reconcile(){if !(isPrivate && privateNamespace == nil) && !isStopped && !authorized(){stop()}}
     public func stop() {
         guard !isStopped else{return};isStopped=true
-        let work=active;active=nil;entries=[];failure = .cancelled
+        let work=active;active=nil;dangerousApproval=nil;entries=[];failure = .cancelled
         work?.end();changed()
     }
 }

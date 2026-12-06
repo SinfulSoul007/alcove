@@ -58,6 +58,23 @@ enum BrowserPageSourceError: Error { case unavailable, wrongScope, busy }
         return inner.stopFinding(expectedDocument: expectedDocument, expectedContext: expectedContext,
                                  validating: { self.currentFindModel && validating() })
     }
+    var readerDocumentID: UUID? {
+        guard !EngineNativeEvents.isDelivering, current, let document = inner.readerDocumentID,
+              currentFindModel else { return nil }
+        return document
+    }
+    @discardableResult func extractReaderArticle(expectedDocument: UUID, expectedContext: PageContext,
+        validating: @MainActor () -> Bool,
+        completion: @escaping @MainActor (Result<ReaderArticle, ReaderFailure>) -> Void) -> Bool {
+        guard !EngineNativeEvents.isDelivering, expectedContext == binding.context, current,
+              inner.readerDocumentID == expectedDocument, current else { return false }
+        return inner.extractReaderArticle(expectedDocument: expectedDocument, expectedContext: expectedContext,
+            validating: { self.currentFindModel && validating() }) { [weak self] result in
+                guard let self, self.current, self.inner.readerDocumentID == expectedDocument,
+                      self.currentFindModel else { return }
+                completion(result)
+            }
+    }
     var canPrintPage: Bool {
         guard !EngineNativeEvents.isDelivering, current,
               inner.navigationSnapshot?.context == binding.context,
