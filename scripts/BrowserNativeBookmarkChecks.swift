@@ -215,7 +215,7 @@ private enum BookmarkCheckError: Error { case missingWindow, missingMenu, focusT
         let bookmarksBeforeSplit = normal.store.library.bookmarks
         let shiftedSplit = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: normal.window.windowNumber,
-            context: nil, characters: "D", charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2)!
+            context: nil, characters: "D", charactersIgnoringModifiers: "D", isARepeat: false, keyCode: 2)!
         let acceptedSplit = NSApp.mainMenu?.performKeyEquivalent(with: shiftedSplit) == true
         check(acceptedSplit && normal.store.splitLayout?.tabIDs == [id, alternate.id],
               "Actual Shift-Cmd-D retains Toggle Split View for the original and alternate native tabs")

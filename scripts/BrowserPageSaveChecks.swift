@@ -149,7 +149,7 @@ private enum SavePageCheckError: Error { case missingWindow, missingMenu, focusT
         check(source.page.requests.isEmpty, "Save Page menu validation never starts saving")
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: normal.window.windowNumber,
-            context: nil, characters: "S", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1)!
+            context: nil, characters: "S", charactersIgnoringModifiers: "S", isARepeat: false, keyCode: 1)!
         stage("before-cmd-shift-s")
         let acceptedCmdShiftS = NSApp.mainMenu?.performKeyEquivalent(with: event) == true
         stage("after-cmd-shift-s")

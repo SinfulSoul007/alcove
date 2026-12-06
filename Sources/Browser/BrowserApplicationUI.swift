@@ -235,8 +235,10 @@ import BrowserCore
             for item in menu.items {
                 if let submenu = item.submenu, contains(submenu) { return true }
                 guard item.target === host, item.action != nil, !item.keyEquivalent.isEmpty else { continue }
-                if item.keyEquivalentModifierMask.intersection(relevant) == flags,
-                   keys.contains(item.keyEquivalent.lowercased()) { return true }
+                var expected = item.keyEquivalentModifierMask.intersection(relevant)
+                if item.keyEquivalent.utf8.count == 1, let character = item.keyEquivalent.utf8.first,
+                   (65...90).contains(character) { expected.insert(.shift) }
+                if expected == flags, keys.contains(item.keyEquivalent.lowercased()) { return true }
             }
             return false
         }

@@ -658,7 +658,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let item = NSMenuItem(); item.title = title; let menu = NSMenu(title: title); item.submenu = menu; main.addItem(item); return menu
         }
         func add(_ menu: NSMenu, _ title: String, _ action: Selector, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command) {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key); item.keyEquivalentModifierMask = modifiers; item.target = self; menu.addItem(item)
+            let shiftedLetter = modifiers.contains(.shift) && key.utf8.count == 1 &&
+                key.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) }
+            let equivalent = shiftedLetter ? key.uppercased() : key
+            let mask = shiftedLetter ? modifiers.subtracting(.shift) : modifiers
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: equivalent); item.keyEquivalentModifierMask = mask; item.target = self; menu.addItem(item)
         }
         let app = submenu("Alcove")
         add(app, "About Alcove", #selector(about), ""); add(app, "Settings…", #selector(settings), ",")
@@ -694,8 +698,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add(file, "Close Tab", #selector(closeTab), "w"); add(file, "Reopen Closed Tab", #selector(reopen), "t", [.command, .shift])
         let edit = submenu("Edit")
         for (title, action, key) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] { edit.addItem(NSMenuItem(title: title, action: Selector(action), keyEquivalent: key)) }
-        let redo = NSMenuItem(title: "Redo", action: #selector(EaselCanvasDocumentView.redo(_:)), keyEquivalent: "z")
-        redo.keyEquivalentModifierMask = [.command, .shift]
+        let redo = NSMenuItem(title: "Redo", action: #selector(EaselCanvasDocumentView.redo(_:)), keyEquivalent: "Z")
+        redo.keyEquivalentModifierMask = .command
         edit.insertItem(redo, at: 1); edit.insertItem(.separator(), at: 2)
         add(edit, "Find in Page…", #selector(find), "f")
         let view = submenu("View")
