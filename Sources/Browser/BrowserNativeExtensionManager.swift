@@ -102,6 +102,9 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     func canModify(_ entry:EngineExtensionCatalogEntry)->Bool {
         !isClosed && !busy && entry.mayModify && !entry.blockedByPolicy && catalog?.entries.contains(entry)==true
     }
+    func canChangeUserScripts(_ entry:EngineExtensionCatalogEntry)->Bool {
+        canModify(entry) && entry.userScriptsAvailable
+    }
     func canPin(_ entry:EngineExtensionCatalogEntry)->Bool {
         !isClosed && !busy && !entry.blockedByPolicy && catalog?.entries.contains(entry)==true
     }
@@ -258,10 +261,19 @@ private struct NativeExtensionManagerView:View {
                                 Button("Reload"){model.perform(.reload(entry.id))}.disabled(!model.canModify(entry))
                                 Button("Remove…",role:.destructive){remove(entry.id)}.disabled(!model.canModify(entry))
                             }
+                            if entry.userScriptsAvailable {
+                                VStack(alignment:.leading,spacing:4){
+                                    Toggle("Allow user scripts",isOn:Binding(get:{entry.userScripts},set:{model.perform(.setUserScripts(entry.id,$0))}))
+                                        .toggleStyle(.checkbox).disabled(!model.canChangeUserScripts(entry))
+                                        .accessibilityIdentifier("AlcoveExtensionUserScripts-"+entry.id)
+                                    Text("Let this extension run scripts you add to it.").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             if !entry.mayModify || entry.blockedByPolicy{Label("Managed by policy",systemImage:"building.2").font(.caption).foregroundStyle(.secondary)}
                             DisclosureGroup("Details"){
                                 VStack(alignment:.leading,spacing:6){
                                     Text(entry.id).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
+                                    if !entry.userScriptsAvailable{Text("User scripts are unavailable for this extension.").foregroundStyle(.secondary)}
                                     if !entry.permissions.isEmpty{Text("Permissions: "+entry.permissions.joined(separator:", ")).textSelection(.enabled)}
                                     if !entry.sites.isEmpty{Text("Sites: "+entry.sites.joined(separator:", ")).textSelection(.enabled)}
                                     ForEach(Array(entry.errors.enumerated()),id:\.offset){_,error in Label(error,systemImage:"exclamationmark.triangle").textSelection(.enabled)}

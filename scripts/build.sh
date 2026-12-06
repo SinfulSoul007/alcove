@@ -125,6 +125,16 @@ run_original_ublock_installation_checks() {
     if [[ -n "${ALCOVE_UBLOCK_RELEASE_ARCHIVE:-}" ]]; then "$MANUAL/original-ublock-installation-checks" "$ALCOVE_UBLOCK_RELEASE_ARCHIVE"; else "$MANUAL/original-ublock-installation-checks"; fi
 }
 if [[ "${1:-}" == "original-ublock-installation-test" ]]; then run_original_ublock_installation_checks; exit; fi
+run_extension_management_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineExtensionManagementChecks.swift -o "$MANUAL/extension-management-checks"
+    "$MANUAL/extension-management-checks"
+}
+if [[ "${1:-}" == "extension-management-test" ]]; then run_extension_management_core_checks; exit; fi
+if [[ "${1:-}" == "native-extension-permission-controls-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionPermissionControlsChecks.swift -o "$MANUAL/native-extension-permission-controls-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-permission-controls-checks"; fi
+    exit
+fi
 run_default_browser_core_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/DefaultBrowserRequestChecks.swift -o "$MANUAL/default-browser-checks"
     "$MANUAL/default-browser-checks"
@@ -158,6 +168,7 @@ if [[ "${1:-}" == "chromium-policy-test" ]]; then
     "$MANUAL/selected-local-file-url-checks" 2>&1 | tee "$evidence/selected-local-file-policy.log"
     run_chromium_downloads_core_checks 2>&1 | tee "$evidence/downloads-core.log"
     run_chromium_reader_article_checks 2>&1 | tee "$evidence/reader-article.log"
+    run_extension_management_core_checks 2>&1 | tee "$evidence/extension-management-core.log"
     run_default_browser_core_checks 2>&1 | tee "$evidence/default-browser-core.log"
     run_page_pdf_core_checks 2>&1 | tee "$evidence/page-pdf-core.log"
     run_page_capture_payload_checks 2>&1 | tee "$evidence/page-capture-payload.log"
@@ -179,11 +190,6 @@ fi
 if [[ "${1:-}" == "native-extension-crx-ui-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionCRXActionsChecks.swift -o "$MANUAL/native-extension-crx-ui-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-crx-ui-checks"; fi
-    exit
-fi
-if [[ "${1:-}" == "extension-management-test" ]]; then
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineExtensionManagementChecks.swift -o "$MANUAL/extension-management-checks"
-    "$MANUAL/extension-management-checks"
     exit
 fi
 if [[ "${1:-}" == "native-extension-menu-test" ]]; then
@@ -1209,6 +1215,7 @@ if [[ "${1:-}" == "test" ]]; then
     run_live_media_deadline_checks
     run_chromium_downloads_core_checks
     run_chromium_reader_article_checks
+    run_extension_management_core_checks
     run_default_browser_core_checks
     run_page_pdf_core_checks
     run_page_capture_payload_checks

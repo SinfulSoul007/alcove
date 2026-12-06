@@ -14,7 +14,7 @@ on:
       page_command:
         description: Focus one native page command; all runs every page-command fixture
         type: choice
-        options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, browser-local-file-open-test, browser-local-file-acceptance-test, stored-page-source-test, browser-native-reader-test, browser-native-pdf-test, browser-native-easel-capture-test, native-extension-sidepanel-test]
+        options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, browser-local-file-open-test, browser-local-file-acceptance-test, stored-page-source-test, browser-native-reader-test, browser-native-pdf-test, browser-native-easel-capture-test, native-extension-sidepanel-test, native-extension-permission-controls-test]
         default: all
       motion_geometry:
         description: Collect read-only viewport and compositor geometry during sidebar checks
@@ -111,7 +111,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(inputs.suite == 'browser-completion' && '["browser-native-reader-test","native-download-actions-test","native-extension-installation-ui-test","native-extension-crx-ui-test","stored-page-source-test"]' || inputs.suite == 'browser-features' && '["browser-native-pdf-test","browser-native-easel-capture-test","native-extension-sidepanel-test","sidebar-native-rendering-test"]' || '["native-url-navigation-test","native-extension-installation-ui-test","chromium-incoming-link-test","native-extension-crx-ui-test","browser-page-zoom-test","browser-page-find-test","native-window-adoption-ui-test","native-downloads-availability-test","browser-page-print-test","browser-tab-audio-test","browser-native-bookmark-test","browser-page-save-test","browser-local-file-open-test","browser-local-file-acceptance-test","stored-page-source-test","sidebar-native-rendering-test","browser-native-reader-test","native-download-actions-test","browser-native-pdf-test","browser-native-easel-capture-test","native-extension-sidepanel-test"]') }}
+        mode: ${{ fromJSON(inputs.suite == 'browser-completion' && '["browser-native-reader-test","native-download-actions-test","native-extension-installation-ui-test","native-extension-crx-ui-test","stored-page-source-test"]' || inputs.suite == 'browser-features' && '["browser-native-pdf-test","browser-native-easel-capture-test","native-extension-sidepanel-test","sidebar-native-rendering-test"]' || '["native-url-navigation-test","native-extension-installation-ui-test","chromium-incoming-link-test","native-extension-crx-ui-test","browser-page-zoom-test","browser-page-find-test","native-window-adoption-ui-test","native-downloads-availability-test","browser-page-print-test","browser-tab-audio-test","browser-native-bookmark-test","browser-page-save-test","browser-local-file-open-test","browser-local-file-acceptance-test","stored-page-source-test","sidebar-native-rendering-test","browser-native-reader-test","native-download-actions-test","browser-native-pdf-test","browser-native-easel-capture-test","native-extension-sidepanel-test","native-extension-permission-controls-test"]') }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
@@ -150,7 +150,7 @@ jobs:
           set -o pipefail
           bash scripts/build.sh easel-static-capture-test 2>&1 | tee .build/chromium-sprint-evidence/capture-regression.log
       - name: Verify existing native manager behavior
-        if: matrix.mode == 'native-extension-installation-ui-test'
+        if: matrix.mode == 'native-extension-installation-ui-test' || matrix.mode == 'native-extension-permission-controls-test'
         run: |
           set -o pipefail
           bash scripts/build.sh native-extension-manager-test 2>&1 | tee .build/chromium-sprint-evidence/manager-regression.log
@@ -692,6 +692,11 @@ jobs:
         run: |
           set -o pipefail
           bash scripts/build.sh easel-static-capture-test 2>&1 | tee .build/chromium-sprint-evidence/capture-regression.log
+      - name: Verify existing native manager behavior
+        if: matrix.mode == 'native-extension-permission-controls-test'
+        run: |
+          set -o pipefail
+          bash scripts/build.sh native-extension-manager-test 2>&1 | tee .build/chromium-sprint-evidence/manager-regression.log
       - name: Verify inputs stayed unchanged
         if: always()
         run: |

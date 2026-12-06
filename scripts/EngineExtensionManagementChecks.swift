@@ -1,12 +1,13 @@
 import Foundation
+import CoreFoundation
 import BrowserCore
 
 @main struct Checks {
     @MainActor static var count=0,failures=0
     @MainActor static func check(_ value:Bool,_ name:String){count+=1;if !value{failures+=1};print("\(value ? "PASS":"FAIL"): \(name)")}
     static let id=String(repeating:"a",count:32)
-    static func catalog(enabled:Bool=true,modifiable:Bool=true,blocked:Bool=false) throws -> EngineExtensionCatalog {
-        let row:[String:Any] = ["id":id,"name":"Sample","version":"1","description":"Test extension","state":enabled ? "enabled":"disabled","location":"internal","enabled":enabled,"incognito":false,"fileAccess":false,"userScriptsAvailable":false,"userScripts":false,"pinned":false,"mayModify":modifiable,"blockedByPolicy":blocked,"permissions":["tabs"],"sites":[],"errors":[],"siteAccess":NSNull(),"optionsUrl":NSNull(),"homepageUrl":NSNull(),"path":NSNull()]
+    static func catalog(enabled:Bool=true,modifiable:Bool=true,blocked:Bool=false,userScriptsAvailable:Bool=false,userScripts:Bool=false) throws -> EngineExtensionCatalog {
+        let row:[String:Any] = ["id":id,"name":"Sample","version":"1","description":"Test extension","state":enabled ? "enabled":"disabled","location":"internal","enabled":enabled,"incognito":false,"fileAccess":false,"userScriptsAvailable":userScriptsAvailable,"userScripts":userScripts,"pinned":false,"mayModify":modifiable,"blockedByPolicy":blocked,"permissions":["tabs"],"sites":[],"errors":[],"siteAccess":NSNull(),"optionsUrl":NSNull(),"homepageUrl":NSNull(),"path":NSNull()]
         return try EngineExtensionCatalog(data:JSONSerialization.data(withJSONObject:["extensions":[row]]))
     }
     @MainActor final class Profile {}
@@ -66,6 +67,30 @@ import BrowserCore
         do {let f=Fixture();let lifetime=EngineExtensionManagementLifetime(cachedCurrent:{[weak f] in f?.valid==true});f.managementLifetime=lifetime;f.load(value);f.session.perform(.uninstall(id));f.valid=false;lifetime.authorityChanged();f.valid=true;f.flush();check(f.mutations.isEmpty && f.session.isClosed,"Suspend and restore before queue drain cannot revive the pending original-profile mutation")}
         do {var available=true,nativeChecks=0;let lifetime=EngineExtensionManagementLifetime(cachedCurrent:{available});available=false;lifetime.authorityChanged();available=true;check(!lifetime.isCurrent({nativeChecks+=1;return true}) && nativeChecks==0,"Callback-safe revocation is permanent and refuses deferred native validation")}
         do {let lifetime=EngineExtensionManagementLifetime(cachedCurrent:{true});lifetime.authorityChanged();check(lifetime.isCurrent({true}),"An unrelated authority notification keeps an available original profile usable")}
+        for allowed in [true,false] {
+            let command=EngineExtensionManagementCommand.setUserScripts(id,allowed)
+            let payload=try JSONSerialization.jsonObject(with:Data(command.argumentsJSON!.utf8)) as! [String:Any]
+            let options=payload["options"] as? [String:Any],flag=options?["userScripts"] as? NSNumber
+            check(payload.count==2 && payload["id"] as? String==id && options?.count==1 && flag?.boolValue==allowed && flag.map{CFGetTypeID($0)==CFBooleanGetTypeID()}==true,"User-script opt-in and revocation send only the exact installed ID and strict Boolean option")
+        }
+        check(EngineExtensionManagementCommand.setUserScripts("../bad",true).argumentsJSON==nil,"User-script access cannot turn an arbitrary path into native command authority")
+        do {let f=Fixture();f.load(value);f.session.perform(.setUserScripts(id,true));f.flush();check(f.mutations.isEmpty && f.session.catalog==value && f.session.error == .engine("User scripts are unavailable for this extension."),"An extension without available user-scripts support refuses the grant truthfully")}
+        for row in [try catalog(modifiable:false,userScriptsAvailable:true),try catalog(blocked:true,userScriptsAvailable:true)] {
+            let f=Fixture();f.load(row);f.session.perform(.setUserScripts(id,true));f.flush();check(f.mutations.isEmpty && f.session.error != nil,"User-script availability never grants policy or modification authority")
+        }
+        do {
+            let off=try catalog(userScriptsAvailable:true),on=try catalog(userScriptsAvailable:true,userScripts:true)
+            let f=Fixture();f.load(off);f.session.perform(.setUserScripts(id,true));f.flush()
+            check(f.mutations==[.setUserScripts(id,true)] && f.session.catalog==off,"Opt-in starts one exact-profile mutation and preserves actual access state while pending")
+            f.mutationReply?(.success(()));f.flush()
+            check(f.loads==2 && f.session.catalog==off && f.session.busy,"An acknowledgement alone never claims that user scripts became enabled")
+            f.loadReply?(.success(on));check(f.session.catalog==on && !f.session.busy,"Only refreshed native registry state confirms the user-script grant")
+            f.session.perform(.setUserScripts(id,false));f.flush();f.mutationReply?(.success(()));f.flush();f.loadReply?(.success(off))
+            check(f.mutations==[.setUserScripts(id,true),.setUserScripts(id,false)] && f.session.catalog==off && !f.session.busy,"The same explicit control can revoke user-script access and confirm its actual off state")
+        }
+        do {let f=Fixture();let off=try catalog(userScriptsAvailable:true);f.load(off);f.session.perform(.setUserScripts(id,true));f.flush();f.mutationReply?(.failure(.engine("Permission refused")));f.flush();check(f.session.catalog==off && f.loads==1 && f.session.error == .engine("Permission refused"),"Native grant refusal stays visible without claiming an enabled state or refreshing optimistically")}
+        do {let f=Fixture();f.load(try catalog(userScriptsAvailable:true));f.session.perform(.setUserScripts(id,true));f.valid=false;f.flush();check(f.mutations.isEmpty && f.session.isClosed,"Revoking the exact normal-profile scope before dispatch prevents a user-script grant")}
+        do {let f=Fixture();f.load(try catalog(userScriptsAvailable:true));f.session.perform(.setUserScripts(id,true));f.flush();let reply=f.mutationReply!;f.session.close();reply(.success(()));f.flush();check(f.loads==1 && f.session.catalog==nil && f.session.isClosed,"A late user-script acknowledgement cannot revive a closed original-profile manager")}
         try await profileScopes()
         print("Extension management: \(count) checks, \(failures) failures")
         exit(failures==0 ? 0:1)

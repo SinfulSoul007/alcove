@@ -1,0 +1,144 @@
+import AppKit
+import BrowserCore
+
+/// Real native manager and accessibility actions; only the vendor mutation and
+/// catalog reply boundary are controlled. No actual Chromium execution claimed.
+@main struct NativeExtensionPermissionControlsChecks {
+    static let id = String(repeating: "a", count: 32)
+    static func catalog(available: Bool = true, allowed: Bool = false, modifiable: Bool = true) throws -> EngineExtensionCatalog {
+        let row: [String: Any] = ["id": id, "name": "Owned user-script fixture", "version": "1", "description": "Controlled permission fixture",
+            "state": "enabled", "location": "internal", "enabled": true, "incognito": false, "fileAccess": false,
+            "userScriptsAvailable": available, "userScripts": allowed, "pinned": false, "mayModify": modifiable,
+            "blockedByPolicy": false, "permissions": ["userScripts"], "sites": ["https://example.com/*"], "errors": [],
+            "siteAccess": NSNull(), "optionsUrl": NSNull(), "homepageUrl": NSNull(), "path": NSNull()]
+        return try EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [row]]))
+    }
+    @MainActor final class Profile {}
+    @MainActor final class Fixture {
+        let profile = Profile(), profileID = UUID()
+        var valid = true, queue: [@MainActor () -> Void] = [], catalog: EngineExtensionCatalog
+        var loads = 0, mutations: [EngineExtensionManagementCommand] = []
+        var catalogReply: EngineExtensionManagementSession<Profile>.CatalogCompletion?
+        var mutationReply: EngineExtensionManagementSession<Profile>.MutationCompletion?
+        var deferCatalog = false
+        lazy var scope = EngineExtensionCatalogScope(profile: profile, directory: "/original/normal/profile", isCurrent: { [weak self] in self?.valid == true })!
+        lazy var model = BrowserNativeExtensionManagerModel(profileID: profileID, profileName: "Original normal profile", makeSession: { [unowned self] changed in
+            EngineExtensionManagementSession(scope: scope, isReady: { true }, schedule: { [weak self] in self?.queue.append($0) }, startTimeout: { _ in {} },
+                load: { [weak self] captured, gate, answer in
+                    guard let self, gate() else { return {} }
+                    precondition(captured.profile === self.profile && captured.directory == "/original/normal/profile")
+                    self.loads += 1; self.catalogReply = answer
+                    if !self.deferCatalog { answer(.success(self.catalog)) }
+                    return {}
+                }, mutate: { [weak self] captured, command, gate, answer in
+                    guard let self, gate() else { return {} }
+                    precondition(captured.profile === self.profile && captured.directory == "/original/normal/profile")
+                    self.mutations.append(command); self.mutationReply = answer; return {}
+                }, changed: changed)
+        })
+        init(_ catalog: EngineExtensionCatalog) { self.catalog = catalog }
+        func flush() { var count = 0; while !queue.isEmpty { queue.removeFirst()(); count += 1; precondition(count < 100) } }
+        func start() { model.refresh(); flush() }
+    }
+    @MainActor static func main() {
+        guard CaptureRuntime.qualified() else { fputs("Requires qualified disposable macOS 26 / Xcode 26.5 CI.\n", stderr); exit(78) }
+        setbuf(stdout, nil)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 60) { fputs("FAIL: User-script control fixture timeout\n", stderr); _exit(124) }
+        NSApplication.shared.setActivationPolicy(.regular)
+        Task { @MainActor in
+            do { exit(try await run()) } catch { print("FAIL: User-script control fixture precondition", error); exit(2) }
+        }
+        NSApp.run()
+    }
+    @MainActor static func run() async throws -> Int32 {
+        var checks = 0, failures = 0
+        func check(_ value: Bool, _ name: String) { checks += 1; if !value { failures += 1 }; print("\(value ? "PASS" : "FAIL"): \(name)") }
+        func wait(_ condition: @MainActor () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            guard condition() else { throw CocoaError(.userCancelled) }
+        }
+        func attribute(_ node: AnyObject, _ name: NSAccessibility.Attribute) -> Any? {
+            let selector = NSSelectorFromString("accessibilityAttributeValue:")
+            guard let object = node as? NSObject, object.responds(to: selector) else { return nil }
+            return object.perform(selector, with: name.rawValue)?.takeUnretainedValue()
+        }
+        func elements(_ root: Any) -> [AnyObject] {
+            var result: [AnyObject] = [], visited: Set<ObjectIdentifier> = []
+            func walk(_ value: Any) {
+                let node = value as AnyObject
+                guard result.count < 3000, visited.insert(ObjectIdentifier(node)).inserted else { return }
+                result.append(node)
+                ((attribute(node, .children) as? [Any] ?? []) + (node.accessibilityChildren?() ?? [])).forEach(walk)
+            }
+            walk(root); return result
+        }
+        func toggle(in window: NSWindow?) -> AnyObject? {
+            guard let view = window?.contentView else { return nil }
+            return elements(view).first { (attribute($0, .identifier) as? String ?? $0.accessibilityIdentifier?()) == "AlcoveExtensionUserScripts-" + id }
+        }
+        func value(_ node: AnyObject?) -> Int? {
+            guard let node else { return nil }
+            if let value=attribute(node, .value) as? NSNumber { return value.intValue }
+            let selector=NSSelectorFromString("accessibilityValue")
+            guard let object=node as? NSObject,object.responds(to:selector) else { return nil }
+            return (object.perform(selector)?.takeUnretainedValue() as? NSNumber)?.intValue
+        }
+        func press(_ node: AnyObject?) {
+            guard let node else { return }
+            let names = NSSelectorFromString("accessibilityActionNames"), perform = NSSelectorFromString("accessibilityPerformAction:")
+            if let object = node as? NSObject, object.responds(to: names), object.responds(to: perform),
+               let actions = object.perform(names)?.takeUnretainedValue() as? [String], actions.contains(NSAccessibility.Action.press.rawValue) {
+                _ = object.perform(perform, with: NSAccessibility.Action.press.rawValue)
+            } else { _ = node.accessibilityPerformPress?() }
+        }
+        let source = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 650), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        source.isReleasedWhenClosed = false; defer { source.close() }
+        let off = try catalog(), on = try catalog(allowed: true), fixture = Fixture(off); fixture.start()
+        let controller = BrowserNativeExtensionManagerWindow(model: fixture.model, sourceWindow: source, closed: {})
+        defer { controller.close() }
+        controller.surface(); NSApp.activate(ignoringOtherApps: true)
+        try await wait { toggle(in: controller.window) != nil }
+        check(value(toggle(in: controller.window)) == 0 && fixture.mutations.isEmpty,
+              "The actual native manager shows available user-script access off without auto-enabling it")
+        fixture.deferCatalog = true
+        press(toggle(in: controller.window)); try await wait { fixture.model.busy }; fixture.flush()
+        check(fixture.mutations == [.setUserScripts(id, true)] && fixture.model.catalog == off,
+              "Pressing the real opt-in control dispatches one original-profile grant without claiming changed access")
+        fixture.mutationReply?(.success(())); fixture.flush()
+        check(fixture.loads == 2 && fixture.model.busy && fixture.model.catalog == off,
+              "The native control waits for refreshed registry state after acknowledgement")
+        fixture.catalogReply?(.success(on))
+        try await wait { value(toggle(in: controller.window)) == 1 && !fixture.model.busy }
+        check(fixture.model.catalog == on, "The actual native checkbox reflects the refreshed enabled state")
+        press(toggle(in: controller.window)); try await wait { fixture.model.busy }; fixture.flush()
+        check(fixture.mutations == [.setUserScripts(id, true), .setUserScripts(id, false)],
+              "Pressing the same real control explicitly revokes user-script access")
+        fixture.mutationReply?(.success(())); fixture.flush(); fixture.catalogReply?(.success(off))
+        try await wait { value(toggle(in: controller.window)) == 0 && !fixture.model.busy }
+        check(fixture.model.catalog == off, "Refreshed native state confirms the revoked permission")
+        controller.close()
+        let unavailable = Fixture(try catalog(available: false)); unavailable.start()
+        let unavailableWindow = BrowserNativeExtensionManagerWindow(model: unavailable.model, sourceWindow: source, closed: {})
+        defer { unavailableWindow.close() }; unavailableWindow.surface()
+        check(toggle(in: unavailableWindow.window) == nil && !unavailable.model.canChangeUserScripts(unavailable.catalog.entries[0]),
+              "An unavailable extension offers no actionable user-script grant control")
+        unavailable.model.perform(.setUserScripts(id, true)); unavailable.flush()
+        check(unavailable.mutations.isEmpty && unavailable.model.errorMessage == "User scripts are unavailable for this extension.",
+              "A stale unavailable action reports the native capability limit without granting permission")
+        unavailableWindow.close()
+        let policy = Fixture(try catalog(modifiable: false)); policy.start()
+        let policyWindow = BrowserNativeExtensionManagerWindow(model: policy.model, sourceWindow: source, closed: {})
+        defer { policyWindow.close() }; policyWindow.surface()
+        try await wait { toggle(in: policyWindow.window) != nil }
+        press(toggle(in: policyWindow.window)); policy.flush()
+        check(!policy.model.canChangeUserScripts(policy.catalog.entries[0]) && policy.mutations.isEmpty,
+              "The actual policy-disabled user-script control cannot modify the extension")
+        policyWindow.close()
+        let revoked = Fixture(off); revoked.start(); revoked.model.perform(.setUserScripts(id, true)); revoked.valid = false; revoked.flush()
+        check(revoked.model.isClosed && revoked.mutations.isEmpty,
+              "Revoking the held normal-profile scope before deferred dispatch prevents the grant")
+        print("Native extension user-script controls: \(checks) checks, \(failures) failures")
+        return failures == 0 ? 0 : 1
+    }
+}

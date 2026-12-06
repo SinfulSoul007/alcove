@@ -3,19 +3,20 @@ import CoreFoundation
 
 /// Only these fixed native operations can be requested by the installed manager.
 public enum EngineExtensionManagementCommand:Equatable,Sendable {
-    case setEnabled(String,Bool),setPinned(String,Bool),reload(String),uninstall(String)
-    public var extensionID:String {switch self{case .setEnabled(let id,_),.setPinned(let id,_),.reload(let id),.uninstall(let id):return id}}
+    case setEnabled(String,Bool),setPinned(String,Bool),setUserScripts(String,Bool),reload(String),uninstall(String)
+    public var extensionID:String {switch self{case .setEnabled(let id,_),.setPinned(let id,_),.setUserScripts(let id,_),.reload(let id),.uninstall(let id):return id}}
     public var argumentsJSON:String? {
         let id=extensionID
         guard id.utf8.count==32,id.utf8.allSatisfy({(97...112).contains($0)}) else{return nil}
         var args:[String:Any]=["id":id]
-        switch self{case .setEnabled(_,let value):args["enabled"]=value;case .setPinned(_,let value):args["options"]=["pinned":value];case .reload,.uninstall:break}
+        switch self{case .setEnabled(_,let value):args["enabled"]=value;case .setPinned(_,let value):args["options"]=["pinned":value];case .setUserScripts(_,let value):args["options"]=["userScripts":value];case .reload,.uninstall:break}
         guard let data=try? JSONSerialization.data(withJSONObject:args,options:.sortedKeys) else{return nil}
         return String(data:data,encoding:.utf8)
     }
     public func canApply(to entry:EngineExtensionCatalogEntry)->Bool {
         guard extensionID==entry.id,!entry.blockedByPolicy else{return false}
         if case .setPinned=self{return true}
+        if case .setUserScripts=self{return entry.mayModify && entry.userScriptsAvailable}
         return entry.mayModify
     }
     public static func validateAcknowledgement(_ data:Data) throws {
@@ -67,6 +68,9 @@ public enum EngineExtensionManagementCommand:Equatable,Sendable {
     public func perform(_ command:EngineExtensionManagementCommand){
         guard !isClosed,!busy else{return}
         guard command.argumentsJSON != nil,let entry=catalog?.entries.first(where:{$0.id==command.extensionID}) else{error = .invalidReply;changed();return}
+        if case .setUserScripts=command,!entry.userScriptsAvailable {
+            error = .engine("User scripts are unavailable for this extension.");changed();return
+        }
         guard command.canApply(to:entry) else{error = .engine("This extension is managed by policy and cannot be changed.");changed();return}
         begin(.mutation(command))
     }

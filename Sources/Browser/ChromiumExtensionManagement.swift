@@ -29,7 +29,7 @@ private func chromiumExtensionManagementReply(_ context:UnsafeMutableRawPointer?
         let function:ac_engine_call_t?
         switch command {
         case .setEnabled:function=alcove_extension_set_enabled_function()
-        case .setPinned:function=alcove_extension_configure_function()
+        case .setPinned,.setUserScripts:function=alcove_extension_configure_function()
         case .reload:function=alcove_extension_reload_function()
         case .uninstall:function=alcove_extension_uninstall_function()
         }
