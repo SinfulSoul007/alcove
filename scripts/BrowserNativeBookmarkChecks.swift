@@ -123,46 +123,6 @@ private enum BookmarkCheckError: Error { case missingWindow, missingMenu, focusT
         try await focus(normal.window)
         guard let menu = item(#selector(AppDelegate.bookmark), in: NSApp.mainMenu) else { throw BookmarkCheckError.missingMenu }
         let originalBinding = source.binding, originalTabs = normal.store.space.tabs.map(\.id)
-        func diagnostic(_ label: String, actionAvailable: Bool? = nil) {
-            let store = normal.store, writer = normal.store.metadataWriter
-            let values: [String: Any] = [
-                "stage": label, "message": store.message ?? "<nil>",
-                "actionAvailable": actionAvailable.map(String.init) ?? "not-probed",
-                "bookmarkURLs": store.library.bookmarks.map(\.url),
-                "pinned": store.tab(id)?.pinned == true, "homeURL": store.tab(id)?.homeURL ?? "<nil>",
-                "activeWindowMatches": app.activeBrowserWindow === normal.window,
-                "keyWindowMatches": NSApp.keyWindow === normal.window,
-                "windowVisible": normal.window.isVisible, "attachedSheet": normal.window.attachedSheet != nil,
-                "keySheetParent": NSApp.keyWindow?.sheetParent != nil,
-                "callbackDelivery": EngineNativeEvents.isDelivering, "terminalCleanup": app.terminalCleanupComplete,
-                "savingEnabled": store.savingEnabled, "writerSavingEnabled": writer.savingEnabled,
-                "writerVaultPresent": writer.vault != nil, "writerIsStore": writer === store,
-                "acceptsRuntime": store.acceptsNewRuntimeWork, "writerAcceptsRuntime": writer.acceptsNewRuntimeWork,
-                "profileUnavailable": store.profileUnavailable(store.activeProfileID),
-                "profileOperation": store.profileDataOperationInProgress,
-                "profileInUse": store.profileInUse, "writerProfileInUse": writer.profileInUse,
-                "awaitingMetadata": store.awaitingInitialMetadata, "writerAwaitingMetadata": writer.awaitingInitialMetadata,
-                "nativeAuthority": store.nativeProfileAuthorityValid,
-                "commandVisible": store.commandVisible, "onboardingVisible": store.onboardingVisible,
-                "panel": store.presentedPanel?.rawValue ?? "<nil>",
-                "focusedMatches": store.focusedID == id, "sourceMatches": store.pageSource === source,
-                "ownerMatches": store.pageSourceOwnerID == source.ownerID,
-                "attachmentPresent": store.pageSourceAttachmentID != nil,
-                "sourceVersion": source.presentationVersion, "sourceCurrent": source.isCurrent(source.binding),
-                "sourceLocationMatches": source.pageLocation(tabID: id, profileID: store.activeProfileID) == .prepared(source.binding),
-                "selection": store.tabSelectionGeneration.uuidString,
-                "space": store.space.id.uuidString,
-                "groupRevision": store.windowGroup?.revision.uuidString ?? "<nil>",
-                "presentationOwned": (store.windowGroup?.presentation(tabID: id, in: store) ?? .owned) == .owned,
-                "selectedMatches": store.selectedID == id,
-                "activePaneMatches": store.activePaneID == id,
-                "splitPaneCount": store.splitLayout?.tabIDs.count ?? 0,
-                "nativeViewMounted": source.page.view.window === normal.window,
-            ]
-            let data = try! JSONSerialization.data(withJSONObject: values, options: [.sortedKeys])
-            print("BOOKMARK_DIAGNOSTIC", String(decoding: data, as: UTF8.self)); fflush(stdout)
-        }
-        diagnostic("initial-model")
         check(app.activeWebView == nil && app.activePageBackend?.engine == .chromium,
               "Bookmark starts in an actual registered native page without a WebKit view")
         let beforeMenu = normal.store.library.bookmarks, beforeCiphertext = try Data(contentsOf: normal.store.sessionURL)
@@ -173,38 +133,9 @@ private enum BookmarkCheckError: Error { case missingWindow, missingMenu, focusT
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: normal.window.windowNumber,
             context: nil, characters: "d", charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2)!
-        func dItems(_ menu: NSMenu?) -> [[String: Any]] {
-            (menu?.items ?? []).flatMap { child in
-                var found = child.submenu.map { dItems($0) } ?? []
-                if child.keyEquivalent.lowercased() == "d" {
-                    found.append(["title": child.title, "key": child.keyEquivalent,
-                        "mask": child.keyEquivalentModifierMask.rawValue,
-                        "userKey": child.userKeyEquivalent,
-                        "selector": child.action.map(NSStringFromSelector) ?? "<nil>"])
-                }
-                return found
-            }
-        }
-        print("BOOKMARK_MENU_ITEMS", String(decoding: try JSONSerialization.data(withJSONObject: dItems(NSApp.mainMenu), options: [.sortedKeys]), as: UTF8.self))
-        print("BOOKMARK_EVENT", event.modifierFlags.rawValue, event.characters ?? "<nil>", event.charactersIgnoringModifiers ?? "<nil>")
-        let menuObservers = [NSMenu.willSendActionNotification, NSMenu.didSendActionNotification].map { name in
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { notification in
-                MainActor.assumeIsolated {
-                    let chosen = notification.userInfo?["MenuItem"] as? NSMenuItem
-                    print("BOOKMARK_MENU_ACTION", name.rawValue, chosen?.title ?? "<nil>",
-                        chosen?.action.map(NSStringFromSelector) ?? "<nil>",
-                        "focusedMatches", normal.store.focusedID == id,
-                        "splitPanes", normal.store.splitLayout?.tabIDs.count ?? 0)
-                    fflush(stdout)
-                }
-            }
-        }
-        defer { menuObservers.forEach(NotificationCenter.default.removeObserver) }
-        diagnostic("before-cmd-d")
         print("BOOKMARK_STAGE before-cmd-d")
         let accepted = NSApp.mainMenu?.performKeyEquivalent(with: event) == true
-        print("BOOKMARK_STAGE after-cmd-d accepted=\(accepted)")
-        diagnostic("after-cmd-d")
+        print("BOOKMARK_STAGE after-cmd-d")
         check(accepted && normal.store.library.bookmarks.contains { $0.url == "https://committed.example/document" },
               "Actual Cmd-D bookmarks the native page's committed URL")
         check(normal.store.library.bookmarks.first?.title == "Committed native title" &&
@@ -219,15 +150,11 @@ private enum BookmarkCheckError: Error { case missingWindow, missingMenu, focusT
         check(persisted?.library(for: BrowserProfile.defaultID).bookmarks.contains { $0.url == "https://committed.example/document" } == true &&
               persisted?.session.spaces.flatMap(\.tabs).first(where: { $0.id == id })?.pinned == true,
               "The existing metadata transaction persists both the native bookmark and Pinned tab")
-        diagnostic("before-direct-repeat")
         app.bookmark()
-        diagnostic("after-direct-repeat")
         check(normal.store.library.bookmarks.filter { $0.url == "https://committed.example/document" }.count == 1 && normal.store.space.tabs.map(\.id) == originalTabs,
               "Repeated native bookmarking creates no duplicate bookmark or tab")
         source.metadata = BrowserPageMetadata(title: "Later committed title", committedURL: "https://committed.example/later", favicon: nil, progress: 1)
-        diagnostic("before-direct-later-metadata")
         app.bookmark()
-        diagnostic("after-direct-later-metadata")
         check(normal.store.library.bookmarks.first?.url == "https://committed.example/later" && normal.store.library.bookmarks.first?.title == "Later committed title",
               "Direct Bookmark resolves current committed metadata rather than reusing a previous menu snapshot")
         source.metadata.committedURL = "https://committed.example/blocked"
@@ -283,27 +210,17 @@ private enum BookmarkCheckError: Error { case missingWindow, missingMenu, focusT
               "Private Bookmark changes neither private metadata nor the normal profile")
         check(normal.store.views.isEmpty && privateEntry.store.views.isEmpty && normal.store.namedDataStores.isEmpty && privateEntry.store.privateDataStore == nil,
               "Native Bookmark allocates no fallback WebKit page or website store")
-        // All original assertions are complete. These diagnostic-only probes
-        // cannot change their count or turn their prior failures into passes.
+        // Preserve the existing shifted Split shortcut after the 30 bookmark checks.
         try await focus(normal.window)
-        source.metadata = BrowserPageMetadata(title: "Committed native title", committedURL: "https://committed.example/document", favicon: nil, progress: 1)
-        diagnostic("before-prepared-action")
-        let preparedAction = app.nativeBookmarkAction(in: normal.window)
-        diagnostic("prepared-action-returned", actionAvailable: preparedAction != nil)
-        print("BOOKMARK_STAGE before-prepared-action-execution"); fflush(stdout)
-        preparedAction?()
-        print("BOOKMARK_STAGE after-prepared-action-execution"); fflush(stdout)
-        diagnostic("after-prepared-action", actionAvailable: preparedAction != nil)
-        print("BOOKMARK_STAGE before-direct-transaction-probe"); fflush(stdout)
-        do {
-            try normal.store.saveSidebarBookmark(title: source.metadata.title, url: "https://committed.example/document",
-                profileID: source.binding.context.profileID, spaceID: normal.store.space.id, existingTabID: id)
-            print("BOOKMARK_TRANSACTION_PROBE success")
-        } catch {
-            print("BOOKMARK_TRANSACTION_PROBE error-type=\(String(reflecting: type(of: error))) error=\(String(reflecting: error)) description=\(error.localizedDescription)")
-        }
-        fflush(stdout)
-        diagnostic("after-direct-transaction-probe")
+        let bookmarksBeforeSplit = normal.store.library.bookmarks
+        let shiftedSplit = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: normal.window.windowNumber,
+            context: nil, characters: "D", charactersIgnoringModifiers: "d", isARepeat: false, keyCode: 2)!
+        let acceptedSplit = NSApp.mainMenu?.performKeyEquivalent(with: shiftedSplit) == true
+        check(acceptedSplit && normal.store.splitLayout?.tabIDs == [id, alternate.id],
+              "Actual Shift-Cmd-D retains Toggle Split View for the original and alternate native tabs")
+        check(normal.store.library.bookmarks == bookmarksBeforeSplit,
+              "Actual Shift-Cmd-D adds no bookmark while toggling Split View")
         print("\(checks) native bookmark checks, \(failures) failures")
         return failures == 0 ? 0 : 1
     }

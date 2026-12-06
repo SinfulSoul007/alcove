@@ -697,7 +697,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add(edit, "Find in Page…", #selector(find), "f")
         let view = submenu("View")
         add(view, "Reload", #selector(reload), "r"); add(view, "Toggle Sidebar", #selector(sidebar), "s")
-        add(view, "Toggle Split View", #selector(split), "d", [.command, .shift]); add(view, "Pin / Unpin Tab", #selector(pin), "p", [.command, .shift])
+        add(view, "Toggle Split View", #selector(split), "D"); add(view, "Pin / Unpin Tab", #selector(pin), "p", [.command, .shift])
         add(view, "Show Reader", #selector(toggleReader), "")
         add(view, "Close Peek", #selector(closePeek), "\u{1b}", [])
         add(view, "Next Recent Tab", #selector(nextTab), "\t", .control); add(view, "Previous Recent Tab", #selector(previousTab), "\t", [.control, .shift])
