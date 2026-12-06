@@ -277,6 +277,11 @@ if [[ "${1:-}" == "browser-native-bookmark-test" ]]; then
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-bookmark-checks"; fi
     exit
 fi
+if [[ "${1:-}" == "browser-page-save-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserPageSaveChecks.swift -o "$MANUAL/browser-page-save-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-page-save-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "browser-page-print-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserPagePrintChecks.swift -o "$MANUAL/browser-page-print-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-page-print-checks"; fi

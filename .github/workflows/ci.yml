@@ -11,6 +11,11 @@ on:
         type: choice
         options: [all, chromium-native, fixture-modules, media-diagnostics, page-commands, full-tests]
         default: all
+      page_command:
+        description: Focus one native page command; all runs every page-command fixture
+        type: choice
+        options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test]
+        default: all
       accelerate:
         description: Opt in to shared test compilation for full-tests
         type: boolean
@@ -102,7 +107,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [native-url-navigation-test, native-extension-installation-ui-test, chromium-incoming-link-test, native-extension-crx-ui-test, browser-page-zoom-test, browser-page-find-test, native-window-adoption-ui-test, native-downloads-availability-test, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, sidebar-native-rendering-test]
+        mode: [native-url-navigation-test, native-extension-installation-ui-test, chromium-incoming-link-test, native-extension-crx-ui-test, browser-page-zoom-test, browser-page-find-test, native-window-adoption-ui-test, native-downloads-availability-test, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, sidebar-native-rendering-test]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
@@ -635,7 +640,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test]
+        mode: ${{ fromJSON(inputs.page_command != 'all' && inputs.page_command != '' && format('["{0}"]', inputs.page_command) || '["browser-page-print-test","browser-tab-audio-test","browser-native-bookmark-test","browser-page-save-test"]') }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
