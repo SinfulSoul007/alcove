@@ -34,6 +34,14 @@ enum BrowserNativeURLPolicy {
     @discardableResult func extractReaderArticle(expectedDocument: UUID, expectedContext: PageContext,
         validating: @MainActor () -> Bool,
         completion: @escaping @MainActor (Result<ReaderArticle, ReaderFailure>) -> Void) -> Bool
+    /// Cached physical document identity shared by native PDF and PNG output.
+    var outputDocumentID: UUID? { get }
+    @discardableResult func exportPDF(expectedDocument: UUID, expectedContext: PageContext,
+        validating: @escaping @MainActor () -> Bool,
+        completion: @escaping @MainActor (Result<PagePDFDocument, PagePDFFailure>) -> Void) -> Bool
+    @discardableResult func capturePagePNG(expectedDocument: UUID, expectedContext: PageContext,
+        validating: @escaping @MainActor () -> Bool,
+        completion: @escaping @MainActor (Result<Data, BrowserPageCaptureFailure>) -> Void) -> Bool
     var nativeView: NSView? { get }
     /// Exact physical document identity; nil when native Find is unavailable.
     var findDocumentID: UUID? { get }
@@ -52,6 +60,13 @@ enum BrowserNativeURLPolicy {
 }
 
 extension BrowserPageBackend {
+    var outputDocumentID: UUID? { nil }
+    @discardableResult func exportPDF(expectedDocument: UUID, expectedContext: PageContext,
+        validating: @escaping @MainActor () -> Bool,
+        completion: @escaping @MainActor (Result<PagePDFDocument, PagePDFFailure>) -> Void) -> Bool { false }
+    @discardableResult func capturePagePNG(expectedDocument: UUID, expectedContext: PageContext,
+        validating: @escaping @MainActor () -> Bool,
+        completion: @escaping @MainActor (Result<Data, BrowserPageCaptureFailure>) -> Void) -> Bool { false }
     var readerDocumentID: UUID? { nil }
     @discardableResult func extractReaderArticle(expectedDocument: UUID, expectedContext: PageContext,
         validating: @MainActor () -> Bool,

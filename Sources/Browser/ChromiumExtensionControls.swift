@@ -9,12 +9,12 @@ import BrowserCore
     typealias Target=ChromiumExtensionCatalog.Requests.Target
     let windowID:ObjectIdentifier
     weak var window:NSWindow?,anchor:NSView?,page:ArdiaCoreTab?,nativeWindow:ArdiaCoreWindow?,store:BrowserStore?
-    let locate:ChromiumExtensionCatalog.Locator,cacheCurrent:@MainActor()->Bool
+    let locate:ChromiumExtensionCatalog.Locator,cacheCurrent:@MainActor()->Bool,displayCacheCurrent:@MainActor()->Bool
     let captureMount:@MainActor()->NativePageHost.PermissionLease?
     init(window:NSWindow,anchor:NSView,page:ArdiaCoreTab,nativeWindow:ArdiaCoreWindow,store:BrowserStore,
-         locate:@escaping ChromiumExtensionCatalog.Locator,cacheCurrent:@escaping @MainActor()->Bool,captureMount:@escaping @MainActor()->NativePageHost.PermissionLease?){
+         locate:@escaping ChromiumExtensionCatalog.Locator,cacheCurrent:@escaping @MainActor()->Bool,captureMount:@escaping @MainActor()->NativePageHost.PermissionLease?,displayCacheCurrent:(@MainActor()->Bool)?=nil){
         windowID=ObjectIdentifier(window);self.window=window;self.anchor=anchor;self.page=page;self.nativeWindow=nativeWindow;self.store=store
-        self.locate=locate;self.cacheCurrent=cacheCurrent;self.captureMount=captureMount
+        self.locate=locate;self.cacheCurrent=cacheCurrent;self.captureMount=captureMount;self.displayCacheCurrent=displayCacheCurrent ?? cacheCurrent
     }
 }
 
@@ -54,6 +54,9 @@ import BrowserCore
                     let resource=ChromiumExtensionPopup(page:page,profile:target.surface.profile,runtime:runtime,extensionID:id,isCurrent:lifetime,closed:closed)
                     guard lifetime(),resource.attach() else{resource.retire();return nil}
                     return BrowserNativeExtensionHostedView(show:{resource.show(anchor:$0,canPresent:handoff)},dismiss:{resource.dismiss()},retire:{resource.retire()})
+                },sidePanel:{[weak self] id,open in
+                    guard target.isCurrent(),mount.isCurrent(),source.cacheCurrent() else{return false}
+                    return self?.windows?.requestExtensionSidePanel(source:source,extensionID:id,open:open)==true
                 })
         },cacheCurrent:source.cacheCurrent)
     }

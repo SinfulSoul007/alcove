@@ -36,6 +36,14 @@ import BrowserCore
     })
     private lazy var extensionManagers=ChromiumExtensionManagers(runtime:runtime)
     private lazy var extensionControls=ChromiumExtensionControls(runtime:runtime,windows:self)
+    private lazy var extensionSidePanels=ChromiumExtensionSidePanels(runtime:runtime,rootAnchor:{[weak self] store in
+        self?.entries.values.first(where:{$0.store === store})?.presentation?.host.extensionShortcutAnchor
+    },activeSource:{[weak self] store,anchor in
+        self?.extensionControlSource(store:store,anchor:anchor)
+    },load:{[weak self] target,gate,complete in
+        guard let self else{complete(.failure(.unavailable));return{}}
+        return self.loadExtensionCatalog(target:target,isCurrent:gate,complete:complete)
+    })
     init(runtime: ChromiumApplicationRuntime) {
         self.runtime = runtime
         profileRuntime = ChromiumProfileBindingsRuntime(runtime: runtime)
@@ -169,6 +177,15 @@ import BrowserCore
     func receiveExtensionPopup(_ payload:[String:Any],page:ArdiaCoreTab)->Bool {
         guard !stopped else{return false};return extensionControls.receivePopup(payload,page:page)
     }
+    func receiveExtensionSidePanel(_ payload:[String:Any],page:ArdiaCoreTab)->Bool {
+        guard let request=EngineExtensionSidePanelRequest(payload),let source=extensionPopupSource(page:page,anchorForStore:{[weak self] store in
+            self?.entries.values.first(where:{$0.store === store})?.presentation?.host.extensionShortcutAnchor
+        }) else{return false}
+        return requestExtensionSidePanel(source:source,extensionID:request.extensionID,open:request.open)
+    }
+    func requestExtensionSidePanel(source:ChromiumExtensionControlSource,extensionID:String,open:Bool?)->Bool {
+        extensionSidePanels.request(source:source,extensionID:extensionID,open:open)
+    }
     func extensionControlSource(store:BrowserStore,anchor:NSView)->ChromiumExtensionControlSource? {
         guard !EngineNativeEvents.isDelivering,let window=anchor.window,let entry=entries[window],entry.store === store,
               let tabID=store.focusedID,let source=store.pageSource as? ChromiumStoredPages,
@@ -206,13 +223,26 @@ import BrowserCore
                 !entry.confirmedClosed && store.focusedID==tabID && store.pageSource === source && store.pageSourceAttachmentID==attachment && originalMount.isCurrent()
         }
         guard current() else{return nil}
+        let writer=store.metadataWriter,lease=writer.metadataOwnership,profileID=ticket.binding.context.profileID
+        let hadLease=lease != nil
+        let displayCurrent:@MainActor()->Bool = {[weak self,weak entry,weak source,weak store,weak writer,weak lease,weak window] in
+            guard let self,let entry,let source,let store,let writer,let window,
+                  !self.stopped,self.runtime.application.engineIsReady,self.entries[window] === entry,!entry.confirmedClosed,
+                  entry.runtime.session.phase == .open,entry.store === store,!store.isPrivate,store.acceptsNewRuntimeWork,
+                  store.activeProfileID==profileID,store.pageSource === source,store.pageSourceAttachmentID==attachment,
+                  store.nativeProfileAuthorityValid,store.nativeProfileBindingReady,writer.acceptsNewRuntimeWork,
+                  writer.savingEnabled,!writer.awaitingInitialMetadata,!writer.profileInUse,
+                  store.metadataWriter === writer,(!hadLease || lease != nil),writer.metadataOwnership === lease,
+                  !store.profileUnavailable(profileID),BrowserNativeWindowHost.currentOwner(for:store)==entry.runtime.session.pageBackendOwnerID else{return false}
+            return true
+        }
         return ChromiumExtensionControlSource(window:window,anchor:anchor,page:page,nativeWindow:entry.runtime.session.surface.owner,
                                              store:store,locate:locate,cacheCurrent:current,captureMount:{[weak page,weak window,weak source] in
             guard !EngineNativeEvents.isDelivering,current(),let page,let window,let source else{return nil}
             let view=page.view
             guard current(),let mount=NativePageHost.permissionLease(view,identity:BrowserPagePresentationIdentity(source:ObjectIdentifier(source),attachment:attachment,binding:ticket.binding),window:window),current() else{return nil}
             return mount
-        })
+        },displayCacheCurrent:displayCurrent)
     }
     private func pageConsentLocator(for page:ArdiaCoreTab,normalProfile:ArdiaCoreProfile?) -> ChromiumPermissionRequests.Locator? {
         guard !stopped, runtime.application.engineIsReady else { return nil }
@@ -362,6 +392,7 @@ import BrowserCore
         guard let entry = entries.removeValue(forKey: window) else { return }
         entry.store.chromiumDownloads?.stop();entry.store.chromiumDownloads=nil
         if entry.store.nativeExtensionControls === extensionControls{entry.store.nativeExtensionControls=nil}
+        extensionSidePanels.retire(window:window)
         extensionControls.retire(window:window)
         extensionManagers.retire(window:window)
         profiles.retire(store: entry.store, ownerID: entry.runtime.session.pageBackendOwnerID)
@@ -377,6 +408,7 @@ import BrowserCore
     }
     func shutdown() {
         guard !stopped else { return }; stopped = true
+        extensionSidePanels.stop()
         extensionControls.stop()
         extensionManagers.stop()
         extensionCatalog.stop()

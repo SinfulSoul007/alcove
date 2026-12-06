@@ -55,6 +55,7 @@ import BrowserCore
         permissions.dismiss(requestId)
     }
     func engine(_ engine: ArdiaCoreEngine, extensionSidePanel panel: [String:Any], tab: ArdiaCoreTab) {
+        if (ui.host?.primaryWindows as? ChromiumPrimaryWindows)?.receiveExtensionSidePanel(panel,page:tab)==true{return}
         services.engine(engine, extensionSidePanel: panel, tab: tab)
     }
     func engine(_ engine: ArdiaCoreEngine, extensionActionPopup popup: [String:Any], tab: ArdiaCoreTab) -> Bool {

@@ -9,7 +9,7 @@ on:
       suite:
         description: Verification group; all preserves every release gate
         type: choice
-        options: [all, chromium-native, browser-completion, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion]
+        options: [all, chromium-native, browser-completion, browser-features, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion]
         default: all
       page_command:
         description: Focus one native page command; all runs every page-command fixture
@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   chromium-package-inputs:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'browser-completion' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'browser-completion' || inputs.suite == 'browser-features' }}
     name: Chromium package and bootstrap integrity
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -47,7 +47,7 @@ jobs:
       - name: Verify bounded extraction and atomic input publication
         run: python3 -m unittest discover -s diagnostics/chromium-delivery -p '*checks.py' -v
   core:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'browser-completion' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'browser-completion' || inputs.suite == 'browser-features' }}
     name: BrowserCore XCTest
     runs-on: macos-26
     timeout-minutes: 20
@@ -104,14 +104,14 @@ jobs:
           retention-days: 14
           path: .build/local-title-evidence/
   chromium-routing:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'browser-completion' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'browser-completion' || inputs.suite == 'browser-features' }}
     name: Chromium route and install controls (${{ matrix.mode }})
     runs-on: macos-26
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(inputs.suite == 'browser-completion' && '["browser-native-reader-test","native-download-actions-test","native-extension-installation-ui-test","native-extension-crx-ui-test","stored-page-source-test"]' || '["native-url-navigation-test","native-extension-installation-ui-test","chromium-incoming-link-test","native-extension-crx-ui-test","browser-page-zoom-test","browser-page-find-test","native-window-adoption-ui-test","native-downloads-availability-test","browser-page-print-test","browser-tab-audio-test","browser-native-bookmark-test","browser-page-save-test","browser-local-file-open-test","browser-local-file-acceptance-test","stored-page-source-test","sidebar-native-rendering-test","browser-native-reader-test","native-download-actions-test"]') }}
+        mode: ${{ fromJSON(inputs.suite == 'browser-completion' && '["browser-native-reader-test","native-download-actions-test","native-extension-installation-ui-test","native-extension-crx-ui-test","stored-page-source-test"]' || inputs.suite == 'browser-features' && '["browser-native-pdf-test","browser-native-easel-capture-test","native-extension-sidepanel-test","sidebar-native-rendering-test"]' || '["native-url-navigation-test","native-extension-installation-ui-test","chromium-incoming-link-test","native-extension-crx-ui-test","browser-page-zoom-test","browser-page-find-test","native-window-adoption-ui-test","native-downloads-availability-test","browser-page-print-test","browser-tab-audio-test","browser-native-bookmark-test","browser-page-save-test","browser-local-file-open-test","browser-local-file-acceptance-test","stored-page-source-test","sidebar-native-rendering-test","browser-native-reader-test","native-download-actions-test","browser-native-pdf-test","browser-native-easel-capture-test","native-extension-sidepanel-test"]') }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
@@ -144,6 +144,11 @@ jobs:
         run: |
           set -o pipefail
           bash scripts/build.sh reader-mode-test 2>&1 | tee .build/chromium-sprint-evidence/reader-regression.log
+      - name: Verify existing WebKit capture and publication
+        if: matrix.mode == 'browser-native-easel-capture-test'
+        run: |
+          set -o pipefail
+          bash scripts/build.sh easel-static-capture-test 2>&1 | tee .build/chromium-sprint-evidence/capture-regression.log
       - name: Verify existing native manager behavior
         if: matrix.mode == 'native-extension-installation-ui-test'
         run: |

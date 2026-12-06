@@ -94,6 +94,8 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var quickPagesDidChange: (() -> Void)?
     var quickPageRequested: ((UUID) -> Void)?
     var capturePageRequested: ((WKWebView) -> Void)?
+    var nativePageCaptureAvailable: (() -> Bool)?
+    var nativePageCaptureRequested: (() -> Void)?
     var nativeReaderAvailable: (() -> Bool)?
     var nativeReaderRequested: (() -> Void)?
     var liveCapturePreviewRequested: ((EaselLivePageKey, Bool) -> Void)?

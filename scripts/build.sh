@@ -125,6 +125,27 @@ run_original_ublock_installation_checks() {
     if [[ -n "${ALCOVE_UBLOCK_RELEASE_ARCHIVE:-}" ]]; then "$MANUAL/original-ublock-installation-checks" "$ALCOVE_UBLOCK_RELEASE_ARCHIVE"; else "$MANUAL/original-ublock-installation-checks"; fi
 }
 if [[ "${1:-}" == "original-ublock-installation-test" ]]; then run_original_ublock_installation_checks; exit; fi
+run_page_pdf_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/PagePDF.swift scripts/PagePDFChecks.swift -o "$MANUAL/page-pdf-checks"
+    "$MANUAL/page-pdf-checks"
+}
+if [[ "${1:-}" == "page-pdf-core-test" ]]; then run_page_pdf_core_checks; exit; fi
+run_page_capture_payload_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/BrowserPageCapturePayload.swift scripts/BrowserPageCapturePayloadChecks.swift -o "$MANUAL/page-capture-payload-checks"
+    "$MANUAL/page-capture-payload-checks"
+}
+if [[ "${1:-}" == "page-capture-payload-test" ]]; then run_page_capture_payload_checks; exit; fi
+run_extension_sidepanel_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineExtensionSidePanelChecks.swift -o "$MANUAL/extension-sidepanel-core-checks"
+    "$MANUAL/extension-sidepanel-core-checks"
+}
+if [[ "${1:-}" == "extension-sidepanel-core-test" ]]; then run_extension_sidepanel_core_checks; exit; fi
+if [[ "${1:-}" == "native-output-core-test" ]]; then
+    run_page_pdf_core_checks
+    run_page_capture_payload_checks
+    run_extension_sidepanel_core_checks
+    exit
+fi
 if [[ "${1:-}" == "chromium-policy-test" ]]; then
     evidence="${ALCOVE_POLICY_EVIDENCE_DIR:-$PWD/.build/chromium-policy-evidence}"
     mkdir -p "$evidence"
@@ -132,6 +153,9 @@ if [[ "${1:-}" == "chromium-policy-test" ]]; then
     "$MANUAL/selected-local-file-url-checks" 2>&1 | tee "$evidence/selected-local-file-policy.log"
     run_chromium_downloads_core_checks 2>&1 | tee "$evidence/downloads-core.log"
     run_chromium_reader_article_checks 2>&1 | tee "$evidence/reader-article.log"
+    run_page_pdf_core_checks 2>&1 | tee "$evidence/page-pdf-core.log"
+    run_page_capture_payload_checks 2>&1 | tee "$evidence/page-capture-payload.log"
+    run_extension_sidepanel_core_checks 2>&1 | tee "$evidence/extension-sidepanel-core.log"
     run_original_ublock_installation_checks 2>&1 | tee "$evidence/original-ublock.log"
     run_page_find_session_checks 2>&1 | tee "$evidence/find-session.log"
     run_native_window_adoption_core_checks 2>&1 | tee "$evidence/window-adoption-core.log"
@@ -314,6 +338,21 @@ fi
 if [[ "${1:-}" == "browser-tab-audio-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserTabAudioChecks.swift -o "$MANUAL/browser-tab-audio-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-tab-audio-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-native-pdf-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativePDFChecks.swift -o "$MANUAL/browser-native-pdf-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-pdf-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-native-easel-capture-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeEaselCaptureChecks.swift -o "$MANUAL/browser-native-easel-capture-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-easel-capture-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "native-extension-sidepanel-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestFixtures.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionSidePanelChecks.swift -o "$MANUAL/native-extension-sidepanel-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-sidepanel-checks"; fi
     exit
 fi
 if [[ "${1:-}" == "browser-native-reader-test" ]]; then
@@ -504,6 +543,14 @@ run_easel_capture_website_binary() {
     rm -f "$capture_port"; trap - EXIT
     return "$capture_result"
 }
+run_easel_static_capture_checks() {
+    for fixture in EaselCaptureChecks EaselCaptureCoordinatorChecks; do
+        xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/PageOutputFixtures.swift "scripts/$fixture.swift" -o "$MANUAL/$fixture"
+        "$MANUAL/$fixture"
+    done
+    run_easel_capture_website_checks
+}
+if [[ "${1:-}" == "easel-static-capture-test" ]]; then run_easel_static_capture_checks; exit; fi
 run_easel_image_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/EaselImageImport.swift scripts/EaselImageChecks.swift -o "$MANUAL/easel-image-checks"
     "$MANUAL/easel-image-checks"
@@ -1156,6 +1203,9 @@ if [[ "${1:-}" == "test" ]]; then
     run_live_media_deadline_checks
     run_chromium_downloads_core_checks
     run_chromium_reader_article_checks
+    run_page_pdf_core_checks
+    run_page_capture_payload_checks
+    run_extension_sidepanel_core_checks
     run_original_ublock_installation_checks
     run_page_find_session_checks
     run_native_window_adoption_core_checks

@@ -32,6 +32,11 @@ struct EaselCaptureChoice {
     private var jobs: [ObjectIdentifier: Job] = [:]
     init(environment: EaselCaptureEnvironment? = nil) { self.environment = environment ?? .live }
     func isBusy(in window: NSWindow) -> Bool { jobs[ObjectIdentifier(window)] != nil }
+    func capture(native target: BrowserNativeEaselCaptureTarget) {
+        guard let window = target.window, jobs[ObjectIdentifier(window)] == nil else { return }
+        do { start(try EaselCaptureSource(native: target), in: window) }
+        catch { target.store?.message = "Bring the page into this window before capturing it." }
+    }
     func capture(web: WKWebView, store: BrowserStore, window: NSWindow) {
         let key = ObjectIdentifier(window)
         guard jobs[key] == nil else { return }
@@ -50,7 +55,7 @@ struct EaselCaptureChoice {
     private func start(_ source: EaselCaptureSource, in window: NSWindow) {
         let key = ObjectIdentifier(window)
         guard jobs[key] == nil, source.isCurrent else { return }
-        guard source.renderedWeb != nil else { return }
+        guard source.renderedWeb != nil || source.isNative else { return }
         let job = Job(source: source); jobs[key] = job
         source.store?.revision += 1
         job.monitor = Task { [weak self, weak job] in
@@ -75,9 +80,8 @@ struct EaselCaptureChoice {
         } else { snapshot(key, job: job) }
     }
     private func snapshot(_ key: ObjectIdentifier, job: Job) {
-        guard let rendered = job.source.renderedWeb else { finish(key, job: job); return }
         job.phase = .snapshot
-        environment.snapshot(rendered) { [weak self, weak job] result in
+        let receive: (Result<EaselRaster, Error>) -> Void = { [weak self, weak job] result in
             guard let self, let job, self.jobs[key] === job, job.phase == .snapshot else { return }
             guard job.source.isCurrent else { self.finish(key, job: job); return }
             switch result {
@@ -97,6 +101,11 @@ struct EaselCaptureChoice {
                     }
                 } else { self.preview(raster, key: key, job: job) }
             }
+        }
+        if let rendered = job.source.renderedWeb { environment.snapshot(rendered, receive) }
+        else if !job.source.snapshotNative(receive) {
+            if job.source.isCurrent { job.source.store?.message = "This page is not ready to capture. Try again after it finishes loading." }
+            finish(key, job: job)
         }
     }
     private func preview(_ raster: EaselRaster, key: ObjectIdentifier, job: Job) {

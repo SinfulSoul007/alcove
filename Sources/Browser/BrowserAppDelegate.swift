@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let easelCapture = EaselCaptureCoordinator()
     var nativeReaderSessions: [ObjectIdentifier: BrowserNativeReaderSession] = [:]
     let pageOutput: PageOutputCoordinator
+    lazy var nativePDFExports = BrowserNativePDFExportController(output: pageOutput)
     lazy var bookmarkExports = BookmarkExportController(output: pageOutput)
     lazy var easelExports = EaselExportController(output: pageOutput)
     let outputTermination: PageOutputTermination
@@ -151,6 +152,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             _ = target.backend.printPage(expectedContext: target.context, validating: target.isCurrent)
             return
         }
+        if pageEngine == .chromium, case .pdf = command, outputTarget(in: window) == nil {
+            guard let target = nativePDFTarget(in: window) else { return }
+            _ = nativePDFExports.start(target: target); return
+        }
         if pageEngine == .chromium, case .webArchive = command, outputTarget(in: window) == nil {
             guard let target = nativeSaveTarget(in: window) else { return }
             _ = target.backend.savePage(expectedContext: target.context, validating: target.isCurrent)
@@ -167,7 +172,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
     func performPageCapture(in window: NSWindow?) {
-        guard let target = outputTarget(in: window) else { return }
+        let existing = outputTarget(in: window)
+        if existing == nil, performNativeEaselCapture(in: window) { return }
+        guard let target = existing else { return }
         if deferFullscreenCommand(in: window, documentBound: true, perform: { [weak self, weak window = target.window] in
             self?.performPageCapture(in: window)
         }) { return }
@@ -258,6 +265,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return owner
     }
     func configurePrimaryActions(_ store: BrowserStore, owner: BrowserWindowOwner) {
+        store.nativePageCaptureAvailable = { [weak self, weak store] in
+            guard let self, let store, let window = self.activeBrowserWindow,
+                  self.windows[window] === store else { return false }
+            return self.nativeEaselCaptureTarget(in: window, allowCommandPalette: true) != nil
+        }
+        store.nativePageCaptureRequested = { [weak self, weak store] in
+            guard let self, let store, let window = self.activeBrowserWindow,
+                  self.windows[window] === store else { return }
+            self.performPageCapture(in: window)
+        }
         store.nativeReaderAvailable = { [weak self, weak store] in
             guard let self, let store, let window = self.activeBrowserWindow,
                   self.windows[window] === store else { return false }
@@ -584,6 +601,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard let window = notification.object as? NSWindow else { return }
         fullscreenWindowCloseRequests.removeValue(forKey: ObjectIdentifier(window))
         nativeReaderSessions[ObjectIdentifier(window)]?.dismiss()
+        nativePDFExports.cancel(in: window)
         pageOutput.cancel(in: window)
         let owner = primaryOwners.removeValue(forKey: window); let lease = primaryLeases.removeValue(forKey: window)
         let store = windows.removeValue(forKey: window)
@@ -612,6 +630,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard !terminalCleanupComplete else { return }; terminalCleanupComplete = true
         for reader in Array(nativeReaderSessions.values) { reader.dismiss() }
         nativeReaderSessions.removeAll()
+        nativePDFExports.cancelAll()
         cancelLocalFileOpenChoices()
         invalidateNativeTerminationReply(); outputTermination.cancelDecision()
         for token in Array(cancelledTerminations.keys) { finishNativeTerminationCancellation(token) }
@@ -765,11 +784,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return easelExports.canBegin(canvas: canvas)
         }
         if menuItem.action == #selector(capturePage) {
+            if outputTarget(in: activeBrowserWindow) == nil, browserStore(in: activeBrowserWindow)?.pageEngine == .chromium {
+                return nativeEaselCaptureTarget(in: activeBrowserWindow) != nil
+            }
             guard let target = outputTarget(in: activeBrowserWindow) else { return false }
             return target.window.attachedSheet == nil && !easelCapture.isBusy(in: target.window) && target.store.canCapturePage(target.web)
         }
         let outputActions: Set<Selector> = [#selector(printPage), #selector(exportPDF), #selector(savePage)]
         if let action = menuItem.action, outputActions.contains(action) {
+            if pageEngine == .chromium, action == #selector(exportPDF), outputTarget(in: activeBrowserWindow) == nil {
+                guard let window = activeBrowserWindow else { return false }
+                menuItem.title = nativeReaderSession(in: window) == nil ? "Export as PDF…" : "Export Original Page as PDF…"
+                return !nativePDFExports.isBusy(in: window) && nativePDFTarget(in: window) != nil
+            }
             if pageEngine == .chromium, action == #selector(printPage) {
                 menuItem.title = "Print…"
                 return nativePrintTarget(in: activeBrowserWindow) != nil

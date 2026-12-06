@@ -18,12 +18,14 @@ import BrowserCore
     let states:@MainActor([String],@escaping Current)->[String:EngineExtensionActionState]?
     let execute:@MainActor(String,@escaping Current)->String?
     let create:@MainActor(String,String,@escaping Current,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?
+    let sidePanel:(@MainActor(String,Bool?)->Bool)?
     init(isCurrent:@escaping Current,cacheCurrent:@escaping Current,observe:@escaping @MainActor(@escaping CurrentChange)->Cancel,
          catalog:@escaping @MainActor(@escaping Current,@escaping Completion)->Cancel,
          states:@escaping @MainActor([String],@escaping Current)->[String:EngineExtensionActionState]?,
          execute:@escaping @MainActor(String,@escaping Current)->String?,
-         create:@escaping @MainActor(String,String,@escaping Current,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?) {
-        self.isCurrent=isCurrent;self.cacheCurrent=cacheCurrent;self.observe=observe;self.catalog=catalog;self.states=states;self.execute=execute;self.create=create
+         create:@escaping @MainActor(String,String,@escaping Current,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?,
+         sidePanel:(@MainActor(String,Bool?)->Bool)?=nil) {
+        self.isCurrent=isCurrent;self.cacheCurrent=cacheCurrent;self.observe=observe;self.catalog=catalog;self.states=states;self.execute=execute;self.create=create;self.sidePanel=sidePanel
     }
 }
 @MainActor final class BrowserNativeExtensionSource {
@@ -303,7 +305,9 @@ import BrowserCore
             guard let state=states([id],entry:entry)?[id],state.enabled,let url=state.popupURL else{invalidate(entry);return}
             showPopup(id:id,url:url,entry:entry)
         case "none":invalidate(entry)
-        case "sidePanel":entry.source.store?.message="This extension’s side panel isn’t available yet.";invalidate(entry)
+        case "sidePanel":
+            if target.sidePanel?(id,nil) != true{entry.source.store?.message="The extension side panel could not open on this page."}
+            invalidate(entry)
         default:entry.source.store?.message="The extension couldn’t open its action.";invalidate(entry)
         }
     }

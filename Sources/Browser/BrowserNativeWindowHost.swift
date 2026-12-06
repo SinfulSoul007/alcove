@@ -11,6 +11,7 @@ import Combine
     private static var stores: [ObjectIdentifier:Entry] = [:]
     let ownerID: UUID
     let store: BrowserStore
+    let extensionSidePanel=BrowserNativeExtensionSidePanelModel()
     private weak var window: NSWindow?
     private weak var container: NSView?
     private var mountingView: NativeRootMountView?
@@ -38,6 +39,10 @@ import Combine
         guard let root = stores[ObjectIdentifier(store)]?.root, root.store === store, root.reservationIsLive else { return nil }
         return root.ownerID
     }
+    static func extensionSidePanel(for store:BrowserStore)->BrowserNativeExtensionSidePanelModel? {
+        guard let root=stores[ObjectIdentifier(store)]?.root,root.store === store,root.isMounted else{return nil}
+        return root.extensionSidePanel
+    }
     var isMounted: Bool {
         guard reservationIsLive, store.acceptsNewRuntimeWork, let container, let window, container.window === window,
               let mountingView, mountingView.superview === container, hostingView?.superview === mountingView, extensionShortcutAnchor?.superview === mountingView else { return false }
@@ -59,7 +64,7 @@ import Combine
         }
         subscription = store.objectWillChange.sink { [weak self] _ in Task { @MainActor [weak self] in self?.layout() } }
         let mounting = NativeRootMountView(frame:container.bounds)
-        let hosting = NSHostingView(rootView:AnyView(BrowserUI(store:store,windowChrome:chrome).environmentObject(updates)))
+        let hosting = NSHostingView(rootView:AnyView(BrowserUI(store:store,windowChrome:chrome,nativeExtensionSidePanel:extensionSidePanel).environmentObject(updates)))
         let anchor=ExtensionShortcutAnchor(frame:NSRect(x:max(0,mounting.bounds.maxX-24),y:max(0,mounting.bounds.maxY-24),width:1,height:1))
         anchor.setAccessibilityElement(false);anchor.autoresizingMask=[.minXMargin,.minYMargin]
         mountingView = mounting; hostingView = hosting;extensionShortcutAnchor=anchor
@@ -89,6 +94,7 @@ import Combine
     }
     func unmount() {
         guard !invalidated else { return }; invalidated = true
+        extensionSidePanel.close()
         let anchor=extensionShortcutAnchor;extensionShortcutAnchor=nil
         if let anchor{store.nativeExtensionControls?.cancel(from:anchor)}
         anchor?.removeFromSuperview()

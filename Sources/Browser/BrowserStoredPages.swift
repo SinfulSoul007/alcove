@@ -58,6 +58,40 @@ enum BrowserPageSourceError: Error { case unavailable, wrongScope, busy }
         return inner.stopFinding(expectedDocument: expectedDocument, expectedContext: expectedContext,
                                  validating: { self.currentFindModel && validating() })
     }
+    var outputDocumentID: UUID? {
+        guard !EngineNativeEvents.isDelivering, current, let document = inner.outputDocumentID,
+              currentFindModel else { return nil }
+        return document
+    }
+    @discardableResult func exportPDF(expectedDocument: UUID, expectedContext: PageContext,
+        validating: @escaping @MainActor () -> Bool,
+        completion: @escaping @MainActor (Result<PagePDFDocument, PagePDFFailure>) -> Void) -> Bool {
+        guard !EngineNativeEvents.isDelivering, expectedContext == binding.context, current,
+              inner.outputDocumentID == expectedDocument, current else { return false }
+        return inner.exportPDF(expectedDocument: expectedDocument, expectedContext: expectedContext,
+            validating: { [weak self] in
+                guard let self else { return false }
+                return self.currentFindModel && validating()
+            }) { [weak self] result in
+                guard let self, self.current, self.inner.outputDocumentID == expectedDocument,
+                      self.currentFindModel, validating() else { return }
+                completion(result)
+            }
+    }
+
+@discardableResult func capturePagePNG(expectedDocument: UUID, expectedContext: PageContext,
+    validating: @escaping @MainActor () -> Bool,
+    completion: @escaping @MainActor (Result<Data, BrowserPageCaptureFailure>) -> Void) -> Bool {
+    guard !EngineNativeEvents.isDelivering, expectedContext == binding.context, current,
+          inner.outputDocumentID == expectedDocument, current else { return false }
+    return inner.capturePagePNG(expectedDocument: expectedDocument, expectedContext: expectedContext,
+        validating: { [weak self] in self?.currentFindModel == true && validating() }) { [weak self] result in
+            guard let self, self.current, self.inner.outputDocumentID == expectedDocument,
+                  self.currentFindModel, validating() else { return }
+            completion(result)
+        }
+}
+
     var readerDocumentID: UUID? {
         guard !EngineNativeEvents.isDelivering, current, let document = inner.readerDocumentID,
               currentFindModel else { return nil }

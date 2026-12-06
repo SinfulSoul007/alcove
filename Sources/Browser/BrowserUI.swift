@@ -140,12 +140,14 @@ struct BrowserUI: View {
     @EnvironmentObject private var updates: UpdateController
     @AppStorage("sidebarWidth") private var savedSidebarWidth = SidebarSizing.defaultWidth
     private let initialSidebarWidth: Double
+    private let nativeExtensionSidePanel:BrowserNativeExtensionSidePanelModel?
     @StateObject private var reveal = SidebarRevealController()
     @StateObject private var chrome: NativeWindowChrome
     @State private var resize = SidebarResizeState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    init(store: BrowserStore, sidebarDefaults: UserDefaults? = nil, windowChrome: NativeWindowChrome? = nil) {
+    init(store: BrowserStore, sidebarDefaults: UserDefaults? = nil, windowChrome: NativeWindowChrome? = nil, nativeExtensionSidePanel:BrowserNativeExtensionSidePanelModel? = nil) {
         self.store = store
+        self.nativeExtensionSidePanel=nativeExtensionSidePanel
         _chrome = StateObject(wrappedValue:windowChrome ?? NativeWindowChrome())
         _savedSidebarWidth = AppStorage(wrappedValue: SidebarSizing.defaultWidth, "sidebarWidth", store: sidebarDefaults)
         let savedWidth = (sidebarDefaults ?? .standard).object(forKey: "sidebarWidth") as? Double
@@ -180,6 +182,9 @@ struct BrowserUI: View {
         if store.awaitingInitialMetadata { MetadataStartupView(store: store) }
         else { browserBody }
     }
+    @ViewBuilder private var nativeContent:some View {
+        if let panel=nativeExtensionSidePanel{BrowserNativeExtensionSidePanelLayout(model:panel){content}}else{content}
+    }
     private var browserBody: some View {
         GeometryReader { geometry in
             let compact = store.extensionPopupProfileID != nil
@@ -190,7 +195,7 @@ struct BrowserUI: View {
             let floatingAllowed = !compact && !store.sidebarVisible && !sidebarInteractionBlocked
             ZStack(alignment: .leading) {
                 // Keep web content and sidebar mounted; transitions change layout, not view ownership.
-                content.padding(8).padding(.leading, managerShown ? managerWidth : (!compact && store.sidebarVisible ? width : 0))
+                nativeContent.padding(8).padding(.leading, managerShown ? managerWidth : (!compact && store.sidebarVisible ? width : 0))
                     .animation(resize.temporaryWidth == nil ? motion : nil, value: store.sidebarVisible)
                     .animation(motion,value:managerShown)
                 if !compact {

@@ -13,6 +13,7 @@ import BrowserCore
     private weak var authority: (any PageBackendOwner)?
     let engine = BrowserPageEngine.chromium
     private let findSession = PageFindSession()
+    private var pdfRequestID: UUID?
     private var findNeedsReset = true
     private(set) var tabAudioState: (audible: Bool, muted: Bool)?
     private(set) var tabAudioNeedsRefresh = true
@@ -112,6 +113,62 @@ import BrowserCore
             self.findNeedsReset = false; tab.stopFinding()
         }
     }
+    var outputDocumentID: UUID? { EngineNativeEvents.isDelivering ? nil : findSession.documentID }
+    @discardableResult func exportPDF(expectedDocument: UUID, expectedContext: PageContext,
+        validating: @escaping @MainActor () -> Bool,
+        completion: @escaping @MainActor (Result<PagePDFDocument, PagePDFFailure>) -> Void) -> Bool {
+        guard !EngineNativeEvents.isDelivering, expectedContext == context,
+              let target = ownedTab(presentation: true), findSession.documentID == expectedDocument else { return false }
+        let committed = target.committedDocumentCount
+        guard !target.loading, let url = URL(string: target.url),
+              ["http", "https", "file"].contains(url.scheme?.lowercased() ?? ""),
+              findSession.documentID == expectedDocument, validating() else { return false }
+        let request = UUID(); pdfRequestID = request
+        target.devToolsCall("Page.printToPDF", params: ["printBackground": true, "preferCSSPageSize": true,
+            "displayHeaderFooter": false, "transferMode": "ReturnAsBase64"], timeout: 25) { [weak self, weak target] result, error in
+            MainActor.assumeIsolated {
+                EngineNativeEvents.scheduleAfterDelivery {
+                    guard let self, self.pdfRequestID == request else { return }
+                    guard self.findSession.documentID == expectedDocument, let target,
+                          let current = self.ownedTab(presentation: true), current === target,
+                          current.committedDocumentCount == committed, !current.loading,
+                          self.findSession.documentID == expectedDocument, validating(),
+                          self.pdfRequestID == request else {
+                        if self.pdfRequestID == request { self.pdfRequestID = nil }; return
+                    }
+                    self.pdfRequestID = nil
+                    completion(PagePDFDocument.decode(result as? [String: Any], error: error))
+                }
+            }
+        }
+        return true
+    }
+
+@discardableResult func capturePagePNG(expectedDocument: UUID, expectedContext: PageContext,
+    validating: @escaping @MainActor () -> Bool,
+    completion: @escaping @MainActor (Result<Data, BrowserPageCaptureFailure>) -> Void) -> Bool {
+    guard !EngineNativeEvents.isDelivering, expectedContext == context,
+          let tab = ownedTab(presentation: true), findSession.documentID == expectedDocument else { return false }
+    let document = tab.committedDocumentCount
+    guard !tab.loading, let url = URL(string: tab.url), BrowserPageCaptureURLPolicy.permitsCommitted(url),
+          findSession.documentID == expectedDocument, validating() else { return false }
+    // Fixed viewport-only screenshot of this exact WebContents. No screen or
+    // window capture, emulation, full-page expansion, or caller-supplied CDP.
+    tab.devToolsCall("Page.captureScreenshot", params: ["format": "png", "fromSurface": true,
+        "captureBeyondViewport": false], timeout: 12) { [weak self, weak tab] result, error in
+        MainActor.assumeIsolated {
+            EngineNativeEvents.scheduleAfterDelivery {
+                guard let self, let tab, self.findSession.documentID == expectedDocument,
+                      self.ownedTab(presentation: true) === tab,
+                      tab.committedDocumentCount == document, !tab.loading,
+                      self.findSession.documentID == expectedDocument, validating() else { return }
+                completion(error == nil ? BrowserPageCapturePayload.decode(result) : .failure(.failed))
+            }
+        }
+    }
+    return true
+}
+
     var readerDocumentID: UUID? { findDocumentID }
     @discardableResult func extractReaderArticle(expectedDocument: UUID, expectedContext: PageContext,
         validating: @MainActor () -> Bool,

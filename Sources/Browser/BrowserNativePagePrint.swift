@@ -12,6 +12,7 @@ extension AppDelegate {
     /// before the final model/presentation fence supplied to the Print command.
     func nativePrintTarget(in candidate: NSWindow?) -> BrowserNativePagePrintTarget? {
         guard !EngineNativeEvents.isDelivering, let window = candidate,
+              !nativePDFExports.isBusy(in: window), !easelCapture.isBusy(in: window),
               let store = browserStore(in: window), store.pageEngine == .chromium,
               let tabID = store.focusedID, let source = store.pageSource,
               let attachment = store.pageSourceAttachmentID,
