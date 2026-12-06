@@ -174,7 +174,7 @@ private enum PrintCheckError: Error { case missingWindow, missingMenu, focusTime
             styleMask: [.titled], backing: .buffered, defer: false)
         sheet.isReleasedWhenClosed = false
         stage("before-begin-sheet")
-        privateEntry.window.beginSheet(sheet)
+        privateEntry.window.beginSheet(sheet, completionHandler: { _ in })
         stage("after-begin-sheet")
         check(!app.validateMenuItem(printItem), "An attached native sheet disables Print")
         printAction("attached-sheet")
