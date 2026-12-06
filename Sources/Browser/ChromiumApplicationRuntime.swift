@@ -82,11 +82,13 @@ enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyIn
         return try ChromiumWindowSurface(engine: engine, authority: application, contentRect: contentRect)
     }
     func adoptNativeBrowserSurface(_ surface: ChromiumWindowSurface, binding: EngineWindowBinding,
-                                   profile: ArdiaCoreProfile) throws -> ChromiumWindowRuntime {
+                                   profile: ArdiaCoreProfile,
+                                   onCreated: @escaping @MainActor (ChromiumWindowRuntime) -> Void) throws -> ChromiumWindowRuntime {
         guard !EngineNativeEvents.isDelivering, inRunLoop, application.engineIsReady,
               let engine, ArdiaCoreEngine.shared === engine, surface.isAvailable,
               !surface.isClosed else { throw ChromiumApplicationError.unavailable }
-        return ChromiumWindowRuntime(try application.createNativeWindow(binding: binding, profile: profile) { surface })
+        return ChromiumWindowRuntime(try application.createNativeWindow(binding: binding, profile: profile,
+            onCreated: { onCreated(ChromiumWindowRuntime($0)) }) { surface })
     }
     /// The engine will attach its already-created Browser after the native UI
     /// callback returns this window. Ownership/handlers must exist first.

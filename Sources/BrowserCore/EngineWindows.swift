@@ -211,6 +211,8 @@ extension EngineWindowSurface {
               phase == .open, bindings[profileID]?.lease === binding.lease,
               pool.presentationAuthorityVersion == version else { throw EngineWindowError.unavailable }
     }
+    /// Retry on the same physical owner after a cancellable interrupted setup.
+    public func recoverNativePages(profileID: UUID) throws { try captureExistingPages(profileID: profileID) }
     private func retireFailedCreation() {
         guard phase == .open || phase == .closing else { return }
         if EngineNativeEvents.isDelivering {

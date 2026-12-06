@@ -109,6 +109,8 @@ run_native_window_adoption_core_checks() {
     "$MANUAL/engine-native-window-hold-checks"
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EnginePrivateParentOwnershipChecks.swift -o "$MANUAL/private-parent-ownership-checks"
     "$MANUAL/private-parent-ownership-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineNativeWindowRecoveryChecks.swift -o "$MANUAL/native-window-recovery-checks"
+    "$MANUAL/native-window-recovery-checks"
 }
 if [[ "${1:-}" == "native-window-adoption-core-test" ]]; then run_native_window_adoption_core_checks; exit; fi
 if [[ "${1:-}" == "chromium-policy-test" ]]; then

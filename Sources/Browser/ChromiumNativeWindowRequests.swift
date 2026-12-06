@@ -16,7 +16,8 @@ import BrowserCore
         var importedPages: [ObjectIdentifier: ArdiaCoreTab] = [:]
         var selectedPage: ObjectIdentifier?
         var errorView: FailureView?
-        var failed = false, attached = false
+        let state = EngineNativeWindowAdoptionState<ArdiaCoreTab>()
+        var attached = false
         init(profile: ArdiaCoreProfile, surface: ChromiumWindowSurface, compact: Bool, hold: EngineProfileLease<ArdiaCoreProfile>?) {
             self.profile = profile; self.surface = surface; self.compact = compact; self.hold = hold
         }
@@ -81,7 +82,7 @@ import BrowserCore
                 request.releaseParent?(); request.releaseParent = nil
                 requests.removeValue(forKey: id); continue
             }
-            guard !request.failed, runtime.application.engineIsReady, let host = ui?.host,
+            guard request.state.canWork(phase: request.runtime?.session.phase ?? .open), runtime.application.engineIsReady, let host = ui?.host,
                   !host.terminalCleanupComplete, let windows = host.primaryWindows as? ChromiumPrimaryWindows else { continue }
             do {
                 windows.refreshNativeProfileAuthority()
@@ -97,8 +98,10 @@ import BrowserCore
                             return !self.stopped && self.runtime.application.engineIsReady && !request.surface.isClosed && request.surface.isAvailable && !request.profile.destroyed
                         }, prepare: { [weak self, weak request, weak windows] store, binding in
                             guard let self, let request, let windows else { throw BrowserPrimaryWindowError.unavailable }
-                            let native = try request.runtime ?? self.runtime.adoptNativeBrowserSurface(request.surface, binding: binding, profile: request.profile)
+                            let native = try request.runtime ?? self.runtime.adoptNativeBrowserSurface(request.surface, binding: binding, profile: request.profile,
+                                onCreated: { [weak request] value in request?.runtime = value })
                             request.runtime = native; request.store = store
+                            try native.session.recoverNativePages(profileID: binding.profileID)
                             try windows.reserveNativeWindow(native, binding: binding, store: store, prepareSource: { [weak self, weak request, weak store] source in
                                 guard let self, let request, let store else { throw BrowserPrimaryWindowError.unavailable }
                                 try self.importPages(request, store: store, source: source)
@@ -119,9 +122,10 @@ import BrowserCore
                     }
                 }
             } catch {
+                guard request.state.fail(phase: request.runtime?.session.phase ?? .open) else { continue }
                 if let store = request.store, host.windows[request.surface.nativeWindow] === store { request.attached = true }
                 else if let store = request.store { windows.discardNativeReservation(store: store) }
-                request.failed = true; showFailure(request)
+                showFailure(request)
             }
         }
     }
@@ -140,7 +144,10 @@ import BrowserCore
             request.importedPages[identity] = page
             let selected = active === page && request.selectedPage != identity
             _ = try store.importNativeWindowPage(value, profileID: context.profileID, source: source,
-                ownerID: native.session.pageBackendOwnerID, selected: selected, bind: { id in try source.bind(tabID: id, page: page, in: native) })
+                ownerID: native.session.pageBackendOwnerID, selected: selected, bind: { id in
+                    try request.state.binding(for: page, tabID: id, context: context, isCurrent: source.isCurrent,
+                        make: { try source.bind(tabID: id, page: page, in: native) })
+                })
             if selected { request.selectedPage = identity }
         }
         for (identity, page) in Array(request.importedPages) where page.closed {
@@ -160,7 +167,7 @@ import BrowserCore
                 if request.attached, let store = request.store, let windows = self.ui?.host?.primaryWindows as? ChromiumPrimaryWindows {
                     do { try windows.retryNativeWindow(request.surface.nativeWindow, store: store) } catch { return }
                 }
-                request.failed = false; self.schedule()
+                request.state.retry(); self.schedule()
             }, close: { [weak request] in
                 guard let request, !EngineNativeEvents.isDelivering else { return }
                 if let native = request.runtime { _ = native.session.requestClose() }
@@ -170,7 +177,7 @@ import BrowserCore
         }
         request.surface.owner.showInactive()
     }
-    func retry() { for request in requests.values { request.failed = false }; schedule() }
+    func retry() { for request in requests.values { request.state.retry() }; schedule() }
     func stop() {
         guard !stopped else { return }; stopped = true
         if let observation { runtime.application.removeObserver(observation) }; observation = nil

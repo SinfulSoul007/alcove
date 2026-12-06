@@ -131,10 +131,11 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
         }
     }
     public func createNativeWindow(binding: EngineWindowBinding, profile: Provider.Profile,
+                                   onCreated: (@MainActor (Session) -> Void)? = nil,
                                    makeSurface: @MainActor () throws -> Surface) throws -> Session {
         guard engineIsReady, let pool else { throw EngineApplicationError.unavailable }
         let session = try Session.createNative(initialBinding: binding, pool: pool, profile: profile,
-                                               onCreated: { self.track($0) }, makeSurface: makeSurface)
+                                               onCreated: { self.track($0); onCreated?($0) }, makeSurface: makeSurface)
         do {
             try Task.checkCancellation()
             guard engineIsReady, self.pool === pool, session.phase == .open else { throw EngineApplicationError.unavailable }

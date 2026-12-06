@@ -13,6 +13,7 @@ import BrowserCore
         var observations: [NSObjectProtocol] = []
         var confirmedClosed = false
         var profilesRegistered = false
+        var hostRegistered = false
         var retryAttachment: (@MainActor () throws -> Void)?
         init(runtime: ChromiumWindowRuntime, store: BrowserStore, callbacks: BrowserPrimaryWindowCallbacks) {
             self.runtime = runtime; self.store = store; self.callbacks = callbacks
@@ -42,6 +43,9 @@ import BrowserCore
     }
     func reserveNativeWindow(_ native: ChromiumWindowRuntime, binding: EngineWindowBinding, store: BrowserStore,
                              prepareSource: @escaping @MainActor (any BrowserPageSource) throws -> Void) throws {
+        guard !stopped, !EngineNativeEvents.isDelivering, native.session.phase == .open,
+              native.session.isPrivate == store.isPrivate else { throw BrowserPrimaryWindowError.unavailable }
+        if let previous = entries[native.window], !previous.hostRegistered { retireWindow(native.window) }
         guard !stopped, !EngineNativeEvents.isDelivering, native.session.phase == .open,
               native.session.isPrivate == store.isPrivate, reserved[ObjectIdentifier(store)] == nil,
               entries[native.window] == nil else { throw BrowserPrimaryWindowError.unavailable }
@@ -302,16 +306,23 @@ import BrowserCore
             (NSWindow.didMoveNotification, .moved), (NSWindow.didResizeNotification, .resized),
             (NSWindow.willCloseNotification, .closed)]
         for (name, event) in events {
-            entry.observations.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak entry] _ in
+            entry.observations.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self, weak entry] _ in
                 MainActor.assumeIsolated {
                     guard let entry else { return }
                     if name == NSWindow.willCloseNotification { entry.confirmedClosed = true }
                     entry.callbacks.changed(entry.runtime.window, event)
+                    if name == NSWindow.willCloseNotification, !entry.hostRegistered {
+                        EngineNativeEvents.scheduleAfterDelivery { [weak self, weak entry] in
+                            guard let self, let entry, self.entries[window] === entry else { return }
+                            self.retireWindow(window)
+                        }
+                    }
                 }
             })
         }
         do {
             try callbacks.register(window)
+            entry.hostRegistered = true
             entry.retryAttachment = { [weak self, weak entry] in
                 guard let self, let entry, self.entries[window] === entry else { throw BrowserPrimaryWindowError.unavailable }
                 if entry.presentation == nil { entry.presentation = try ChromiumWindowPresentation(runtime: native, store: store, updates: updates) }
@@ -331,6 +342,7 @@ import BrowserCore
             try entry.retryAttachment?()
             return window
         } catch {
+            if !entry.hostRegistered { native.session.surface.shouldClose = nil }
             if native.session.phase == .closed || native.session.phase == .stopped { retireWindow(window) }
             else if supplied == nil { _ = native.session.requestClose() }
             throw error
@@ -353,6 +365,11 @@ import BrowserCore
         extensionControls.retire(window:window)
         extensionManagers.retire(window:window)
         profiles.retire(store: entry.store, ownerID: entry.runtime.session.pageBackendOwnerID)
+        if !entry.profilesRegistered {
+            let adapter = profileRuntime, ownerID = entry.runtime.session.pageBackendOwnerID
+            if EngineNativeEvents.isDelivering { EngineNativeEvents.scheduleAfterDelivery { adapter.releaseSource(ownerID: ownerID) } }
+            else { adapter.releaseSource(ownerID: ownerID) }
+        }
         entry.observations.forEach(NotificationCenter.default.removeObserver); entry.observations.removeAll()
         entry.runtime.session.surface.shouldClose = nil
         entry.retryAttachment = nil
