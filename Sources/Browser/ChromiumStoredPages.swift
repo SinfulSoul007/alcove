@@ -159,6 +159,10 @@ struct ChromiumPermissionPageTicket {
         guard record.page != nil, record.binding.context.profileID == profileID else { return .unavailable }
         return .prepared(record.binding)
     }
+    func documentGeneration(for binding: StoredPageBinding) -> UInt64? {
+        guard !invalidated, let record = records[binding.tabID], record.binding == binding else { return nil }
+        return record.documentEpoch
+    }
     private func transferScope(_ binding:StoredPageBinding,to ownerID:UUID) -> (ArdiaCoreTab,Session)? {
         guard !invalidated,!isPrivate,!EngineNativeEvents.isDelivering,application?.engineIsReady == true,
               !moves.contains(binding.tabID),pendingMoves[binding.tabID] == nil,

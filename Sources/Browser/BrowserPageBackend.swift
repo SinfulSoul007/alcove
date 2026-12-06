@@ -119,6 +119,8 @@ struct BrowserPageFields: OptionSet, Sendable {
     func hasOwner(_ ownerID: UUID) -> Bool
     /// Cached identity only; this must perform no native queries.
     func pageLocation(tabID: UUID, profileID: UUID) -> BrowserPageLocation
+    /// Cached exact-binding document epoch. No engine or Find getters here.
+    func documentGeneration(for binding: StoredPageBinding) -> UInt64?
     func canTransferPage(_ binding: StoredPageBinding, to ownerID: UUID) -> Bool
     func transferPage(_ binding: StoredPageBinding, to ownerID: UUID) throws -> StoredPageBinding
     func resolve(tabID: UUID, profileID: UUID, ownerID: UUID) -> BrowserBoundPage?
@@ -142,6 +144,7 @@ struct BrowserPageFields: OptionSet, Sendable {
 }
 extension BrowserPageSource {
     func pageLocation(tabID: UUID, profileID: UUID) -> BrowserPageLocation { .unavailable }
+    func documentGeneration(for binding: StoredPageBinding) -> UInt64? { nil }
     func canTransferPage(_ binding: StoredPageBinding, to ownerID: UUID) -> Bool { false }
     func transferPage(_ binding: StoredPageBinding, to ownerID: UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }
     func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }

@@ -15,6 +15,8 @@ import CryptoKit
     let page: SourceFixturePage
     private(set) var fileLoads: [Load] = []
     private(set) var ordinaryFileAttempts = 0
+    private(set) var selections: [(binding: StoredPageBinding, fileLoadCount: Int, duringFileLoad: Bool)] = []
+    private var deliveringFileLoad = false
     var onFileLoad: (() -> Void)?
     var onBeforeFileLoad: (() -> Void)?
     private var metadata = BrowserPageMetadata(title: "", committedURL: nil, favicon: nil, progress: 0)
@@ -72,7 +74,10 @@ import CryptoKit
         guard hasOwner(ownerID), tabID == binding.tabID, profileID == binding.context.profileID else { throw StoredPageError.wrongScope }
         return binding
     }
-    func selectPage(_ binding: StoredPageBinding) -> Bool { isCurrent(binding) }
+    func selectPage(_ binding: StoredPageBinding) -> Bool {
+        guard isCurrent(binding) else { return false }
+        selections.append((binding, fileLoads.count, deliveringFileLoad)); return true
+    }
     func loadPageURL(_ binding: StoredPageBinding, url: URL, userInitiated: Bool, onlyIfInitial: Bool,
                      validating: @MainActor () -> Bool) -> Bool {
         if url.isFileURL { ordinaryFileAttempts += 1 }
@@ -85,6 +90,8 @@ import CryptoKit
                                    validating: @MainActor () -> Bool) -> Bool {
         let before = onBeforeFileLoad; onBeforeFileLoad = nil; before?()
         guard url.isFileURL, userInitiated, isCurrent(binding), validating() else { return false }
+        deliveringFileLoad = true
+        defer { deliveringFileLoad = false }
         fileLoads.append(Load(binding: binding, url: url, userInitiated: userInitiated))
         onFileLoad?()
         return true
@@ -260,6 +267,43 @@ private enum LocalFileAcceptanceError: Error { case missingWindow, focusTimeout 
                           "An unrelated \(mode) background document commit preserves the target file choice")
                 }
             }
+
+            store.update(id) { $0.url = "https://prior.example/"; $0.title = "Before accepted file commit" }
+            store.flush(); await settle()
+            store.message = nil; store.commandError = nil
+            nextPanel = ControlledLocalFileOpenPanel(); let dispatchPanel = nextPanel
+            let dispatchBinding = source.binding, dispatchEpoch = source.documentGeneration(for: source.binding)
+            let dispatchLoads = source.fileLoads.count, dispatchSelections = source.selections.count
+            let dispatchFile = root.appendingPathComponent("chosen.html")
+            let previousOnLoad = source.onFileLoad
+            var effectIssuedBeforeCommit = false
+            var modelAtDispatch: BrowserCore.Tab?
+            source.onFileLoad = {
+                effectIssuedBeforeCommit = source.fileLoads.count == dispatchLoads + 1 &&
+                    source.fileLoads.last?.binding == dispatchBinding && source.fileLoads.last?.url == dispatchFile
+                modelAtDispatch = store.tab(id)
+                source.commitDocument(dispatchBinding)
+            }
+            _ = openCommand(window)
+            dispatchPanel.complete(.OK, urls: [dispatchFile])
+            // Capture before yielding: a later scheduled selection cannot hide a
+            // missing post-dispatch selection in the actual native transaction.
+            let selectedBeforeYield = source.selections.dropFirst(dispatchSelections).contains {
+                $0.binding == dispatchBinding && $0.fileLoadCount == dispatchLoads + 1 && !$0.duringFileLoad
+            }
+            let noErrorBeforeYield = store.message == nil && store.commandError == nil && !store.commandVisible
+            await settle()
+            source.onFileLoad = previousOnLoad
+            let commitAfterIssue = effectIssuedBeforeCommit && dispatchEpoch != nil &&
+                source.documentGeneration(for: dispatchBinding) == dispatchEpoch.map { $0 &+ 1 } && source.binding == dispatchBinding
+            print("LOCAL_FILE_POST_DISPATCH_SETUP \(mode) effectIssuedBeforeCommit=\(effectIssuedBeforeCommit) ownCommitAdvanced=\(commitAfterIssue) selectedBeforeYield=\(selectedBeforeYield) noErrorBeforeYield=\(noErrorBeforeYield)")
+            check(commitAfterIssue && dispatchPanel.beginCount == 1 && source.fileLoads.count == dispatchLoads + 1 &&
+                  modelAtDispatch?.url == dispatchFile.absoluteString && modelAtDispatch?.title == dispatchFile.lastPathComponent &&
+                  store.tab(id)?.url == dispatchFile.absoluteString && store.focusedID == id &&
+                  selectedBeforeYield && noErrorBeforeYield && store.message == nil && store.commandError == nil &&
+                  !store.commandVisible && source.ordinaryFileAttempts == 0,
+                  "A \(mode) document commit during accepted file loading completes selection without an error or retry")
+            store.message = nil; store.commandError = nil; await settle()
 
             // Full tab value and physical page identity are distinct fences:
             // changing either while the chooser is outstanding must cancel it.

@@ -16,7 +16,7 @@ import UniformTypeIdentifiers
     let original: BrowserCore.Tab
     let generation: UUID
     let location: BrowserPageLocation
-    let presentationVersion: UInt64
+    let documentGeneration: UInt64?
     let lease: UUID
     var observations: [NSObjectProtocol] = []
     var presenting = false, completed = false, accepted = false, cancelled = false
@@ -24,11 +24,11 @@ import UniformTypeIdentifiers
     init(window: NSWindow, store: BrowserStore, source: any BrowserPageSource,
          hostOwner: BrowserWindowOwner, lease: UUID, panel: NSOpenPanel,
          request: BrowserNativeURLNavigationRequest, original: BrowserCore.Tab,
-         generation: UUID, location: BrowserPageLocation, presentationVersion: UInt64, view: NSView?) {
+         generation: UUID, location: BrowserPageLocation, documentGeneration: UInt64?, view: NSView?) {
         self.window = window; self.store = store; writer = store.metadataWriter; self.source = source
         self.hostOwner = hostOwner; self.lease = lease; self.panel = panel; self.request = request
         self.original = original; self.generation = generation; self.location = location
-        self.presentationVersion = presentationVersion; self.view = view
+        self.documentGeneration = documentGeneration; self.view = view
     }
     var binding: StoredPageBinding? {
         if case .prepared(let binding) = location { return binding }; return nil
@@ -87,11 +87,11 @@ extension AppDelegate {
         if !job.accepted {
             guard localFileOpenRequests[ObjectIdentifier(window)] === job,
                   store.nativeProfileBindingReady, store.tab(job.original.id)?.url == job.original.url,
-                  source.presentationVersion == job.presentationVersion,
                   source.pageLocation(tabID: job.original.id, profileID: job.request.profileID) == job.location else { return false }
         }
         if let binding = job.binding {
-            guard source.presentationVersion == job.presentationVersion,
+            guard let documentGeneration = job.documentGeneration,
+                  source.documentGeneration(for: binding) == documentGeneration,
                   source.pageLocation(tabID: job.original.id, profileID: job.request.profileID) == .prepared(binding),
                   let view = job.view, view.window === window else { return false }
         }
@@ -110,23 +110,27 @@ extension AppDelegate {
         do { request = try store.nativeURLNavigationRequest() }
         catch { return }
         let view: NSView?
+        let documentGeneration: UInt64?
         switch location {
         case .prepared(let binding):
             guard binding.tabID == id, binding.context.ownerID == request.ownerID,
                   binding.context.profileID == profile, binding.context.isPrivate == store.isPrivate,
+                  let cachedGeneration = source.documentGeneration(for: binding),
                   let page = source.resolve(tabID: id, profileID: profile, ownerID: request.ownerID),
                   page.binding == binding, page.backend.engine == .chromium,
                   page.backend.navigationSnapshot?.context == binding.context, source.isCurrent(binding),
                   let nativeView = page.backend.nativeView, nativeView.window === window else { return }
             view = nativeView
-        case .unprepared: view = nil
+            documentGeneration = cachedGeneration
+        case .unprepared: view = nil; documentGeneration = nil
         case .unavailable: return
         }
         // Factory and native getters may synchronously call back into the host.
         let panel = makeOpenFilePanel()
+        guard source.presentationVersion == version else { return }
         let job = BrowserLocalFileOpenRequest(window: window, store: store, source: source,
             hostOwner: hostOwner, lease: lease, panel: panel, request: request, original: original,
-            generation: generation, location: location, presentationVersion: version, view: view)
+            generation: generation, location: location, documentGeneration: documentGeneration, view: view)
         guard localFileOpenRequests[ObjectIdentifier(window)] == nil else { return }
         localFileOpenRequests[ObjectIdentifier(window)] = job
         guard currentLocalFileOpen(job) else { cancelLocalFileOpen(job); return }

@@ -22,6 +22,7 @@ import BrowserCore
     let engine = BrowserPageEngine.chromium
     var isPrivate: Bool { didSet { presentationVersion &+= 1 } }
     private(set) var presentationVersion: UInt64 = 0
+    var documentEpoch: UInt64 = 0
     let ownerID: UUID
     let identity: NSObject
     var binding: StoredPageBinding
@@ -56,6 +57,10 @@ import BrowserCore
     func pageLocation(tabID:UUID,profileID:UUID) -> BrowserPageLocation {
         guard active, tabID == binding.tabID, profileID == binding.context.profileID else { return .unavailable }
         return .prepared(binding)
+    }
+    func documentGeneration(for binding: StoredPageBinding) -> UInt64? {
+        guard active, self.binding == binding, page.context == binding.context else { return nil }
+        return documentEpoch
     }
     func resolve(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPage? {
         let action = onResolve; onResolve = nil; action?()
