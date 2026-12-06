@@ -272,6 +272,16 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+if [[ "${1:-}" == "browser-page-print-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserPagePrintChecks.swift -o "$MANUAL/browser-page-print-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-page-print-checks"; fi
+    exit
+fi
+if [[ "${1:-}" == "browser-tab-audio-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserTabAudioChecks.swift -o "$MANUAL/browser-tab-audio-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-tab-audio-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "native-downloads-availability-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeDownloadsAvailabilityChecks.swift -o "$MANUAL/native-downloads-availability-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-downloads-availability-checks"; fi

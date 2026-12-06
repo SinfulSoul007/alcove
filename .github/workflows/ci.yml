@@ -9,7 +9,7 @@ on:
       suite:
         description: Verification group; all preserves every release gate
         type: choice
-        options: [all, chromium-native, fixture-modules, media-diagnostics, full-tests]
+        options: [all, chromium-native, fixture-modules, media-diagnostics, page-commands, full-tests]
         default: all
       accelerate:
         description: Opt in to shared test compilation for full-tests
@@ -102,7 +102,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [native-url-navigation-test, native-extension-installation-ui-test, chromium-incoming-link-test, native-extension-crx-ui-test, browser-page-zoom-test, browser-page-find-test, native-window-adoption-ui-test, native-downloads-availability-test, sidebar-native-rendering-test]
+        mode: [native-url-navigation-test, native-extension-installation-ui-test, chromium-incoming-link-test, native-extension-crx-ui-test, browser-page-zoom-test, browser-page-find-test, native-window-adoption-ui-test, native-downloads-availability-test, browser-page-print-test, browser-tab-audio-test, sidebar-native-rendering-test]
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
@@ -558,6 +558,8 @@ jobs:
           git ls-files -z | xargs -0 shasum -a 256 > .build/live-media-evidence/source-before.sha256
           xcodebuild -version > .build/live-media-evidence/tools.log
           sw_vers > .build/live-media-evidence/os.log
+      - name: Verify loopback startup without a resolver
+        run: python3 scripts/ReaderFixtureBindChecks.py
       - name: Trace real private to normal media transition
         run: |
           set -o pipefail
@@ -624,3 +626,56 @@ jobs:
           path: |
             .build/full-browser-evidence/
             .build/manual/arm64/capture-fixture*
+
+  page-commands:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.suite == 'page-commands' }}
+    name: Chromium route and install controls (${{ matrix.mode }})
+    runs-on: macos-26
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [browser-page-print-test, browser-tab-audio-test]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      ALCOVE_NATIVE_URL_RESTORE_ONLY: "0"
+      ALCOVE_WELCOME_RENDER_DIR: ${{ github.workspace }}/.build/welcome-customization/capture
+      ALCOVE_SIDEBAR_RENDER_DIR: ${{ github.workspace }}/.build/sidebar-native-rendering/capture
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Freeze inputs and qualify native runtime
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 26.5
+          mkdir -p .build/chromium-sprint-evidence
+          git rev-parse HEAD > .build/chromium-sprint-evidence/source.txt
+          git ls-files -z | xargs -0 shasum -a 256 > .build/chromium-sprint-evidence/source-before.sha256
+          xcodebuild -version > .build/chromium-sprint-evidence/tools.log
+      - name: Verify all Chromium update and install policies
+        env:
+          ALCOVE_POLICY_EVIDENCE_DIR: ${{ github.workspace }}/.build/chromium-sprint-evidence
+        run: bash scripts/build.sh chromium-policy-test
+      - name: Verify actual native model and routing
+        run: |
+          set -o pipefail
+          bash scripts/build.sh "${{ matrix.mode }}" 2>&1 | tee .build/chromium-sprint-evidence/native.log
+      - name: Verify inputs stayed unchanged
+        if: always()
+        run: |
+          shasum -a 256 -c .build/chromium-sprint-evidence/source-before.sha256 > .build/chromium-sprint-evidence/source-after.log
+          git diff --exit-code
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: chromium-sprint-${{ matrix.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            .build/chromium-sprint-evidence/
+            .build/welcome-customization/capture/
+            .build/sidebar-native-rendering/capture/
