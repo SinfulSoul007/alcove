@@ -160,10 +160,11 @@ extension EngineWindowSurface {
         guard initialBinding.profileID != UUID(uuidString: "00000000-0000-0000-0000-000000000000") else { throw EngineWindowError.wrongScope }
         let lease = try pool.acquireNative(initialBinding.key, profile: profile)
         return try finishCreation(initialBinding: initialBinding, pool: pool, lease: lease,
-                                  onCreated: onCreated, makeSurface: makeSurface)
+                                  onCreated: onCreated, captureExisting: true, makeSurface: makeSurface)
     }
     private static func finishCreation(initialBinding: EngineWindowBinding, pool: EngineProfilePool<Provider>,
                                        lease: EngineProfileLease<Profile>, onCreated: (@MainActor (EngineWindowSession) -> Void)?,
+                                       captureExisting: Bool = false,
                                        makeSurface: @MainActor () throws -> Surface) throws -> EngineWindowSession {
         var created: EngineWindowSession?
         do {
@@ -176,6 +177,9 @@ extension EngineWindowSurface {
             created = session; onCreated?(session)
             try Task.checkCancellation()
             guard session.phase == .open, surface.isAvailable, !surface.isClosed, lease.profile != nil else { throw EngineWindowError.unavailable }
+            if captureExisting, !EngineNativeEvents.isDelivering {
+                try session.captureExistingPages(profileID: initialBinding.profileID)
+            }
             return session
         } catch {
             if let created { created.retireFailedCreation() }
@@ -183,6 +187,29 @@ extension EngineWindowSurface {
             else { lease.close() }
             throw error
         }
+    }
+    /// An engine-created Browser may insert pages after returning its empty
+    /// host but before deferred Alcove registration. Recover those exact pages;
+    /// never create replacements or query the tab strip on its callback stack.
+    private func captureExistingPages(profileID: UUID) throws {
+        guard !EngineNativeEvents.isDelivering, phase == .open,
+              let binding = bindings[profileID], let profile = binding.lease.profile,
+              let version = pool.presentationAuthorityVersion,
+              surface.isAvailable, !surface.isClosed else { throw EngineWindowError.unavailable }
+        let pages = surface.pages(for: profile)
+        for page in pages {
+            guard phase == .open, bindings[profileID]?.lease === binding.lease,
+                  pool.presentationAuthorityVersion == version, binding.lease.profile === profile,
+                  surface.isAvailable, !surface.isClosed,
+                  phase == .open, bindings[profileID]?.lease === binding.lease,
+                  pool.presentationAuthorityVersion == version else { throw EngineWindowError.unavailable }
+            _ = register(page, profileID: profileID)
+        }
+        guard phase == .open, bindings[profileID]?.lease === binding.lease,
+              pool.presentationAuthorityVersion == version, binding.lease.profile === profile,
+              surface.isAvailable, !surface.isClosed,
+              phase == .open, bindings[profileID]?.lease === binding.lease,
+              pool.presentationAuthorityVersion == version else { throw EngineWindowError.unavailable }
     }
     private func retireFailedCreation() {
         guard phase == .open || phase == .closing else { return }

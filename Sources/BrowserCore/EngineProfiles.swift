@@ -156,6 +156,17 @@ extension EngineProfileProvider {
         let id = UUID(); leases[id] = (key, ObjectIdentifier(profile))
         return EngineProfileLease(key: key, id: id, profile: profile, owner: self)
     }
+    /// Cache-only lifetime reservation for a supplied callback object. Actual
+    /// authority still goes through the lease's validated profile getter later.
+    /// In particular this does not discover a path or revive a retired profile.
+    func retainNativeProfileIdentity(_ profile: Profile) -> EngineProfileLease<Profile>? {
+        guard !stopped, let authority, authority.engineIsReady,
+              let item = ready.first(where: { $0.value === profile }),
+              retired[ObjectIdentifier(profile)] == nil,
+              authority.isStorageAvailable(item.key), !stopped, authority.engineIsReady,
+              ready[item.key] === profile else { return nil }
+        return makeLease(item.key, profile: profile)
+    }
     /// Only for an actual profile supplied by the live native engine. No load,
     /// fallback directory or asynchronous wait is permitted in this path.
     public func acquireNative(_ key: EngineProfileKey, profile: Profile) throws -> EngineProfileLease<Profile> {

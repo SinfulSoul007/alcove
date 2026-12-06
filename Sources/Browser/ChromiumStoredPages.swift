@@ -73,13 +73,21 @@ struct ChromiumPermissionPageTicket {
         func tabDidChangeNavigationState(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tabDidChangeAudio(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tabDidChangeSecurity(_ tab:ArdiaCoreTab) { emit(tab,.state) }
+        func tab(_ tab: ArdiaCoreTab, didFindMatches count: Int32, active: Int32, final: Bool) {
+            guard tab === page else { return }
+            EngineNativeEvents.perform {
+                if let delivery = backend.captureFindResult(count: Int(count), active: Int(active), final: final) {
+                    EngineNativeEvents.scheduleAfterDelivery(delivery)
+                }
+            }
+        }
         func tabDidCommitDocument(_ tab:ArdiaCoreTab) {
             guard tab === page else { return }; documentEpoch &+= 1
-            EngineNativeEvents.perform { source?.presentationChanged(); emit(tab,[.title,.address,.state]); source?.refreshRetirements() }
+            EngineNativeEvents.perform { backend.invalidateFindDocument(clearHighlights: true); source?.presentationChanged(); emit(tab,[.title,.address,.state]); source?.refreshRetirements() }
         }
         func tabWillClose(_ tab:ArdiaCoreTab) {
             guard tab === page else { return }; documentEpoch &+= 1
-            EngineNativeEvents.perform { source?.presentationChanged(); emit(tab,.state); source?.refreshRetirements() }
+            EngineNativeEvents.perform { backend.invalidateFindDocument(); source?.presentationChanged(); emit(tab,.state); source?.refreshRetirements() }
         }
     }
     init(application:Application,isPrivate:Bool) {
@@ -209,6 +217,7 @@ struct ChromiumPermissionPageTicket {
         // preparePage needs restoration, even when that blank already committed.
         let record = observation ?? Observation(source:self,page:page,binding:binding,backend:backend,
             origin:origin)
+        if observation != nil { record.backend.invalidateFindDocument() }
         record.binding = binding; record.backend = backend; records[tabID] = record; page.delegate = record
         presentationChanged(binding:binding)
         var fields: BrowserPageFields = [.state,.presentation]
@@ -403,6 +412,7 @@ struct ChromiumPermissionPageTicket {
         }
     }
     private func retire(_ record:Observation) {
+        record.backend.invalidateFindDocument()
         record.source = nil
         if application?.engineIsAlive == true, let page = record.page, page.delegate === record { page.delegate = nil }
     }

@@ -18,5 +18,5 @@ extension BrowserStore {
         profileStateNotifications.observe(callback)
     }
     func removeProfileStateObserver(_ id: UUID) { profileStateNotifications.remove(id) }
-    func profileStateDidChange() { reconcileLocalTitleTidy(); profileStateNotifications.send() }
+    func profileStateDidChange() { reconcileNativePageFind(); reconcileLocalTitleTidy(); profileStateNotifications.send() }
 }

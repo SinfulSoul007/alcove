@@ -18,9 +18,40 @@ enum BrowserNativeURLPolicy {
 @MainActor protocol BrowserPageBackend: PageNavigationBackend {
     var engine: BrowserPageEngine { get }
     var nativeView: NSView? { get }
+    /// Exact physical document identity; nil when native Find is unavailable.
+    var findDocumentID: UUID? { get }
+    @discardableResult func find(_ query: String, backwards: Bool, expectedDocument: UUID, expectedContext: PageContext,
+                                 completion: @escaping @MainActor (Int, Int, Bool) -> Void) -> Bool
+    @discardableResult func stopFinding(expectedDocument: UUID, expectedContext: PageContext) -> Bool
+    /// The bound wrapper supplies the final model-only fence after SDK queries.
+    @discardableResult func find(_ query: String, backwards: Bool, expectedDocument: UUID, expectedContext: PageContext,
+                                 validating: @MainActor () -> Bool,
+                                 completion: @escaping @MainActor (Int, Int, Bool) -> Void) -> Bool
+    @discardableResult func stopFinding(expectedDocument: UUID, expectedContext: PageContext,
+                                        validating: @MainActor () -> Bool) -> Bool
+    /// A positive scale factor, with 1 representing actual size; nil when unsupported.
+    var zoomFactor: Double? { get }
+    @discardableResult func setZoomFactor(_ factor: Double, expectedContext: PageContext) -> Bool
 }
 
 extension BrowserPageBackend {
+    var findDocumentID: UUID? { nil }
+    @discardableResult func find(_ query: String, backwards: Bool, expectedDocument: UUID, expectedContext: PageContext,
+                                 completion: @escaping @MainActor (Int, Int, Bool) -> Void) -> Bool { false }
+    @discardableResult func stopFinding(expectedDocument: UUID, expectedContext: PageContext) -> Bool { false }
+    @discardableResult func find(_ query: String, backwards: Bool, expectedDocument: UUID, expectedContext: PageContext,
+                                 validating: @MainActor () -> Bool,
+                                 completion: @escaping @MainActor (Int, Int, Bool) -> Void) -> Bool {
+        guard validating() else { return false }
+        return find(query, backwards: backwards, expectedDocument: expectedDocument, expectedContext: expectedContext, completion: completion)
+    }
+    @discardableResult func stopFinding(expectedDocument: UUID, expectedContext: PageContext,
+                                        validating: @MainActor () -> Bool) -> Bool {
+        guard validating() else { return false }
+        return stopFinding(expectedDocument: expectedDocument, expectedContext: expectedContext)
+    }
+    var zoomFactor: Double? { nil }
+    @discardableResult func setZoomFactor(_ factor: Double, expectedContext: PageContext) -> Bool { false }
     @discardableResult func navigate(_ command: PageNavigationCommand) -> Bool {
         PageNavigation.perform(command, on: self)
     }

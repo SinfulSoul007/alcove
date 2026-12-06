@@ -775,8 +775,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(back): return activePageBackend?.navigationSnapshot?.state.canGoBack == true && available
         case #selector(forward): return activePageBackend?.navigationSnapshot?.state.canGoForward == true && available
         case #selector(reload): return activePageBackend != nil && available
-        case #selector(find): return activeWebView != nil && available
-        case #selector(zoomIn), #selector(zoomOut), #selector(resetZoom): return available && (activeWebView != nil || easelCanvas(in: activeBrowserWindow) != nil)
+        case #selector(find): return available && (activeWebView != nil || activePageBackend?.findDocumentID != nil)
+        case #selector(zoomIn), #selector(zoomOut), #selector(resetZoom): return available && (activeWebView != nil || easelCanvas(in: activeBrowserWindow) != nil || activePageBackend?.zoomFactor != nil)
         default: return true
         }
     }
@@ -941,13 +941,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func zoom(_ amount: Double) {
         if zoomEasel(amount, in: activeBrowserWindow) { return }
-        if let source = activeWebView { let web = activeStore?.readerSession(for: source)?.reader ?? source; web.pageZoom = min(3, max(0.5, web.pageZoom + amount)) }
+        if let source = activeWebView { let web = activeStore?.readerSession(for: source)?.reader ?? source; web.pageZoom = min(3, max(0.5, web.pageZoom + amount)); return }
+        guard amount.isFinite, let page = activePageBackend, let context = page.navigationSnapshot?.context,
+              let factor = page.zoomFactor else { return }
+        page.setZoomFactor(min(3, max(0.5, factor + amount)), expectedContext: context)
     }
     @objc func zoomIn() { zoom(0.1) }
     @objc func zoomOut() { zoom(-0.1) }
     @objc func resetZoom() {
         if zoomEasel(0, in: activeBrowserWindow, reset: true) { return }
-        if let source = activeWebView { (activeStore?.readerSession(for: source)?.reader ?? source).pageZoom = 1 }
+        if let source = activeWebView { (activeStore?.readerSession(for: source)?.reader ?? source).pageZoom = 1; return }
+        guard let page = activePageBackend, let context = page.navigationSnapshot?.context,
+              page.zoomFactor != nil else { return }
+        page.setZoomFactor(1, expectedContext: context)
     }
     func primaryForActive() -> BrowserStore {
         let owner = activeQuick?.windowOwner ?? activeBrowserWindow.flatMap { primaryOwners[$0] } ?? ensureNormalOwner()

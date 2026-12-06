@@ -114,6 +114,7 @@ extension BrowserStore {
         return true
     }
     func findNext(backwards: Bool = false) {
+        if pageEngine == .chromium { findNativePage(backwards: backwards); return }
         captureLiveFindTargetIfFocused()
         guard let web = easelLiveFindTarget?.currentView(in: self) ?? primaryPeekView ?? currentView,
               !findText.isEmpty else { findResult = ""; return }

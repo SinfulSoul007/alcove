@@ -28,6 +28,12 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
     public var engineIsReady: Bool { phase == .running && pool != nil }
     public var engineIsAlive: Bool { phase == .running || phase == .quitRequested }
     public var windows: [Session] { Array(ownedWindows.values) }
+    /// Keeps an already-known native profile alive across deferred host setup.
+    /// It grants no new profile identity and must not read an SDK descriptor.
+    public func retainNativeProfileIdentity(_ profile: Provider.Profile) -> EngineProfileLease<Provider.Profile>? {
+        guard engineIsReady, let pool else { return nil }
+        return pool.retainNativeProfileIdentity(profile)
+    }
     public func isStorageAvailable(_ key: EngineProfileKey) -> Bool {
         engineIsReady && registered.contains(key.storageID) && !suspended.contains(key.storageID)
     }

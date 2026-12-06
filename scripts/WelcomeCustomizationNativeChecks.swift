@@ -11,7 +11,26 @@ import Vision
         guard CaptureRuntime.qualified() else {
             fputs("Refusing welcome UI checks outside the qualified disposable runner\n", stderr); exit(78)
         }
-        NSApplication.shared.setActivationPolicy(.regular); setbuf(stdout, nil)
+        setbuf(stdout, nil)
+        let expectedMotion = ProcessInfo.processInfo.environment["ALCOVE_WELCOME_EXPECT_REDUCE_MOTION"]
+        if let expectedMotion, !["true", "false"].contains(expectedMotion) {
+            fputs("Expected Reduce Motion must be true or false\n", stderr); exit(64)
+        }
+        let actualMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let preflight: [String: Any] = ["qualified": true, "actualReduceMotion": actualMotion,
+            "expectedReduceMotion": expectedMotion ?? "unspecified", "pid": ProcessInfo.processInfo.processIdentifier,
+            "runID": ProcessInfo.processInfo.environment["GITHUB_RUN_ID"] ?? "",
+            "osVersion": ProcessInfo.processInfo.operatingSystemVersionString,
+            "source": "NSWorkspace.accessibilityDisplayShouldReduceMotion"]
+        guard let data = try? JSONSerialization.data(withJSONObject: preflight, options: [.sortedKeys]),
+              let json = String(data: data, encoding: .utf8) else { exit(2) }
+        print("WELCOME_MOTION_PREFLIGHT_JSON", json)
+        if let expectedMotion, actualMotion != (expectedMotion == "true") {
+            fputs("Requested runner motion preference is not the actual NSWorkspace preference; refusing to test the wrong case\n", stderr)
+            exit(2)
+        }
+        if CommandLine.arguments.contains("--motion-preflight") { return }
+        NSApplication.shared.setActivationPolicy(.regular)
         Task { @MainActor in
             do { exit(try await run()) }
             catch { print("FAIL: Welcome customization fixture:", error); exit(2) }
@@ -112,18 +131,31 @@ import Vision
         quiet.window?.orderOut(nil)
 
         appearance.animationsEnabled = true; store.appearance = appearance
+        let welcomeStarted = ContinuousClock.now
         let welcome = mount(OnboardingView(store: store), size: NSSize(width: 1060, height: 700))
         let openingImage = try await capture(welcome, "welcome-opening")
+        let openingElapsed = welcomeStarted.duration(to: .now) / .seconds(1)
+        // Capture before running OCR so recognition cannot consume playback time.
+        try? await Task.sleep(until: welcomeStarted + .seconds(1.30), clock: .continuous)
+        let penImage = try await capture(welcome, "welcome-pen-path")
+        let penElapsed = welcomeStarted.duration(to: .now) / .seconds(1)
+        try? await Task.sleep(until: welcomeStarted + .seconds(3.50), clock: .continuous)
+        let handoffImage = try await capture(welcome, "welcome-setup-handoff")
+        let handoffElapsed = welcomeStarted.duration(to: .now) / .seconds(1)
+        let captureElapsed = ["opening": openingElapsed, "pen": penElapsed, "handoff": handoffElapsed]
+        print("WELCOME_CAPTURE_ELAPSED", captureElapsed)
         let openingText = try recognizedText(openingImage)
+        let handoffText = try recognizedText(handoffImage)
         let systemReduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         print("SYSTEM_REDUCE_MOTION", systemReduceMotion, "ALCOVE_ANIMATIONS", store.appearance.animationsEnabled, "OPENING_OCR", openingText)
         check(systemReduceMotion ? openingText.contains("Skip setup") : openingText.contains("Skip intro"),
               "The composed first opening exposes the correct immediate skip control for the system motion setting")
-        try? await Task.sleep(for: .milliseconds(1000))
-        _ = try await capture(welcome, "welcome-pen-path")
-        try? await Task.sleep(for: .milliseconds(1900))
-        let handoffImage = try await capture(welcome, "welcome-setup-handoff")
-        let handoffText = try recognizedText(handoffImage)
+        let motionChangedFraction = changedFraction(openingImage, penImage)
+        print("WELCOME_MOTION_CHANGED_FRACTION", motionChangedFraction)
+        if !systemReduceMotion {
+            check(motionChangedFraction > 0.001,
+                  "With system Reduce Motion off the original greeting visibly changes between composed native frames")
+        }
         check(handoffText.contains("Skip setup") && handoffText.contains("Continue") && !handoffText.contains("Skip intro"),
               "The original timed greeting hands off to visible setup navigation")
         check(keyReads == 0 && !FileManager.default.fileExists(atPath: root.path),
@@ -133,6 +165,8 @@ import Vision
 
         let record: [String: Any] = ["checks": checks, "failures": failures, "previewChangedFractions": measurements,
             "systemReduceMotion": systemReduceMotion, "animationsEnabled": store.appearance.animationsEnabled, "openingOCR": openingText,
+            "expectedReduceMotion": ProcessInfo.processInfo.environment["ALCOVE_WELCOME_EXPECT_REDUCE_MOTION"] ?? "unspecified",
+            "captureElapsedSeconds": captureElapsed, "motionChangedFraction": motionChangedFraction,
             "scope": "Production welcome and appearance views with own-process compositor captures; private metadata and compact geometry; no claim about Chromium page rendering"]
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
             .write(to: URL(fileURLWithPath: output).appendingPathComponent("welcome-customization.json"), options: .atomic)

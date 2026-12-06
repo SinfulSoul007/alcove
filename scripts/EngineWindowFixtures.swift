@@ -4,8 +4,9 @@ import BrowserCore
 @MainActor final class WindowProfile: EngineProfileObject {
     private var state: EngineProfileState
     private(set) var engineProfileReadCount = 0
+    var onEngineProfileRead: (@MainActor () -> Void)?
     var engineProfileState: EngineProfileState {
-        get { engineProfileReadCount += 1; return state }
+        get { engineProfileReadCount += 1; onEngineProfileRead?(); return state }
         set { state = newValue }
     }
     init(_ url: URL, privateMode: Bool = false) {

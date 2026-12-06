@@ -28,6 +28,40 @@ enum BrowserPageSourceError: Error { case unavailable, wrongScope, busy }
         guard expectedContext == binding.context, current else { return false }
         return inner.performNavigation(operation,expectedContext:expectedContext)
     }
+    /// Cached generation plus model-only checks, safe as the last fence after
+    /// the inner adapter has finished all potentially reentrant SDK queries.
+    private var currentFindModel: Bool {
+        guard let store, let source,
+              store.matchesPageSourceModel(source, attachmentID: attachmentID, binding: binding),
+              source.pageLocation(tabID: binding.tabID, profileID: binding.context.profileID) == .prepared(binding) else { return false }
+        return store.matchesPageSourceModel(source, attachmentID: attachmentID, binding: binding)
+    }
+    var findDocumentID: UUID? {
+        guard !EngineNativeEvents.isDelivering, current, let document = inner.findDocumentID, currentFindModel else { return nil }
+        return document
+    }
+    @discardableResult func find(_ query: String, backwards: Bool, expectedDocument: UUID, expectedContext: PageContext,
+                                 completion: @escaping @MainActor (Int, Int, Bool) -> Void) -> Bool {
+        guard !EngineNativeEvents.isDelivering, expectedContext == binding.context, current, inner.findDocumentID == expectedDocument, current else { return false }
+        return inner.find(query, backwards: backwards, expectedDocument: expectedDocument, expectedContext: expectedContext,
+                          validating: { self.currentFindModel }) { [weak self] count, active, final in
+            guard let self, self.current, self.inner.findDocumentID == expectedDocument, self.current else { return }
+            completion(count, active, final)
+        }
+    }
+    @discardableResult func stopFinding(expectedDocument: UUID, expectedContext: PageContext) -> Bool {
+        guard !EngineNativeEvents.isDelivering, expectedContext == binding.context, current, inner.findDocumentID == expectedDocument, current else { return false }
+        return inner.stopFinding(expectedDocument: expectedDocument, expectedContext: expectedContext, validating: { self.currentFindModel })
+    }
+    var zoomFactor: Double? {
+        guard current, inner.navigationSnapshot?.context == binding.context,
+              let factor = inner.zoomFactor, factor.isFinite, factor > 0, current else { return nil }
+        return factor
+    }
+    @discardableResult func setZoomFactor(_ factor: Double, expectedContext: PageContext) -> Bool {
+        guard expectedContext == binding.context, factor.isFinite, factor > 0, current else { return false }
+        return inner.setZoomFactor(factor, expectedContext: expectedContext)
+    }
 }
 
 extension BrowserStore {
@@ -90,6 +124,7 @@ extension BrowserStore {
         attached = true
     }
     func detachPageSource() {
+        stopNativePageFind()
         cancelNativePageWork()
         let previous = pageSource, token = pageSourceObservation
         pageSource = nil; pageSourceOwnerID = nil; pageSourceAttachmentID = nil; pageSourceObservation = nil

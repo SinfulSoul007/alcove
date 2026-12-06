@@ -87,7 +87,8 @@ private struct SidebarRenderFailure: Error, CustomStringConvertible {
         store.update(selected) { $0.title = "Project notes"; $0.url = "https://example.invalid/notes" }
         let suite = "Alcove.NativeSidebar."+UUID().uuidString, defaults = UserDefaults(suiteName:suite)!
         defaults.set(236.0,forKey:"sidebarWidth")
-        let window = SidebarRenderWindow(contentRect:NSRect(x:0,y:0,width:1260,height:820),
+        let nominalWide = NSSize(width:1260,height:820)
+        let window = SidebarRenderWindow(contentRect:NSRect(origin:.zero,size:nominalWide),
             styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
         window.isReleasedWhenClosed = false; window.titleVisibility = .hidden; window.titlebarAppearsTransparent = true
         let fixture = SourceFixture(tabID:selected,profileID:BrowserProfile.defaultID,isPrivate:true)
@@ -103,15 +104,32 @@ private struct SidebarRenderFailure: Error, CustomStringConvertible {
         }
         window.initialFirstResponder = page.draft
         window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps:true)
-        // Showing the first window can constrain its initial frame to the
-        // disposable display. Measure the requested wide layout afterward.
-        window.setContentSize(NSSize(width:1260,height:820)); window.makeFirstResponder(page.draft); await settle()
-        guard hosting.bounds.size == NSSize(width:1260,height:820) else {
-            throw SidebarRenderFailure(description:"The requested wide viewport was constrained to \(hosting.bounds.size)")
+        guard let screen = window.screen else { throw SidebarRenderFailure(description:"The owned window has no screen") }
+        let chromeHeight = max(0,window.frame.height-hosting.bounds.height)
+        let availableHeight = screen.visibleFrame.height-chromeHeight
+        guard availableHeight > 0 else { throw SidebarRenderFailure(description:"The disposable screen has no usable content height") }
+        let targetWide = NSSize(width:nominalWide.width,height:min(nominalWide.height,availableHeight))
+        window.setContentSize(targetWide); window.makeFirstResponder(page.draft); await settle()
+        let actualWide = hosting.bounds.size
+        let wideViewport:[String:Any] = [
+            "nominal":["width":Double(nominalWide.width),"height":Double(nominalWide.height)],
+            "target":["width":Double(targetWide.width),"height":Double(targetWide.height)],
+            "actual":["width":Double(actualWide.width),"height":Double(actualWide.height)],
+            "screenVisibleFrame":NSStringFromRect(screen.visibleFrame),"windowChromeHeight":Double(chromeHeight),
+            "heightPolicy":"min(nominal height, screen visible height minus window chrome)"]
+        let directory = URL(fileURLWithPath:output,isDirectory:true)
+        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
+        try JSONSerialization.data(withJSONObject:wideViewport,options:[.prettyPrinted,.sortedKeys])
+            .write(to:directory.appendingPathComponent("wide-viewport.json"),options:.atomic)
+        guard actualWide == targetWide else {
+            throw SidebarRenderFailure(description:"The wide viewport target \(targetWide) was constrained to \(actualWide)")
         }
         var captures:[String] = []
-        func capture(_ name:String) async throws {
+        func capture(_ name:String,viewport:NSSize) async throws {
             hosting.layoutSubtreeIfNeeded(); await settle()
+            guard hosting.bounds.size == viewport else {
+                throw SidebarRenderFailure(description:"\(name) expected viewport \(viewport), received \(hosting.bounds.size)")
+            }
             guard store.message == nil else {
                 throw SidebarRenderFailure(description:"Unexpected controlled page preparation message: \(store.message!)")
             }
@@ -129,7 +147,7 @@ private struct SidebarRenderFailure: Error, CustomStringConvertible {
             captures.append(name)
             print("SIDEBAR_RENDER_GEOMETRY",name,"root",rootBounds,"page",page.convert(page.bounds,to:nil),"menus",menuBounds)
         }
-        try await capture("wide-empty-236")
+        try await capture("wide-empty-236",viewport:targetWide)
         var library = store.library
         library.favoriteTabs = (0..<24).map { index in
             var tab = BrowserCore.Tab(title:"Favorite \(index+1)",url:"https://example.invalid/favorite/\(index)",pinned:true)
@@ -143,12 +161,12 @@ private struct SidebarRenderFailure: Error, CustomStringConvertible {
         }
         for name in ["Design","Research","Reading","Projects"] { store.session.spaces.append(Space(name:name)) }
         window.setContentSize(NSSize(width:960,height:494)); await settle()
-        try await capture("medium-crowded-236")
+        try await capture("medium-crowded-236",viewport:NSSize(width:960,height:494))
         appearance.textScale = 1.35; store.appearance = appearance
         window.setContentSize(NSSize(width:760,height:400)); defaults.set(196.0,forKey:"sidebarWidth"); await settle()
-        try await capture("compact-crowded-196-large")
+        try await capture("compact-crowded-196-large",viewport:NSSize(width:760,height:400))
         defaults.set(360.0,forKey:"sidebarWidth"); await settle()
-        try await capture("compact-crowded-maximum-large")
+        try await capture("compact-crowded-maximum-large",viewport:NSSize(width:760,height:400))
         defaults.set(236.0,forKey:"sidebarWidth"); await settle()
         guard let handle = descendants(hosting,SidebarResizeHandle.Handle.self).first else { throw CocoaError(.coderInvalidValue) }
         let start = handle.convert(NSPoint(x:handle.bounds.midX,y:handle.bounds.midY),to:nil)
@@ -157,17 +175,16 @@ private struct SidebarRenderFailure: Error, CustomStringConvertible {
                 windowNumber:window.windowNumber,context:nil,eventNumber:0,clickCount:1,pressure:0)!
         }
         handle.mouseDown(with:mouse(.leftMouseDown,x:start.x)); handle.mouseDragged(with:mouse(.leftMouseDragged,x:start.x+72))
-        await settle(); try await capture("compact-during-native-drag")
+        await settle(); try await capture("compact-during-native-drag",viewport:NSSize(width:760,height:400))
         handle.mouseUp(with:mouse(.leftMouseUp,x:start.x+72)); await settle()
         check(abs(defaults.double(forKey:"sidebarWidth")-308) < 0.5,"A native divider drag commits its displayed width")
         window.makeFirstResponder(nil); store.sidebarVisible = false; await settle()
         window.pointer = NSPoint(x:4,y:100)
         descendants(hosting,SidebarTracking.Host.self).forEach { $0.updateTrackingAreas() }
         await settle()
-        try await capture("compact-floating-large")
+        try await capture("compact-floating-large",viewport:NSSize(width:760,height:400))
         check(keyReads == 0 && !FileManager.default.fileExists(atPath:root.path),"Private sidebar rendering never requests a saved-data key or writes normal metadata")
-        let record:[String:Any] = ["checks":checks,"failures":failures,"captures":captures,"scope":"Actual BrowserUI and native AppKit surface; controlled Chromium source; genuine Chromium painting and temporal motion remain unqualified"]
-        let directory = URL(fileURLWithPath:output,isDirectory:true)
+        let record:[String:Any] = ["checks":checks,"failures":failures,"captures":captures,"wideViewport":wideViewport,"scope":"Actual BrowserUI and native AppKit surface; controlled Chromium source; genuine Chromium painting and temporal motion remain unqualified"]
         try JSONSerialization.data(withJSONObject:record,options:[.prettyPrinted,.sortedKeys]).write(to:directory.appendingPathComponent("sidebar-rendering.json"),options:.atomic)
         print("Native sidebar rendering: \(checks) checked, \(failures) failed")
         return failures == 0 ? 0 : 1

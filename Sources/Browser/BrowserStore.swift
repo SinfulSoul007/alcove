@@ -129,7 +129,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     @Published var message: String? { didSet { boostFailureNotice = nil; navigationFailureNotice = nil } }
     var boostFailureNotice: BoostFailureNotice?
     var navigationFailureNotice: WebsiteNavigationNotice?
-    @Published var revision = 0 {didSet {extensionBrowserStateChanged()}}
+    @Published var revision = 0 {didSet {reconcileNativePageFind(); extensionBrowserStateChanged()}}
     @Published var profiles: [BrowserProfile] = [.defaultProfile] {
         didSet { windowGroup?.sharedFieldDidChange(.profiles, from: self); profileStateDidChange() }
     }
@@ -152,9 +152,15 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var linkRuleCatalogCache: LinkRuleCatalog?
     var libraryVisible: Bool { get { presentedPanel == .library } set { if newValue { presentedPanel = .library } else if libraryVisible { presentedPanel = nil } } }
     var settingsVisible: Bool { get { presentedPanel == .settings } set { if newValue { presentedPanel = .settings } else if settingsVisible { presentedPanel = nil } } }
-    @Published var findVisible = false { didSet { if !findVisible { easelLiveFindTarget = nil } } }
+    @Published var findVisible = false {
+        didSet { if !findVisible { easelLiveFindTarget = nil; if pageEngine == .chromium { stopNativePageFind() } } }
+    }
+    var nativeFindTarget: BrowserNativeFindTarget?
+    var nativeFindRequest = UUID()
     var easelLiveFindTarget: EaselLiveFindTarget?
-    @Published var findText = ""
+    @Published var findText = "" {
+        didSet { if findText != oldValue, pageEngine == .chromium, findVisible { findNativePage() } }
+    }
     @Published var findResult = ""
     @Published var downloads: [DownloadItem] = []
     @Published var librarySection: LibrarySection = .bookmarks
@@ -259,7 +265,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     @Published var websiteProcessRecoveries: [ObjectIdentifier: WebsiteProcessRecovery] = [:]
     var readerSessions: [ObjectIdentifier: ReaderSession] = [:]
     var websitePromptRequests: [UUID: WebsitePromptRequest] = [:]
-    private(set) var tabSelectionGeneration = UUID()
+    private(set) var tabSelectionGeneration = UUID() { didSet { reconcileNativePageFind() } }
     private var fullscreenSelectionRequests: [ObjectIdentifier: UUID] = [:]
     func cancelPendingFullscreenSelection(for web: WKWebView) {
         fullscreenSelectionRequests.removeValue(forKey: ObjectIdentifier(web))

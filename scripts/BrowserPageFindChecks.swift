@@ -13,10 +13,12 @@ import BrowserCore
     var replies: [@MainActor (Int, Int, Bool) -> Void] = []
     var stops = 0
     var onDocumentRead: (() -> Void)?
+    var onNavigationRead: (() -> Void)?
     init(_ context: PageContext) { self.context = context }
     var nativeView: NSView? { view }
     var navigationSnapshot: PageNavigationSnapshot? {
-        PageNavigationSnapshot(context: context, state: PageNavigationState(canGoBack: false, canGoForward: false, isLoading: false))
+        let action = onNavigationRead; onNavigationRead = nil; action?()
+        return PageNavigationSnapshot(context: context, state: PageNavigationState(canGoBack: false, canGoForward: false, isLoading: false))
     }
     func performNavigation(_ operation: PageNavigationOperation, expectedContext: PageContext) -> Bool { false }
     // Independently declared so this fixture compiles before protocol additions.
@@ -43,6 +45,15 @@ import BrowserCore
     var presentationVersion: UInt64 = 0
     var current = true
     var callbacks: [UUID: @MainActor (StoredPageBinding, BrowserPageFields) -> Void] = [:]
+    private let additionalIdentity = NSObject()
+    var additional: (StoredPageBinding, FindBoundaryPage)?
+    func add(tabID: UUID) -> FindBoundaryPage {
+        let context = PageContext(ownerID: ownerID, profileID: BrowserProfile.defaultID,
+                                  pageID: ObjectIdentifier(additionalIdentity), isPrivate: isPrivate)
+        let page = FindBoundaryPage(context)
+        additional = (StoredPageBinding(tabID: tabID, context: context), page)
+        return page
+    }
     init(tabID: UUID, isPrivate: Bool) {
         self.isPrivate = isPrivate
         let context = PageContext(ownerID: ownerID, profileID: BrowserProfile.defaultID, pageID: ObjectIdentifier(identity), isPrivate: isPrivate)
@@ -50,13 +61,25 @@ import BrowserCore
     }
     func hasOwner(_ ownerID: UUID) -> Bool { current && ownerID == self.ownerID }
     func pageLocation(tabID: UUID, profileID: UUID) -> BrowserPageLocation {
-        tabID == binding.tabID && profileID == binding.context.profileID ? .prepared(binding) : .unavailable
+        if tabID == binding.tabID && profileID == binding.context.profileID { return .prepared(binding) }
+        if let (binding, _) = additional, tabID == binding.tabID, profileID == binding.context.profileID { return .prepared(binding) }
+        return .unavailable
     }
     func resolve(tabID: UUID, profileID: UUID, ownerID: UUID) -> BrowserBoundPage? {
-        guard hasOwner(ownerID), tabID == binding.tabID, profileID == binding.context.profileID else { return nil }
-        return BrowserBoundPage(binding: binding, backend: page, metadata: BrowserPageMetadata(title: "Find document", committedURL: nil, favicon: nil, progress: 0))
+        guard hasOwner(ownerID) else { return nil }
+        if tabID == binding.tabID, profileID == binding.context.profileID {
+            return BrowserBoundPage(binding: binding, backend: page, metadata: BrowserPageMetadata(title: "Find document", committedURL: nil, favicon: nil, progress: 0))
+        }
+        if let (binding, page) = additional, tabID == binding.tabID, profileID == binding.context.profileID {
+            return BrowserBoundPage(binding: binding, backend: page, metadata: BrowserPageMetadata(title: "Second document", committedURL: nil, favicon: nil, progress: 0))
+        }
+        return nil
     }
-    func isCurrent(_ binding: StoredPageBinding) -> Bool { current && binding == self.binding && binding.context == page.context }
+    func isCurrent(_ binding: StoredPageBinding) -> Bool {
+        guard current else { return false }
+        return (binding == self.binding && binding.context == page.context) ||
+            additional.map { binding == $0.0 && binding.context == $0.1.context } == true
+    }
     func observe(_ callback: @escaping @MainActor (StoredPageBinding, BrowserPageFields) -> Void) -> UUID {
         let token = UUID(); callbacks[token] = callback; return token
     }
@@ -141,6 +164,30 @@ private enum FindCheckError: Error { case missingWindow, focusTimeout }
         check(privateSource.page.requests.last?.0 == "private-only" && source.page.requests.count == beforePrivate, "Private window Find stays on its original profile and page")
         privateSource.page.replies.last?(1, 1, true)
         check(privateEntry.store.findResult == "1 of 1" && normal.store.findResult.isEmpty, "Private match counts remain scoped to the requesting window")
+        privateSource.page.onNavigationRead = { privateSource.page.document = UUID() }
+        privateSource.page.replies.last?(8, 2, true)
+        check(privateEntry.store.findResult == "1 of 1", "A document replaced during native navigation inspection cannot publish stale match data")
+        privateEntry.store.findVisible = false
+        app.find(); privateEntry.store.findNext()
+        let beforeDeferredClose = privateSource.page.stops
+        EngineNativeEvents.perform { privateEntry.store.findVisible = false }
+        app.find(); privateEntry.store.findNext()
+        let afterReopen = privateSource.page.stops
+        try await Task.sleep(for: .milliseconds(30))
+        check(privateSource.page.stops == afterReopen && afterReopen == beforeDeferredClose + 1,
+              "A deferred dismissal cannot stop a newer Find session on the same document")
+        let secondTab = BrowserCore.Tab(title: "Second Find document", url: "https://second-find.invalid")
+        privateEntry.store.session.spaces[privateEntry.store.spaceIndex].tabs.append(secondTab)
+        let secondPage = privateSource.add(tabID: secondTab.id)
+        let beforeOtherPage = privateSource.page.stops
+        EngineNativeEvents.perform { privateEntry.store.findVisible = false }
+        privateEntry.store.select(secondTab.id); app.find(); privateEntry.store.findText = "second-page"
+        try await Task.sleep(for: .milliseconds(30))
+        check(privateSource.page.stops == beforeOtherPage + 1 && secondPage.requests.last?.0 == "second-page",
+              "A deferred dismissal still stops the original document when a different tab starts Find")
+        privateEntry.store.findVisible = false
+        privateEntry.store.select(privateSource.binding.tabID); app.find(); privateEntry.store.findNext()
+
         let privateRequests = privateSource.page.requests.count
         privateEntry.store.clearingProfileID = BrowserProfile.defaultID
         check(!app.validateMenuItem(menu), "Profile data operations revoke native Find menu authority")

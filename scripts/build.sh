@@ -85,9 +85,23 @@ run_legacy_update_checks() {
     "$MANUAL/legacy-update-checks"
 }
 if [[ "${1:-}" == "update-legacy-test" ]]; then run_legacy_update_checks; exit; fi
+run_page_find_session_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/PageFindSessionChecks.swift -o "$MANUAL/page-find-session-checks"
+    "$MANUAL/page-find-session-checks"
+}
+if [[ "${1:-}" == "page-find-session-test" ]]; then run_page_find_session_checks; exit; fi
+run_native_window_adoption_core_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineNativeWindowAdoptionChecks.swift -o "$MANUAL/engine-native-window-adoption-checks"
+    "$MANUAL/engine-native-window-adoption-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EngineNativeWindowHoldChecks.swift -o "$MANUAL/engine-native-window-hold-checks"
+    "$MANUAL/engine-native-window-hold-checks"
+}
+if [[ "${1:-}" == "native-window-adoption-core-test" ]]; then run_native_window_adoption_core_checks; exit; fi
 if [[ "${1:-}" == "chromium-policy-test" ]]; then
     evidence="${ALCOVE_POLICY_EVIDENCE_DIR:-$PWD/.build/chromium-policy-evidence}"
     mkdir -p "$evidence"
+    run_page_find_session_checks 2>&1 | tee "$evidence/find-session.log"
+    run_native_window_adoption_core_checks 2>&1 | tee "$evidence/window-adoption-core.log"
     run_chromium_extension_installation_core_checks 2>&1 | tee "$evidence/core.log"
     run_chromium_preview_configuration_checks 2>&1 | tee "$evidence/configuration.log"
     run_chromium_initial_navigation_checks 2>&1 | tee "$evidence/initial-navigation.log"
@@ -239,6 +253,11 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+if [[ "${1:-}" == "native-window-adoption-ui-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserNativeWindowAdoptionChecks.swift -o "$MANUAL/browser-native-window-adoption-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-native-window-adoption-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "browser-page-find-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/BrowserNativePrimaryWindowChecks.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserPageFindChecks.swift -o "$MANUAL/browser-page-find-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-page-find-checks"; fi
@@ -1037,6 +1056,8 @@ if [[ "${1:-}" == "profile-store-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "test" ]]; then
+    run_page_find_session_checks
+    run_native_window_adoption_core_checks
     run_connection_information_core_checks
     run_chromium_extension_installation_core_checks
     run_chromium_preview_configuration_checks

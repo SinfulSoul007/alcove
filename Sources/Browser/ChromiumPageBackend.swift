@@ -12,6 +12,8 @@ import BrowserCore
     private let context: PageContext
     private weak var authority: (any PageBackendOwner)?
     let engine = BrowserPageEngine.chromium
+    private let findSession = PageFindSession()
+    private var findNeedsReset = true
 
     init?(tab: ArdiaCoreTab, profile: ArdiaCoreProfile, owner: ArdiaCoreWindow,
           authority: any PageBackendOwner, profileID: UUID) {
@@ -48,6 +50,71 @@ import BrowserCore
         case .stop: tab.stop()
         case .reloadIgnoringCache: tab.reloadIgnoringCache()
         }
+        return true
+    }
+    var findDocumentID: UUID? {
+        let document = findSession.documentID
+        guard !EngineNativeEvents.isDelivering, ownedTab() != nil, findSession.documentID == document else { return nil }
+        return document
+    }
+    @discardableResult func find(_ query: String, backwards: Bool, expectedDocument: UUID, expectedContext: PageContext,
+                                 completion: @escaping @MainActor (Int, Int, Bool) -> Void) -> Bool {
+        find(query, backwards: backwards, expectedDocument: expectedDocument, expectedContext: expectedContext,
+             validating: { true }, completion: completion)
+    }
+    @discardableResult func find(_ query: String, backwards: Bool, expectedDocument: UUID, expectedContext: PageContext,
+                                 validating: @MainActor () -> Bool,
+                                 completion: @escaping @MainActor (Int, Int, Bool) -> Void) -> Bool {
+        guard !query.isEmpty, expectedContext == context, !EngineNativeEvents.isDelivering,
+              let tab = ownedTab(), findSession.documentID == expectedDocument, validating() else { return false }
+        if findNeedsReset {
+            findNeedsReset = false; tab.stopFinding()
+            guard findSession.documentID == expectedDocument, ownedTab() === tab, validating() else { return false }
+        }
+        guard findSession.begin(expectedDocument: expectedDocument, completion: completion) else { return false }
+        tab.find(query, forward: !backwards)
+        return true
+    }
+    @discardableResult func stopFinding(expectedDocument: UUID, expectedContext: PageContext) -> Bool {
+        stopFinding(expectedDocument: expectedDocument, expectedContext: expectedContext, validating: { true })
+    }
+    @discardableResult func stopFinding(expectedDocument: UUID, expectedContext: PageContext,
+                                        validating: @MainActor () -> Bool) -> Bool {
+        guard expectedContext == context, !EngineNativeEvents.isDelivering,
+              let tab = ownedTab(), findSession.documentID == expectedDocument, validating() else { return false }
+        findSession.stop(); findNeedsReset = false
+        tab.stopFinding()
+        return true
+    }
+    /// No engine reads here: capture the callback's current host request before
+    /// deferral. Chromium's FindTabHelper already filters old query sessions.
+    func captureFindResult(count: Int, active: Int, final: Bool) -> (@MainActor () -> Void)? {
+        guard let delivery = findSession.capture(count: count, active: active, final: final) else { return nil }
+        return { [weak self] in
+            guard let self, !EngineNativeEvents.isDelivering, self.ownedTab() != nil else { return }
+            delivery()
+        }
+    }
+    func invalidateFindDocument(clearHighlights: Bool = false) {
+        let wasSearching = findSession.isSearching
+        findSession.replaceDocument(); findNeedsReset = true
+        guard clearHighlights, wasSearching else { return }
+        let document = findSession.documentID
+        EngineNativeEvents.scheduleAfterDelivery { [weak self] in
+            guard let self, self.findSession.documentID == document, self.findNeedsReset,
+                  !self.findSession.isSearching, let tab = self.ownedTab(),
+                  self.findSession.documentID == document, self.findNeedsReset, !self.findSession.isSearching else { return }
+            self.findNeedsReset = false; tab.stopFinding()
+        }
+    }
+    var zoomFactor: Double? {
+        guard let tab = ownedTab() else { return nil }
+        let factor = tab.zoomFactor
+        return factor.isFinite && factor > 0 ? factor : nil
+    }
+    @discardableResult func setZoomFactor(_ factor: Double, expectedContext: PageContext) -> Bool {
+        guard expectedContext == context, factor.isFinite, factor > 0, let tab = ownedTab() else { return false }
+        tab.zoomFactor = factor
         return true
     }
 }
