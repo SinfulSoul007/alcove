@@ -71,7 +71,18 @@ struct ChromiumPermissionPageTicket {
         func tabDidChangeProgress(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tabDidChangeFavicon(_ tab:ArdiaCoreTab) { emit(tab,[.favicon,.state]) }
         func tabDidChangeNavigationState(_ tab:ArdiaCoreTab) { emit(tab,.state) }
-        func tabDidChangeAudio(_ tab:ArdiaCoreTab) { emit(tab,.state) }
+        func tabDidChangeAudio(_ tab:ArdiaCoreTab) {
+            guard tab === page else { return }
+            let original = binding, originalBackend = backend
+            EngineNativeEvents.perform {
+                originalBackend.markTabAudioChanged()
+                EngineNativeEvents.scheduleAfterDelivery { [weak self, weak originalBackend] in
+                    guard let self, let originalBackend, self.binding == original,
+                          self.backend === originalBackend else { return }
+                    self.source?.changed(original,fields:.state)
+                }
+            }
+        }
         func tabDidChangeSecurity(_ tab:ArdiaCoreTab) { emit(tab,.state) }
         func tab(_ tab: ArdiaCoreTab, didFindMatches count: Int32, active: Int32, final: Bool) {
             guard tab === page else { return }
@@ -219,6 +230,17 @@ struct ChromiumPermissionPageTicket {
             origin:origin)
         if observation != nil { record.backend.invalidateFindDocument() }
         record.binding = binding; record.backend = backend; records[tabID] = record; page.delegate = record
+        backend.tabAudioAuthorityVersion = { [weak self, weak record, weak backend, weak page] in
+            guard let self, let record, let backend, let page, let application = self.application,
+                  !self.invalidated, application.engineIsReady,
+                  self.records[tabID] === record, record.binding == binding, record.backend === backend, record.page === page,
+                  !self.preparations.contains(tabID), !self.moves.contains(tabID), self.pendingMoves[tabID] == nil,
+                  self.retirements[tabID] == nil,
+                  application.windows.contains(where: { $0.pageBackendOwnerID == binding.context.ownerID && $0.phase == .open }) else { return nil }
+            // App/session notifications, close/commit, moves and rebinding all
+            // advance this source stamp before a native command can continue.
+            return self.presentationVersion
+        }
         presentationChanged(binding:binding)
         var fields: BrowserPageFields = [.state,.presentation]
         if !page.committedInitial { fields.formUnion([.title,.address,.favicon]) }
@@ -397,6 +419,9 @@ struct ChromiumPermissionPageTicket {
         scheduled = false
         let updates = Array(pending.values); pending.removeAll()
         for (binding,fields) in updates {
+            if let record = records[binding.tabID], record.binding == binding, record.backend.tabAudioNeedsRefresh {
+                record.backend.refreshTabAudioState()
+            }
             for observer in Array(observers.values) {
                 guard isCurrent(binding) else { break }; observer(binding,fields)
             }
@@ -413,6 +438,7 @@ struct ChromiumPermissionPageTicket {
     }
     private func retire(_ record:Observation) {
         record.backend.invalidateFindDocument()
+        record.backend.tabAudioAuthorityVersion = nil
         record.source = nil
         if application?.engineIsAlive == true, let page = record.page, page.delegate === record { page.delegate = nil }
     }

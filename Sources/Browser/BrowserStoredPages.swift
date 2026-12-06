@@ -58,6 +58,17 @@ enum BrowserPageSourceError: Error { case unavailable, wrongScope, busy }
         return inner.stopFinding(expectedDocument: expectedDocument, expectedContext: expectedContext,
                                  validating: { self.currentFindModel && validating() })
     }
+    var tabAudioState: (audible: Bool, muted: Bool)? {
+        guard !EngineNativeEvents.isDelivering, current,
+              let state = inner.tabAudioState, currentFindModel else { return nil }
+        return state
+    }
+    @discardableResult func setTabMuted(_ muted: Bool, expectedContext: PageContext,
+                                       validating: @MainActor () -> Bool) -> Bool {
+        guard !EngineNativeEvents.isDelivering, expectedContext == binding.context, current else { return false }
+        return inner.setTabMuted(muted, expectedContext: expectedContext,
+                                 validating: { self.currentFindModel && validating() })
+    }
     var zoomFactor: Double? {
         guard current, inner.navigationSnapshot?.context == binding.context,
               let factor = inner.zoomFactor, factor.isFinite, factor > 0, current else { return nil }
@@ -104,6 +115,7 @@ extension BrowserStore {
             guard pageSource === source, pageSourceOwnerID == ownerID else { throw BrowserPageSourceError.busy }; return
         }
         let attachmentID = UUID()
+        nativeTabAudio.removeAll()
         pageSource = source; pageSourceOwnerID = ownerID; pageSourceAttachmentID = attachmentID
         var attached = false
         defer {
@@ -132,6 +144,7 @@ extension BrowserStore {
         stopNativePageFind()
         cancelNativePageWork()
         let previous = pageSource, token = pageSourceObservation
+        nativeTabAudio.removeAll()
         pageSource = nil; pageSourceOwnerID = nil; pageSourceAttachmentID = nil; pageSourceObservation = nil
         if let previous, let token { previous.removeObserver(token) }
         if previous != nil { revision += 1 }
@@ -203,6 +216,12 @@ extension BrowserStore {
     }
     private func consumePageChange(_ source:any BrowserPageSource,attachmentID:UUID,binding:StoredPageBinding,fields:BrowserPageFields) {
         if fields.contains(.presentation), pageSource === source, pageSourceAttachmentID == attachmentID {
+            nativeTabAudio = nativeTabAudio.filter { _, audio in
+                source.pageLocation(tabID:audio.binding.tabID,profileID:audio.binding.context.profileID) == .prepared(audio.binding) &&
+                    matchesPageSourceModel(source,attachmentID:attachmentID,binding:audio.binding)
+            }
+        }
+        if fields.contains(.presentation), pageSource === source, pageSourceAttachmentID == attachmentID {
             windowGroup?.reconcileNativePresentation(binding, in: self, source: source)
             resumeNativeInitialClaim()
         }
@@ -211,6 +230,14 @@ extension BrowserStore {
         }
         guard matchesPageSource(source,attachmentID:attachmentID,binding:binding), let page = resolvedStoredPage(binding.tabID), page.binding == binding,
               source.isCurrent(binding), matchesPageSourceModel(source,attachmentID:attachmentID,binding:binding) else { return }
+        // The backend returns its callback-fed cache. Publish only after the
+        // original stored generation survives every potentially reentrant read.
+        let audio = page.backend.tabAudioState
+        guard source.isCurrent(binding), matchesPageSourceModel(source,attachmentID:attachmentID,binding:binding) else { return }
+        if let audio {
+            nativeTabAudio[binding.tabID] = BrowserTabAudioSnapshot(sourceID:ObjectIdentifier(source),attachmentID:attachmentID,
+                binding:binding,audible:audio.audible,muted:audio.muted)
+        } else { nativeTabAudio.removeValue(forKey:binding.tabID) }
         let metadata = page.metadata
         if fields.contains(.title) || fields.contains(.address) {
             update(binding.tabID) { tab in

@@ -121,6 +121,7 @@ struct BrowserSidebar: View {
                                     if tab.customTitle != nil {
                                         Button("Restore Tab Name") { store.restoreSidebarTabName(tab.id) }.disabled(!store.canModifyLocalMetadata)
                                     }
+                                    SidebarTabAudioMenu(store:store,tabID:tab.id)
                                     Button("Duplicate Tab") { store.duplicateSidebarTab(tab.id) }.disabled(!store.canDuplicateSidebarTab(tab.id))
                                     TabFolderDestinations(store: store, tabID: tab.id, spaceID: store.space.id)
                                     Button("Remove from Favorites") { store.toggleFavorite(tab.id) }.disabled(!store.canModifyLocalMetadata)

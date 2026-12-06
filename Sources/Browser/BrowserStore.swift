@@ -155,6 +155,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     @Published var findVisible = false {
         didSet { if !findVisible { easelLiveFindTarget = nil; if pageEngine == .chromium { stopNativePageFind() } } }
     }
+    var nativeTabAudio: [UUID: BrowserTabAudioSnapshot] = [:]
     var nativeFindTarget: BrowserNativeFindTarget?
     var nativeFindRequest = UUID()
     var easelLiveFindTarget: EaselLiveFindTarget?

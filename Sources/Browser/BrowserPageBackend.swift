@@ -17,6 +17,10 @@ enum BrowserNativeURLPolicy {
 
 @MainActor protocol BrowserPageBackend: PageNavigationBackend {
     var engine: BrowserPageEngine { get }
+    /// Cached native tab state; querying this must not read engine audio getters.
+    var tabAudioState: (audible: Bool, muted: Bool)? { get }
+    @discardableResult func setTabMuted(_ muted: Bool, expectedContext: PageContext,
+                                       validating: @MainActor () -> Bool) -> Bool
     var nativeView: NSView? { get }
     /// Exact physical document identity; nil when native Find is unavailable.
     var findDocumentID: UUID? { get }
@@ -35,6 +39,9 @@ enum BrowserNativeURLPolicy {
 }
 
 extension BrowserPageBackend {
+    var tabAudioState: (audible: Bool, muted: Bool)? { nil }
+    @discardableResult func setTabMuted(_ muted: Bool, expectedContext: PageContext,
+                                       validating: @MainActor () -> Bool) -> Bool { false }
     var findDocumentID: UUID? { nil }
     @discardableResult func find(_ query: String, backwards: Bool, expectedDocument: UUID, expectedContext: PageContext,
                                  completion: @escaping @MainActor (Int, Int, Bool) -> Void) -> Bool { false }

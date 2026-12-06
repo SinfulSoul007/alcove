@@ -67,24 +67,39 @@ private enum PrintCheckError: Error { case missingWindow, missingMenu, focusTime
         guard CaptureRuntime.qualified() else {
             fputs("Refusing native checks outside qualified disposable runner\n", stderr); exit(78)
         }
-        NSApplication.shared.setActivationPolicy(.regular); setbuf(stdout, nil)
+        setbuf(stdout, nil)
+        print("PRINT_STAGE watchdog-armed runtime-limit=90s"); fflush(stdout)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 90) {
+            fputs("FAIL: Print fixture timeout after 90 seconds; inspect the last PRINT_STAGE marker\n", stderr)
+            fflush(stderr)
+            _exit(124)
+        }
+        print("PRINT_STAGE before-app-setup"); fflush(stdout)
+        NSApplication.shared.setActivationPolicy(.regular)
+        print("PRINT_STAGE after-app-setup"); fflush(stdout)
         Task { @MainActor in
             do { exit(try await run()) } catch { print("FAIL: Print fixture precondition:", error); exit(2) }
         }
+        print("PRINT_STAGE before-app-run"); fflush(stdout)
         NSApp.run()
+        print("PRINT_STAGE after-app-run"); fflush(stdout)
     }
     @MainActor static func run() async throws -> Int32 {
+        func stage(_ value: String) { print("PRINT_STAGE", value); fflush(stdout) }
+        stage("run-entered")
         var checks = 0, failures = 0
         func check(_ value: Bool, _ name: String) {
             checks += 1; if !value { failures += 1 }; print((value ? "PASS: " : "FAIL: ") + name)
         }
-        func focus(_ window: NSWindow) async throws {
+        func focus(_ window: NSWindow, _ label: String) async throws {
+            stage("before-focus " + label)
             window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
             for _ in 0..<300 {
-                if NSApp.isRunning && NSApp.isActive && window.isVisible && NSApp.keyWindow === window { return }
+                if NSApp.isRunning && NSApp.isActive && window.isVisible && NSApp.keyWindow === window { stage("after-focus " + label); return }
                 try await Task.sleep(for: .milliseconds(10))
             }
             print("FOCUS_PRECONDITION", NSApp.isRunning, NSApp.isActive, window.isVisible, NSApp.keyWindow === window)
+            stage("focus-timeout " + label)
             throw PrintCheckError.focusTimeout
         }
         func item(_ action: Selector, in menu: NSMenu?) -> NSMenuItem? {
@@ -105,11 +120,20 @@ private enum PrintCheckError: Error { case missingWindow, missingMenu, focusTime
             store.preferences.automaticUpdateChecks = false; store.preferences.quickBrowseArchiveHours = 0
             return store
         })
+        func printAction(_ label: String) {
+            stage("before-print-action " + label)
+            app.printPage()
+            stage("after-print-action " + label)
+        }
         defer {
+            stage("before-app-cleanup")
             app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)); provider.closeAll()
             NSApp.mainMenu = formerMenu; NSApp.windowsMenu = formerWindowsMenu
+            stage("after-app-cleanup")
         }
+        stage("before-open-windows")
         app.openWindow(isPrivate: false); app.openWindow(isPrivate: true); app.buildMenu()
+        stage("after-open-windows")
         guard let normal = provider.history.first(where: { !$0.store.isPrivate }),
               let privateEntry = provider.history.first(where: { $0.store.isPrivate }) else { throw PrintCheckError.missingWindow }
         let source = PrintBoundarySource(tabID: normal.store.selectedID!, isPrivate: false)
@@ -117,7 +141,7 @@ private enum PrintCheckError: Error { case missingWindow, missingMenu, focusTime
         normal.content.addSubview(source.page.view); privateEntry.content.addSubview(privateSource.page.view)
         try normal.store.attachPageSource(source, ownerID: source.ownerID)
         try privateEntry.store.attachPageSource(privateSource, ownerID: privateSource.ownerID)
-        try await focus(normal.window)
+        try await focus(normal.window, "normal")
         guard let printItem = item(#selector(AppDelegate.printPage), in: NSApp.mainMenu) else { throw PrintCheckError.missingMenu }
         check(app.activeWebView == nil && app.activePageBackend?.engine == .chromium,
               "Print begins in an actual registered native window without a WebKit page")
@@ -126,53 +150,66 @@ private enum PrintCheckError: Error { case missingWindow, missingMenu, focusTime
         let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: normal.window.windowNumber,
             context: nil, characters: "p", charactersIgnoringModifiers: "p", isARepeat: false, keyCode: 35)!
-        check(NSApp.mainMenu?.performKeyEquivalent(with: event) == true && source.page.requests == [source.page.context],
+        stage("before-cmd-p")
+        let acceptedCmdP = NSApp.mainMenu?.performKeyEquivalent(with: event) == true
+        stage("after-cmd-p")
+        check(acceptedCmdP && source.page.requests == [source.page.context],
               "Actual Cmd-P requests native printing on the focused normal page")
-        let normalBefore = source.page.requests.count; app.printPage()
+        let normalBefore = source.page.requests.count; printAction("normal")
         check(source.page.requests.count == normalBefore + 1, "Direct Print action uses the active native page")
-        try await focus(privateEntry.window); app.printPage()
+        try await focus(privateEntry.window, "private"); printAction("private")
         check(privateSource.page.requests == [privateSource.page.context] && source.page.requests.count == normalBefore + 1,
               "Private Print requests only the exact private page")
         let before = privateSource.page.requests.count
         privateEntry.store.clearingProfileID = BrowserProfile.defaultID
         check(!app.validateMenuItem(printItem), "A native profile operation disables Print")
-        app.printPage()
+        printAction("profile-operation")
         check(privateSource.page.requests.count == before, "Direct Print cannot bypass a native profile operation")
         privateEntry.store.clearingProfileID = nil; privateSource.page.available = false
         check(!app.validateMenuItem(printItem), "A native page without Print capability disables Print")
-        app.printPage()
+        printAction("unsupported")
         check(privateSource.page.requests.count == before, "Unsupported native printing starts no request")
         privateSource.page.available = true
         let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 100),
             styleMask: [.titled], backing: .buffered, defer: false)
-        sheet.isReleasedWhenClosed = false; privateEntry.window.beginSheet(sheet)
+        sheet.isReleasedWhenClosed = false
+        stage("before-begin-sheet")
+        privateEntry.window.beginSheet(sheet)
+        stage("after-begin-sheet")
         check(!app.validateMenuItem(printItem), "An attached native sheet disables Print")
-        app.printPage()
+        printAction("attached-sheet")
         check(privateSource.page.requests.count == before, "Direct Print cannot start behind an attached native sheet")
-        privateEntry.window.endSheet(sheet); sheet.orderOut(nil); sheet.close()
-        try await focus(privateEntry.window)
-        EngineNativeEvents.perform { app.printPage() }
+        stage("before-end-sheet")
+        privateEntry.window.endSheet(sheet)
+        stage("after-end-sheet")
+        sheet.orderOut(nil); sheet.close()
+        stage("after-sheet-close")
+        try await focus(privateEntry.window, "after-sheet")
+        EngineNativeEvents.perform { printAction("native-delivery") }
         check(privateSource.page.requests.count == before, "Print does not execute inside native engine callback delivery")
         privateSource.page.onCapabilityRead = {
             privateSource.binding = StoredPageBinding(tabID: privateSource.binding.tabID, context: privateSource.binding.context)
         }
-        app.printPage()
+        printAction("stale-generation")
         check(privateSource.page.requests.count == before, "A stored generation replaced during Print resolution receives no stale print request")
         privateSource.page.beforePrint = { privateEntry.store.clearingProfileID = BrowserProfile.defaultID }
-        app.printPage()
+        printAction("profile-reentry")
         check(privateSource.page.requests.count == before, "Final native Print authorization fences a profile operation begun during SDK resolution")
         privateEntry.store.clearingProfileID = nil; privateSource.current = false
         check(!app.validateMenuItem(printItem), "A retired native source disables Print")
-        app.printPage()
+        printAction("retired-source")
         check(privateSource.page.requests.count == before, "A retired native page receives no print request")
         privateSource.current = true
         let pdf = NSMenuItem(title: "Export as PDF…", action: #selector(AppDelegate.exportPDF), keyEquivalent: "")
         let save = NSMenuItem(title: "Save Page As…", action: #selector(AppDelegate.savePage), keyEquivalent: "")
         check(!app.validateMenuItem(pdf) && !app.validateMenuItem(save), "Print capability does not enable unrelated native PDF or archive output")
+        stage("before-other-output-actions")
         app.exportPDF(); app.savePage()
+        stage("after-other-output-actions")
         check(privateSource.page.requests.count == before && normal.store.views.isEmpty && privateEntry.store.views.isEmpty &&
               normal.store.namedDataStores.isEmpty && privateEntry.store.privateDataStore == nil,
               "Document commands create no fallback WebKit page, website store, or fabricated print export")
+        stage("all-assertions-completed")
         print("\(checks) native Print checks, \(failures) failures")
         return failures == 0 ? 0 : 1
     }

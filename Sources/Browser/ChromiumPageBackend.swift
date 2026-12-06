@@ -14,6 +14,11 @@ import BrowserCore
     let engine = BrowserPageEngine.chromium
     private let findSession = PageFindSession()
     private var findNeedsReset = true
+    private(set) var tabAudioState: (audible: Bool, muted: Bool)?
+    private(set) var tabAudioNeedsRefresh = true
+    private var tabAudioRevision: UInt64 = 0
+    /// Source record and application epoch only; this closure performs no SDK reads.
+    var tabAudioAuthorityVersion: (@MainActor () -> UInt64?)?
 
     init?(tab: ArdiaCoreTab, profile: ArdiaCoreProfile, owner: ArdiaCoreWindow,
           authority: any PageBackendOwner, profileID: UUID) {
@@ -106,6 +111,24 @@ import BrowserCore
                   self.findSession.documentID == document, self.findNeedsReset, !self.findSession.isSearching else { return }
             self.findNeedsReset = false; tab.stopFinding()
         }
+    }
+    func markTabAudioChanged() { tabAudioRevision &+= 1; tabAudioNeedsRefresh = true }
+    func refreshTabAudioState() {
+        let revision = tabAudioRevision
+        guard !EngineNativeEvents.isDelivering, let epoch = tabAudioAuthorityVersion?(),
+              let tab = ownedTab() else { tabAudioState = nil; return }
+        let audible = tab.audible, muted = tab.muted
+        guard tabAudioAuthorityVersion?() == epoch, tabAudioRevision == revision else { tabAudioState = nil; return }
+        tabAudioState = (audible, muted); tabAudioNeedsRefresh = false
+    }
+    @discardableResult func setTabMuted(_ muted: Bool, expectedContext: PageContext,
+                                       validating: @MainActor () -> Bool) -> Bool {
+        guard !EngineNativeEvents.isDelivering, expectedContext == context,
+              let epoch = tabAudioAuthorityVersion?(), let tab = ownedTab(),
+              tabAudioAuthorityVersion?() == epoch, validating() else { return false }
+        // No SDK query follows the exact source/lifecycle and caller model fences.
+        tab.muted = muted
+        return true
     }
     var zoomFactor: Double? {
         guard let tab = ownedTab() else { return nil }
