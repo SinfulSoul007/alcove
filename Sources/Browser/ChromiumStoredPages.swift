@@ -281,7 +281,17 @@ struct ChromiumPermissionPageTicket {
     }
     func loadPageURL(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,onlyIfInitial:Bool,
                      validating:@MainActor () -> Bool) -> Bool {
-        guard BrowserNativeURLPolicy.permits(url),!EngineNativeEvents.isDelivering,let application,
+        guard BrowserNativeURLPolicy.permits(url) else { return false }
+        return loadBoundPageURL(binding,url:url,userInitiated:userInitiated,onlyIfInitial:onlyIfInitial,validating:validating)
+    }
+    func loadUserSelectedLocalFile(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,
+                                  validating:@MainActor () -> Bool) -> Bool {
+        guard userInitiated,BrowserLocalFileURLPolicy.permits(url) else { return false }
+        return loadBoundPageURL(binding,url:url,userInitiated:true,onlyIfInitial:false,validating:validating)
+    }
+    private func loadBoundPageURL(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,onlyIfInitial:Bool,
+                                  validating:@MainActor () -> Bool) -> Bool {
+        guard !EngineNativeEvents.isDelivering,let application,
               !invalidated,application.engineIsReady,let record = records[binding.tabID],record.binding == binding,
               !preparations.contains(binding.tabID),!moves.contains(binding.tabID),pendingMoves[binding.tabID] == nil,
               retirements[binding.tabID] == nil else { return false }

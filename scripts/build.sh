@@ -118,6 +118,8 @@ if [[ "${1:-}" == "native-window-adoption-core-test" ]]; then run_native_window_
 if [[ "${1:-}" == "chromium-policy-test" ]]; then
     evidence="${ALCOVE_POLICY_EVIDENCE_DIR:-$PWD/.build/chromium-policy-evidence}"
     mkdir -p "$evidence"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors Sources/Browser/BrowserLocalFileURLPolicy.swift scripts/BrowserLocalFileURLPolicyChecks.swift -o "$MANUAL/selected-local-file-url-checks"
+    "$MANUAL/selected-local-file-url-checks" 2>&1 | tee "$evidence/selected-local-file-policy.log"
     run_chromium_downloads_core_checks 2>&1 | tee "$evidence/downloads-core.log"
     run_page_find_session_checks 2>&1 | tee "$evidence/find-session.log"
     run_native_window_adoption_core_checks 2>&1 | tee "$evidence/window-adoption-core.log"

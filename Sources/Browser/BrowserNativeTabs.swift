@@ -11,11 +11,20 @@ import BrowserCore
     let groupID: ObjectIdentifier?
     let windowID: UUID?
 }
+/// Ephemeral authority from a completed native file choice. Never persisted or
+/// reconstructed from an address, incoming link, bookmark or restored URL.
+@MainActor struct BrowserSelectedLocalFile {
+    let url: URL
+    let original: BrowserCore.Tab
+    let binding: StoredPageBinding?
+    let validating: @MainActor () -> Bool
+}
 @MainActor struct BrowserPendingNativeURLNavigation {
     let id = UUID()
     let request: BrowserNativeURLNavigationRequest
     let generation: UUID
     let url: URL
+    let selectedFile: BrowserSelectedLocalFile?
     let tab: BrowserCore.Tab
     let original: BrowserCore.Tab?
     let previousSelection: UUID?
@@ -75,7 +84,7 @@ extension BrowserStore {
     private func matchesNativeURLIntent(_ pending:BrowserPendingNativeURLNavigation,requiresReady:Bool = true) -> Bool {
         matchesNativeURLRequest(pending.request,requiresReady:requiresReady) && tabSelectionGeneration == pending.generation &&
             focusedID == pending.tab.id && ownsNativeTab(pending.tab.id,profileID:pending.request.profileID) &&
-            nativeTabCloseRequests[pending.tab.id] == nil
+            nativeTabCloseRequests[pending.tab.id] == nil && (pending.selectedFile?.validating() ?? true)
     }
     private func matchesPendingNativeURL(_ pending:BrowserPendingNativeURLNavigation,requiresReady:Bool = true) -> Bool {
         pendingNativeURLNavigation?.id == pending.id && matchesNativeURLIntent(pending,requiresReady:requiresReady) &&
@@ -123,6 +132,23 @@ extension BrowserStore {
     }
     func navigateNativePage(_ existingID:UUID?,to url:URL,request:BrowserNativeURLNavigationRequest,generation:UUID) throws {
         guard BrowserNativeURLPolicy.permits(url) else { throw BrowserNativeURLNavigationError.invalidAddress }
+        try navigateNativePage(existingID,to:url,request:request,generation:generation,selectedFile:nil)
+    }
+    func navigateNativePage(userSelectedFile file:BrowserSelectedLocalFile,request:BrowserNativeURLNavigationRequest,generation:UUID) throws {
+        guard BrowserLocalFileURLPolicy.permits(file.url),file.validating(),
+              matchesNativeURLRequest(request),tabSelectionGeneration == generation,
+              focusedID == file.original.id,tab(file.original.id) == file.original else {
+            throw BrowserNativeURLNavigationError.unavailable
+        }
+        if let windowGroup,!windowGroup.claimPresentation(tabID:file.original.id,in:self) {
+            throw BrowserNativeURLNavigationError.unavailable
+        }
+        try existingEaselDrafts?.flush(tabID:file.original.id)
+        guard file.validating(),tab(file.original.id) == file.original else { throw BrowserNativeURLNavigationError.unavailable }
+        try navigateNativePage(file.original.id,to:file.url,request:request,generation:generation,selectedFile:file)
+    }
+    private func navigateNativePage(_ existingID:UUID?,to url:URL,request:BrowserNativeURLNavigationRequest,
+                                   generation:UUID,selectedFile:BrowserSelectedLocalFile?) throws {
         guard matchesNativeURLRequest(request),tabSelectionGeneration == generation else { throw BrowserNativeURLNavigationError.unavailable }
         let original = existingID.flatMap { tab($0) }
         if let existingID {
@@ -130,8 +156,8 @@ extension BrowserStore {
                   nativeTabCloseRequests[existingID] == nil,original != nil else { throw BrowserNativeURLNavigationError.unavailable }
         }
         var target = original ?? BrowserCore.Tab()
-        target.url = url.absoluteString; target.title = url.host ?? "Page"
-        let pending = BrowserPendingNativeURLNavigation(request:request,generation:generation,url:url,tab:target,
+        target.url = url.absoluteString; target.title = selectedFile == nil ? (url.host ?? "Page") : url.lastPathComponent
+        let pending = BrowserPendingNativeURLNavigation(request:request,generation:generation,url:url,selectedFile:selectedFile,tab:target,
             original:original,previousSelection:selectedID,previousPane:activePaneID)
         var candidate = makeDocument()
         if original == nil {
@@ -189,8 +215,15 @@ extension BrowserStore {
                   binding.context.isPrivate == isPrivate,source.isCurrent(binding),matchesPendingNativeURL(pending) else {
                 throw BrowserNativeURLNavigationError.unavailable
             }
-            let loaded = source.loadPageURL(binding,url:pending.url,userInitiated:true,onlyIfInitial:false,
-                                            validating:{ self.matchesPendingNativeURL(pending) })
+            let loaded:Bool
+            if let file = pending.selectedFile {
+                guard file.binding.map({ $0 == binding }) ?? true else { throw BrowserNativeURLNavigationError.unavailable }
+                loaded = source.loadUserSelectedLocalFile(binding,url:file.url,userInitiated:true,
+                    validating:{ self.matchesPendingNativeURL(pending) })
+            } else {
+                loaded = source.loadPageURL(binding,url:pending.url,userInitiated:true,onlyIfInitial:false,
+                    validating:{ self.matchesPendingNativeURL(pending) })
+            }
             dispatched = loaded
             if loaded,pendingNativeURLNavigation?.id == pending.id { pendingNativeURLNavigation = nil }
             guard loaded,matchesNativeURLIntent(pending),source.isCurrent(binding),matchesNativeURLIntent(pending) else {

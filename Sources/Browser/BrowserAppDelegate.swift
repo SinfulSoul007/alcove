@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let primaryWindows: (any BrowserPrimaryWindowProviding)?
     let makePrimaryStore: @MainActor (Bool, BrowserPageEngine) -> BrowserStore
     let makeOpenFilePanel: @MainActor () -> NSOpenPanel
+    var localFileOpenRequests: [ObjectIdentifier: BrowserLocalFileOpenRequest] = [:]
     var lastPrimaryWindowError: Error?
     private var fullscreenWindowCloseRequests: [ObjectIdentifier: UUID] = [:]
     override convenience init() { self.init(pageOutput: PageOutputCoordinator()) }
@@ -593,6 +594,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func applicationWillTerminate(_ notification: Notification) {
         guard !terminalCleanupComplete else { return }; terminalCleanupComplete = true
+        cancelLocalFileOpenChoices()
         invalidateNativeTerminationReply(); outputTermination.cancelDecision()
         for token in Array(cancelledTerminations.keys) { finishNativeTerminationCancellation(token) }
         updateTimer?.invalidate()
@@ -675,6 +677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add(file, "New Tab", #selector(newTab), "t"); add(file, "New Private Window", #selector(privateWindow), "n", [.command, .shift])
         add(file, "Duplicate Tab", #selector(duplicateTab), "")
         add(file, "New Space…", #selector(newSpace), "n", [.command, .control]); add(file, "Open Location…", #selector(location), "l")
+        add(file, "Open File…", #selector(openLocalFile), "o")
         add(file, "New Easel", #selector(newEasel), "")
         add(file, "Capture Page to Easel…", #selector(capturePage), "")
         add(file, "Export Easel as PNG…", #selector(exportEaselPNG), "")
@@ -718,6 +721,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         NSApp.mainMenu = main
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(openLocalFile) { return canOpenLocalFile(in: activeBrowserWindow) }
         if menuItem.action == #selector(checkUpdates), !updates.updatesEnabled { return false }
         if pageEngine == .chromium, menuItem.action == #selector(newQuick) { return false }
         if ExtensionManagerWindowController.active != nil || BrowserNativeExtensionManagerWindow.active != nil {

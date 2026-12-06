@@ -17,6 +17,8 @@ import CryptoKit
     private(set) var ordinaryFileAttempts = 0
     var onFileLoad: (() -> Void)?
     var onBeforeFileLoad: (() -> Void)?
+    private var metadata = BrowserPageMetadata(title: "", committedURL: nil, favicon: nil, progress: 0)
+    private var observers: [UUID: @MainActor (StoredPageBinding, BrowserPageFields) -> Void] = [:]
     init(tabID: UUID, isPrivate: Bool) {
         self.isPrivate = isPrivate
         let object = NSObject(); identity = object
@@ -31,13 +33,18 @@ import CryptoKit
     }
     func resolve(tabID: UUID, profileID: UUID, ownerID: UUID) -> BrowserBoundPage? {
         guard hasOwner(ownerID), tabID == binding.tabID, profileID == binding.context.profileID else { return nil }
-        return BrowserBoundPage(binding: binding, backend: page,
-            metadata: BrowserPageMetadata(title: "", committedURL: nil, favicon: nil, progress: 0))
+        return BrowserBoundPage(binding: binding, backend: page, metadata: metadata)
     }
     func isCurrent(_ binding: StoredPageBinding) -> Bool { binding == self.binding && page.context == binding.context }
-    func observe(_ callback: @escaping @MainActor (StoredPageBinding, BrowserPageFields) -> Void) -> UUID { UUID() }
-    func removeObserver(_ token: UUID) {}
+    func observe(_ callback: @escaping @MainActor (StoredPageBinding, BrowserPageFields) -> Void) -> UUID {
+        let token = UUID(); observers[token] = callback; return token
+    }
+    func removeObserver(_ token: UUID) { observers.removeValue(forKey: token) }
     func refresh() {}
+    func emitTitle(_ title: String) {
+        metadata.title = title
+        for callback in Array(observers.values) { callback(binding, [.title, .state]) }
+    }
     func preparePage(tabID: UUID, profileID: UUID, ownerID: UUID) throws -> StoredPageBinding {
         guard hasOwner(ownerID), tabID == binding.tabID, profileID == binding.context.profileID else { throw StoredPageError.wrongScope }
         return binding
@@ -176,6 +183,23 @@ private enum LocalFileAcceptanceError: Error { case missingWindow, focusTimeout 
                 check(source.fileLoads.count == beforeLoads + 1,
                       "A replayed \(mode) file completion cannot issue a second native load")
             }
+
+            store.update(id) { $0.url = "https://prior.example/"; $0.title = "Still loading" }
+            store.flush(); await settle()
+            nextPanel = ControlledLocalFileOpenPanel(); let titlePanel = nextPanel
+            let titleBinding = source.binding, titleVersion = source.presentationVersion
+            let titleGeneration = store.tabSelectionGeneration, titleLoads = source.fileLoads.count
+            let titleFile = root.appendingPathComponent("chosen.html")
+            _ = openCommand(window)
+            source.emitTitle("Page finished loading while choosing")
+            let titleUpdateArrived = store.tab(id)?.title == "Page finished loading while choosing" &&
+                store.tab(id)?.url == "https://prior.example/" && store.focusedID == id &&
+                store.tabSelectionGeneration == titleGeneration && source.presentationVersion == titleVersion
+            titlePanel.complete(.OK, urls: [titleFile]); await settle()
+            check(titleUpdateArrived && titlePanel.beginCount == 1 && source.fileLoads.count == titleLoads + 1 &&
+                  source.fileLoads.last?.binding == titleBinding && source.fileLoads.last?.url == titleFile &&
+                  store.tab(id)?.url == titleFile.absoluteString && store.focusedID == id && source.ordinaryFileAttempts == 0,
+                  "A benign \(mode) page-title update while choosing preserves accepted file navigation in the original binding")
 
             // Full tab value and physical page identity are distinct fences:
             // changing either while the chooser is outstanding must cancel it.
