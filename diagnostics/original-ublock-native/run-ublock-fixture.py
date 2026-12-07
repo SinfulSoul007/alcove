@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the approved uBlock diagnostic bundle on a qualified hosted Mac."""
+"""Run an approved single-process diagnostic bundle on a qualified hosted Mac."""
 import argparse
 from importlib.util import module_from_spec, spec_from_file_location
 from itertools import chain
@@ -27,7 +27,6 @@ SPEC.loader.exec_module(RECIPE)
 PACKAGER = RECIPE.load_packager()
 PREVIEW, VERIFIER, SOURCE = PACKAGER.PREVIEW, PACKAGER.VERIFIER, PACKAGER.SOURCE
 require = SOURCE.require
-EXECUTABLE, BUNDLE_ID = RECIPE.EXECUTABLE, RECIPE.BUNDLE_ID
 LOG_LIMIT = 128 * 1024
 FILE_LIMIT = 400 * 1024 * 1024
 CONSENT = (
@@ -72,27 +71,28 @@ def runner_tools():
     return {'macOS': macos, 'xcode': xcode, 'sdk': sdk, 'architecture': platform.machine()}
 
 
-def checked_bundle(receipt_path, approved_sha):
+def checked_bundle(receipt_path, approved_sha, recipe=RECIPE.UBLOCK_RECIPE):
+    executable_name, bundle_id = recipe.executable, recipe.bundle_id
     raw = SOURCE.read_bounded(receipt_path.parent, receipt_path.name, 5 * 1024 * 1024)
     require(SOURCE.hex_digest(approved_sha, 64) and SOURCE.digest(raw) == approved_sha,
             'Diagnostic receipt differs from its reviewed SHA-256')
     receipt = SOURCE.object_from_json(raw)
     require(receipt.get('diagnosticOnly') is True and receipt.get('engineExecuted') is False
-            and receipt.get('bundleSealed') is False and receipt.get('liveFilteringQualified') is False
-            and receipt.get('executable') == EXECUTABLE and receipt.get('bundleIdentifier') == BUNDLE_ID
+            and receipt.get('bundleSealed') is False and receipt.get(recipe.qualification) is False
+            and receipt.get('executable') == executable_name and receipt.get('bundleIdentifier') == bundle_id
             and receipt.get('compilerExits') == [0, 0] and SOURCE.hex_digest(receipt.get('appSourceCommit'), 40)
             and SOURCE.hex_digest(receipt.get('sdkSettingsSHA256'), 64), 'Receipt is not for the reviewed diagnostic build')
-    inputs = (*RECIPE.QA_FILES, RECIPE.DIAGNOSTIC + 'prepare-ublock-fixture.py')
+    inputs = (*recipe.swift, *recipe.support, RECIPE.PREPARER)
     require(receipt['fixtureSHA256'] == {
         name: SOURCE.digest(SOURCE.read_bounded(REPO, name, 128 * 1024)) for name in inputs
     }, 'Diagnostic build used different fixture sources')
-    app = receipt_path.parent / (EXECUTABLE + '.app')
+    app = receipt_path.parent / (executable_name + '.app')
     contents = app / 'Contents'
     frameworks = contents / 'Frameworks'
-    executable = contents / 'MacOS' / EXECUTABLE
+    executable = contents / 'MacOS' / executable_name
     raw_info = SOURCE.read_bounded(contents, 'Info.plist', 512 * 1024)
     info = plistlib.loads(raw_info)
-    require(info['CFBundleExecutable'] == EXECUTABLE and info['CFBundleIdentifier'] == BUNDLE_ID
+    require(info['CFBundleExecutable'] == executable_name and info['CFBundleIdentifier'] == bundle_id
             and SOURCE.digest(raw_info) == receipt['infoSHA256'] and contents.resolve(strict=True) == contents,
             'Diagnostic bundle identity or Info.plist differs')
     approved = VERIFIER.read_approval(contents / 'Resources/DerivedEngineSource/approved-inputs.json',
@@ -133,7 +133,7 @@ def checked_bundle(receipt_path, approved_sha):
                 for p in roles), 'Diagnostic framework image hashes differ')
     owner_mode = executable.lstat().st_mode
     require(executable.resolve(strict=True) == executable and stat.S_ISREG(owner_mode) and owner_mode & 0o111
-            and {p.name for p in executable.parent.iterdir()} == {EXECUTABLE}
+            and {p.name for p in executable.parent.iterdir()} == {executable_name}
             and 0 < executable.stat().st_size <= FILE_LIMIT and PREVIEW.digest(executable) == images[owner],
             'Diagnostic owner differs')
     return executable, receipt
@@ -284,11 +284,16 @@ ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, plistlib.Inv
 
 def run(options):
     tools = runner_tools()
+    smoke = options.core_smoke
+    recipe = RECIPE.SMOKE_RECIPE if smoke else RECIPE.UBLOCK_RECIPE
     receipt = options.receipt.parent.resolve(strict=True) / options.receipt.name
-    executable, build = checked_bundle(receipt, options.receipt_sha256)
-    loopback = HERE / 'loopback_ublock.py'
-    loopback_data = SOURCE.read_bounded(HERE, loopback.name, 128 * 1024)
+    executable, build = checked_bundle(receipt, options.receipt_sha256, recipe)
+    loopback = REPO / RECIPE.CORE_SMOKE / 'loopback_core_smoke.py' if smoke else HERE / 'loopback_ublock.py'
+    loopback_data = SOURCE.read_bounded(loopback.parent, loopback.name, 128 * 1024)
     require(SOURCE.digest(loopback_data) == options.loopback_sha256, 'Owned loopback source differs')
+    if smoke:
+        require(build['fixtureSHA256'][loopback.relative_to(REPO).as_posix()] == options.loopback_sha256,
+                'Smoke loopback bytes differ from the Git-bound package receipt')
     output = options.evidence.parent.resolve(strict=True) / options.evidence.name
     output.mkdir(mode=0o700)
     allow = ('PATH', 'HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'DEVELOPER_DIR', 'GITHUB_ACTIONS',
@@ -299,25 +304,38 @@ def run(options):
     result = {'diagnosticOnly': True, 'productQualified': False, 'diagnosticPassed': False, 'toolchain': tools,
               'buildReceiptSHA256': options.receipt_sha256, 'loopbackSHA256': options.loopback_sha256,
               'appSourceCommit': build['appSourceCommit']}
-    with tempfile.TemporaryDirectory(prefix='alcove-ublock-fixture-', dir=runner_temp) as temporary:
+    if smoke:
+        result['diagnostic'] = 'core-smoke'
+    smoke_token = uuid.uuid4().hex if smoke else None
+    prefix = 'alcove-core-smoke-' if smoke else 'alcove-ublock-fixture-'
+    with tempfile.TemporaryDirectory(prefix=prefix, dir=runner_temp) as temporary:
         root = Path(temporary)
         server_records = root / 'loopback-requests.json'
-        native_records = root / 'native-original-ublock.json'
+        native_records = root / ('native-core-smoke.json' if smoke else 'native-original-ublock.json')
         input_file = root / 'input.json'
         # Run the approved bytes already read, inside the exact scratch directory.
         owned_loopback = root / loopback.name
         owned_loopback.write_bytes(loopback_data)
         server = None
         try:
-            server = OwnedProcess([sys.executable, '-I', '-B', str(owned_loopback), '--seconds', '780',
-                                   '--records', str(server_records)], root, environment)
+            server_command = [sys.executable, '-I', '-B', str(owned_loopback),
+                              '--seconds', '200' if smoke else '780', '--records', str(server_records)]
+            if smoke:
+                server_command += ['--token', smoke_token]
+            server = OwnedProcess(server_command, root, environment)
             origin = origin_from_line(server.first_line(8))
             result['origin'] = origin
-            input_file.write_text(json.dumps({'root': root.as_uri(), 'origin': origin}) + '\n')
-            owner_env = dict(environment, ALCOVE_UBLOCK_DIAGNOSTIC_INPUT=str(input_file))
+            configuration = {'root': root.as_uri(), 'origin': origin}
+            input_variable = 'ALCOVE_UBLOCK_DIAGNOSTIC_INPUT'
+            if smoke:
+                configuration['token'] = smoke_token
+                input_variable = 'ALCOVE_CORE_SMOKE_INPUT'
+            input_file.write_text(json.dumps(configuration) + '\n')
+            owner_env = dict(environment)
+            owner_env[input_variable] = str(input_file)
             owner = OwnedProcess([str(executable)], root, owner_env)
             try:
-                result['timedOut'] = not owner.wait(720)
+                result['timedOut'] = not owner.wait(180 if smoke else 720)
             finally:
                 result['owner'] = owner.finish(output, 'owner', signal.SIGTERM)
         except ERRORS + (KeyboardInterrupt,) as error:
@@ -335,14 +353,21 @@ def run(options):
             except ERRORS as error:
                 result[role + 'RecordFailure'] = str(error)
     try:
-        checked_bundle(receipt, options.receipt_sha256)
-        require(SOURCE.read_bounded(HERE, loopback.name, 128 * 1024) == loopback_data, 'Loopback source changed during the run')
+        checked_bundle(receipt, options.receipt_sha256, recipe)
+        require(SOURCE.read_bounded(loopback.parent, loopback.name, 128 * 1024) == loopback_data,
+                'Loopback source changed during the run')
         result['bundleReverified'] = True
         require('launchFailure' not in result and result.get('timedOut') is False
                 and result.get('owner', {}).get('exit') == 0 and result['owner']['logDrained']
                 and result.get('server', {}).get('exit') == 0 and result['server']['logDrained'],
                 'Diagnostic owner or owned HTTP server did not exit cleanly')
-        check_observations(records['native'], records['loopback'], result['owner']['pid'], result['origin'])
+        if smoke:
+            spec = spec_from_file_location('core_smoke_observations', loopback.with_name('check_core_smoke.py'))
+            checks = module_from_spec(spec)
+            spec.loader.exec_module(checks)
+            checks.check_observations(records['native'], records['loopback'], result['owner']['pid'], result['origin'], smoke_token)
+        else:
+            check_observations(records['native'], records['loopback'], result['owner']['pid'], result['origin'])
         result['diagnosticPassed'] = True
     except ERRORS as error:
         result['failure'] = str(error)
@@ -356,6 +381,7 @@ def main():
     parser.add_argument('--receipt-sha256', required=True)
     parser.add_argument('--loopback-sha256', required=True)
     parser.add_argument('--evidence', required=True, type=Path)
+    parser.add_argument('--core-smoke', action='store_true')
     options = parser.parse_args()
 
     def interrupted(_signal, _frame):
@@ -365,7 +391,8 @@ def main():
     try:
         return run(options)
     except ERRORS + (KeyboardInterrupt,) as error:
-        print('uBlock diagnostic refused: ' + (str(error) or type(error).__name__), file=sys.stderr)
+        label = 'Core smoke' if options.core_smoke else 'uBlock'
+        print(label + ' diagnostic refused: ' + (str(error) or type(error).__name__), file=sys.stderr)
         return 1
 
 

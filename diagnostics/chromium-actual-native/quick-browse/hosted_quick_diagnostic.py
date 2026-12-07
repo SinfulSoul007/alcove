@@ -29,6 +29,8 @@ FIXTURE_SHA = '94516a53497f8cd951bcbee9260c70d158fdfdc6e4242879d91063143390f605'
 GUARD_SHA = 'ce979f58f51248865f326adbefe7e00d5d905d20d6a500213da8b9536f1e94e0'
 LOOPBACK_SHA = '83ed97ddfec5ed6638d9a8f54853f058a8112f4767751712a911fb00d432d71a'
 UBLOCK_DIR = REPO / 'diagnostics/original-ublock-native'
+CORE_SMOKE_DIR = REPO / 'diagnostics/chromium-actual-native/core-smoke'
+CORE_SMOKE_LOOPBACK_SHA = 'ff6585578545d6da86484cbbff0469ba3370b208be1ec82678e8f58ec4501d58'
 
 
 class Recipe(NamedTuple):
@@ -40,6 +42,7 @@ class Recipe(NamedTuple):
     compile_options: tuple[str, ...]
     runtime_timeout: int
     evidence_files: tuple[str, ...]
+    runtime_options: tuple[str, ...] = ()
 
 
 RECIPES = {
@@ -53,6 +56,11 @@ RECIPES = {
         UBLOCK_DIR / 'loopback_ublock.py', '15220fc209918dc07cd4d6ffbf924bd41afb44c73c90b3e3aade4a9a856e32cd', (), 900,
         ('native-diagnostic.json', 'native-original-ublock.json', 'loopback-requests.json',
          'owner-start.log', 'owner-tail.log', 'loopback-start.log', 'loopback-tail.log')),
+    'engine-derived-core-smoke': Recipe(
+        'core-smoke', UBLOCK_DIR / 'prepare-ublock-fixture.py', UBLOCK_DIR / 'run-ublock-fixture.py',
+        CORE_SMOKE_DIR / 'loopback_core_smoke.py', CORE_SMOKE_LOOPBACK_SHA, ('--core-smoke',), 235,
+        ('native-diagnostic.json', 'native-core-smoke.json', 'loopback-requests.json',
+         'owner-start.log', 'owner-tail.log', 'loopback-start.log', 'loopback-tail.log'), ('--core-smoke',)),
 }
 
 
@@ -74,7 +82,7 @@ def prepare_command(recipe, source, engine, manifest, approved_sha, sdk, build):
 
 def runtime_command(recipe, package, receipt_sha, evidence):
     return [sys.executable, '-B', str(recipe.runner), '--receipt', str(package), '--receipt-sha256', receipt_sha,
-            '--loopback-sha256', recipe.loopback_sha, '--evidence', str(evidence)]
+            '--loopback-sha256', recipe.loopback_sha, '--evidence', str(evidence), *recipe.runtime_options]
 
 
 def diagnostic_environment():
@@ -342,6 +350,10 @@ def main():
         if args.step == 'fetch':
             require(recipe.preparer.is_file() and recipe.runner.is_file() and recipe.loopback.is_file() and
                     digest(recipe.loopback) == recipe.loopback_sha, 'The selected diagnostic recipe is missing or its loopback pin differs')
+            if recipe.name == 'core-smoke':
+                configured = module(recipe.preparer).SMOKE_RECIPE
+                require(all((REPO / name).is_file() for name in (*configured.swift, *configured.support)),
+                        'The fixed core smoke compilation or runtime inputs are missing')
             fetch(work, evidence, tools, approved_sha, token, recipe)
         else:
             run(work, evidence, tools, approved_sha, recipe)

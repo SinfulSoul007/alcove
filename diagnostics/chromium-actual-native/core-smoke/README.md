@@ -1,0 +1,9 @@
+# Derived Chromium core smoke diagnostic
+
+Select the manual `engine-derived-core-smoke` suite with the separately approved manifest and exact SHA-256 for a successful derived engine artifact. This lane authenticates the producer run and original ZIP before compiling. It uses the same verified snapshot, compiler, headers, and framework inventory as the derived app, with a separate diagnostic Swift entry and the bundle identifier `dev.openbrowser.chromium-derived-core-smoke`. The only external page origin is the fixture-owned loopback server.
+
+The native entry exercises navigation in one real tab, history, a network reload, an owned draft keystroke, Cmd-W on the selected tab and last tab, Cmd-N without an existing window, and normal and private website storage. The runner checks the native renderer titles and event receipts against independent HTTP request records. It compares the normal profile across window reopen and checks isolation between that profile and two separate private groups. A verdict applies to this fixture's scoped behavior. Ordinary Finder launch, personal Keychain handling, store installs, and release signing have separate qualification.
+
+The run uses GitHub-hosted macOS 26 ARM64 with Xcode and SDK 26.5. The owner and server use separate bounded process groups. The temporary input, vault, and profile stay in the fixture scratch directory. The uploaded artifact includes the exact source and build receipts, scoped native and HTTP observations, and bounded logs.
+
+The hosted suite retains the existing approval input names. Use the dispatch procedure in the [shared hosted diagnostic documentation](../quick-browse/README.md) with `engine-derived-core-smoke` and the reviewed app ref. The portable command `python3 -B diagnostics/chromium-actual-native/quick-browse/offline_hosted_quick_checks.py` runs the receipt and observation checks without launching the app.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link a separate uBlock diagnostic app from an approved derived framework."""
+"""Link a fixed single-process diagnostic app from an approved derived framework."""
 import argparse
 import hashlib
 import importlib.util
@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from typing import NamedTuple
 
 
 DIRECTORY = Path(__file__).resolve().parent
@@ -20,12 +21,35 @@ REPO = DIRECTORY.parents[1]
 EXECUTABLE = 'AlcoveChromiumUBlockDiagnostic'
 BUNDLE_ID = 'dev.openbrowser.chromium-derived-ublock-diagnostic'
 DIAGNOSTIC = 'diagnostics/original-ublock-native/'
+CORE_SMOKE = 'diagnostics/chromium-actual-native/core-smoke/'
+PREPARER = DIAGNOSTIC + 'prepare-ublock-fixture.py'
 QA_FILES = {
     DIAGNOSTIC + 'DerivedChromiumUBlockMain.swift': 'main.swift',
     DIAGNOSTIC + 'DerivedChromiumNativeExtensionLane.swift': 'DerivedChromiumNativeExtensionLane.swift',
     DIAGNOSTIC + 'UBlockFixtureLocation.swift': 'UBlockFixtureLocation.swift',
     'diagnostics/sidebar-display-clock/CaptureRuntime.swift': 'CaptureRuntime.swift',
 }
+SMOKE_FILES = {
+    CORE_SMOKE + 'DerivedChromiumCoreSmoke.swift': 'main.swift',
+    'diagnostics/sidebar-display-clock/CaptureRuntime.swift': 'CaptureRuntime.swift',
+}
+
+
+class Diagnostic(NamedTuple):
+    executable: str
+    bundle_id: str
+    display_name: str
+    qualification: str
+    swift: dict[str, str]
+    support: tuple[str, ...]
+
+
+UBLOCK_RECIPE = Diagnostic(EXECUTABLE, BUNDLE_ID, 'Alcove Chromium uBlock Diagnostic',
+                           'liveFilteringQualified', QA_FILES, ())
+SMOKE_RECIPE = Diagnostic('AlcoveChromiumCoreSmoke', 'dev.openbrowser.chromium-derived-core-smoke',
+                          'Alcove Chromium Core Smoke', 'coreSmokeQualified', SMOKE_FILES,
+                          (CORE_SMOKE + 'loopback_core_smoke.py', CORE_SMOKE + 'check_core_smoke.py',
+                           DIAGNOSTIC + 'run-ublock-fixture.py'))
 
 
 def load_packager():
@@ -35,7 +59,7 @@ def load_packager():
     return module
 
 
-def frozen_diagnostic(commit, destination, packager):
+def frozen_diagnostic(commit, destination, packager, diagnostic):
     environment = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
     environment.update(GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0')
 
@@ -43,22 +67,34 @@ def frozen_diagnostic(commit, destination, packager):
         return subprocess.check_output(['/usr/bin/git', '--no-replace-objects', 'show', f'{commit}:{name}'],
                                        cwd=REPO, env=environment, timeout=20)
 
-    script = DIAGNOSTIC + Path(__file__).name
-    recipe = read(script)
+    recipe = read(PREPARER)
     packager.require(recipe == Path(__file__).read_bytes(), 'Run the diagnostic recipe from the approved app source version')
     destination.mkdir()
-    inputs = {script: hashlib.sha256(recipe).hexdigest()}
-    for name, filename in QA_FILES.items():
+    inputs = {PREPARER: hashlib.sha256(recipe).hexdigest()}
+    for name, filename in diagnostic.swift.items():
         data = read(name)
         packager.require(0 < len(data) <= 128 * 1024, 'Invalid frozen diagnostic input size: ' + name)
         (destination / filename).write_bytes(data)
         inputs[name] = hashlib.sha256(data).hexdigest()
-    return [str(destination / filename) for filename in QA_FILES.values()], inputs
+    for name in diagnostic.support:
+        data = read(name)
+        packager.require(0 < len(data) <= 128 * 1024 and (REPO / name).read_bytes() == data,
+                         'Invalid or changed diagnostic support file: ' + name)
+        inputs[name] = hashlib.sha256(data).hexdigest()
+    return [str(destination / filename) for filename in diagnostic.swift.values()], inputs
+
+
+def use_diagnostic_entry(commands, source, diagnostic_paths, require):
+    ordinary = str(source / 'Sources/ChromiumPreview/main.swift')
+    require(commands[1].count(ordinary) == 1 and ordinary not in commands[0], 'Invalid ordinary entry mapping')
+    index = commands[1].index(ordinary)
+    commands[1][index:index + 1] = diagnostic_paths
 
 
 def package(options):
     packager = load_packager()
     require = packager.require
+    recipe = SMOKE_RECIPE if options.core_smoke else UBLOCK_RECIPE
     output = options.output.parent.resolve(strict=True) / options.output.name
     require(not output.exists() and not output.is_symlink(), 'Require a fresh diagnostic output directory')
     approval_path = options.approval_manifest.absolute()
@@ -71,18 +107,19 @@ def package(options):
         sdk_settings = packager.SOURCE.read_bounded(sdk, 'SDKSettings.json', 64_000)
         require(packager.SOURCE.object_from_json(sdk_settings).get('CanonicalName') == 'macosx26.5', 'Require macOS SDK 26.5')
         output.mkdir(mode=0o700)
-        with tempfile.TemporaryDirectory(prefix='.ublock-diagnostic-', dir=output) as storage:
+        prefix = '.core-smoke-' if options.core_smoke else '.ublock-diagnostic-'
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=output) as storage:
             work = Path(storage)
             source = work / 'source'
             frozen = packager.freeze_app_source(options.app_source_commit, source)
             diagnostic = work / 'diagnostic'
-            diagnostic_paths, fixture_inputs = frozen_diagnostic(options.app_source_commit, diagnostic, packager)
+            diagnostic_paths, fixture_inputs = frozen_diagnostic(options.app_source_commit, diagnostic, packager, recipe)
             build = work / 'build'
             build.mkdir()
             modules = packager.stage_modules(verified, source, build)
             publish = work / 'package'
-            app = publish / (EXECUTABLE + '.app')
-            owner = app / 'Contents/MacOS' / EXECUTABLE
+            app = publish / (recipe.executable + '.app')
+            owner = app / 'Contents/MacOS' / recipe.executable
             owner.parent.mkdir(parents=True)
             parent = app / 'Contents/Frameworks'
             framework = parent / packager.PREVIEW.FRAMEWORK
@@ -93,10 +130,7 @@ def package(options):
             minimum = max(('14.0', *(entry['minimumMacOS'] for entry in linkage.values())),
                           key=lambda value: tuple(map(int, value.split('.'))))
             commands = packager.swift_commands(source, build, parent, owner, sdk, minimum)
-            ordinary = str(source / 'Sources/ChromiumPreview/main.swift')
-            require(commands[1].count(ordinary) == 1 and ordinary not in commands[0], 'Invalid ordinary entry mapping')
-            index = commands[1].index(ordinary)
-            commands[1][index:index + 1] = diagnostic_paths
+            use_diagnostic_entry(commands, source, diagnostic_paths, require)
             for index, command in enumerate(commands):
                 log = output / f'compile-{index}.log'
                 with log.open('xb') as stream:
@@ -108,8 +142,8 @@ def package(options):
             packager.copy_resources(source, app, verified, approval, raw_manifest)
             info = packager.package_info(plistlib.loads((source / 'scripts/Info.plist').read_bytes()),
                                         approval['provenance']['derivedCommit'], minimum)
-            info.update(CFBundleExecutable=EXECUTABLE, CFBundleIdentifier=BUNDLE_ID,
-                        CFBundleName='Alcove Chromium uBlock Diagnostic', CFBundleDisplayName='Alcove Chromium uBlock Diagnostic')
+            info.update(CFBundleExecutable=recipe.executable, CFBundleIdentifier=recipe.bundle_id,
+                        CFBundleName=recipe.display_name, CFBundleDisplayName=recipe.display_name)
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info, sort_keys=True))
             shutil.copyfile(source / 'scripts/Entitlements.plist', publish / 'owner-existing-sandbox.entitlements')
             roles, images = packager.PREVIEW.signing_inventory(app, verified.policies)
@@ -119,11 +153,12 @@ def package(options):
             require(packager.PREVIEW.inventory(framework) == verified.inventory, 'Diagnostic engine changed during compile')
             require(all(digest(source / name) == sha for name, sha in frozen.items())
                     and all(digest(build / name) == sha for name, sha in modules.items())
-                    and all(digest(diagnostic / target) == fixture_inputs[name] for name, target in QA_FILES.items()),
+                    and all(digest(diagnostic / target) == fixture_inputs[name] for name, target in recipe.swift.items())
+                    and all(digest(REPO / name) == fixture_inputs[name] for name in recipe.support),
                     'Diagnostic source or modules changed during compile')
             receipt = {
-                'diagnosticOnly': True, 'engineExecuted': False, 'bundleSealed': False, 'liveFilteringQualified': False,
-                'bundleIdentifier': BUNDLE_ID, 'executable': EXECUTABLE, 'appSourceCommit': options.app_source_commit,
+                'diagnosticOnly': True, 'engineExecuted': False, 'bundleSealed': False, recipe.qualification: False,
+                'bundleIdentifier': recipe.bundle_id, 'executable': recipe.executable, 'appSourceCommit': options.app_source_commit,
                 'approvalSHA256': options.approval_sha256, 'frameworkSource': verified.report, 'frameworkInventory': verified.inventory,
                 'appSourceSHA256': frozen, 'fixtureSHA256': fixture_inputs, 'moduleSHA256': modules,
                 'commands': commands, 'compilerExits': [0, 0], 'sdkSettingsSHA256': hashlib.sha256(sdk_settings).hexdigest(),
@@ -141,6 +176,7 @@ def main():
         parser.add_argument('--' + name, required=True, type=Path)
     for name in ('approval-sha256', 'app-source-commit'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--core-smoke', action='store_true')
     try:
         receipt = package(parser.parse_args())
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError,

@@ -210,6 +210,98 @@ class HostedQuickChecks(unittest.TestCase):
                 lane.run(work, evidence, {}, digest, recipe)
         spawn.assert_not_called()
 
+    def test_core_smoke_uses_only_the_fixed_recipe(self):
+        selected = lane.select_recipe('engine-derived-core-smoke')
+        self.assertEqual(selected.preparer, lane.UBLOCK_DIR / 'prepare-ublock-fixture.py')
+        self.assertEqual(selected.runner, lane.UBLOCK_DIR / 'run-ublock-fixture.py')
+        self.assertEqual(selected.loopback, lane.CORE_SMOKE_DIR / 'loopback_core_smoke.py')
+        self.assertEqual(lane.digest(selected.loopback), selected.loopback_sha)
+        self.assertEqual(lane.prepare_command(selected, 'app', 'engine', 'manifest', 'sha', 'sdk', 'build')[-1],
+                         '--core-smoke')
+        self.assertEqual(lane.runtime_command(selected, 'receipt', 'sha', 'evidence')[-1], '--core-smoke')
+        self.assertEqual(selected.runtime_timeout, 235)
+        self.assertIn('native-core-smoke.json', selected.evidence_files)
+        self.assertNotIn('native-original-ublock.json', selected.evidence_files)
+        self.assertNotIn('resume.json', selected.evidence_files)
+
+    def test_shared_runner_rejects_cross_diagnostic_receipts(self):
+        runner = lane.module(lane.UBLOCK_DIR / 'run-ublock-fixture.py')
+        ublock = runner.RECIPE.UBLOCK_RECIPE
+        smoke = runner.RECIPE.SMOKE_RECIPE
+        for produced, selected in ((ublock, smoke), (smoke, ublock)):
+            package = self.root / 'receipt.json'
+            lane.write_json(package, {
+                'diagnosticOnly': True, 'engineExecuted': False, 'bundleSealed': False, produced.qualification: False,
+                'executable': produced.executable, 'bundleIdentifier': produced.bundle_id, 'compilerExits': [0, 0],
+                'appSourceCommit': '1' * 40, 'sdkSettingsSHA256': '2' * 64,
+            })
+            with self.assertRaisesRegex(ValueError, 'reviewed diagnostic build'):
+                runner.checked_bundle(package, lane.digest(package), selected)
+
+    def test_smoke_page_and_http_binding_are_independently_checked(self):
+        from copy import deepcopy
+        from uuid import UUID
+
+        checks = lane.module(lane.CORE_SMOKE_DIR / 'check_core_smoke.py')
+        server = lane.module(lane.CORE_SMOKE_DIR / 'loopback_core_smoke.py')
+        token, origin, pid = 'a' * 32, 'http://127.0.0.1:41791', 19
+        self.assertEqual(server.requested_step('/smoke/first?run=' + token, token), 'first')
+        self.assertIsNone(server.requested_step('/smoke/first?run=' + token + '&extra=1', token))
+        self.assertIsNone(server.requested_step('/smoke/first?run=' + 'b' * 32, token))
+        self.assertEqual(server.received_cookie(['other=value; alcove_smoke=private']), 'private')
+        self.assertEqual(server.received_cookie([]), 'empty')
+        for damaged in (['alcove_smoke'], ['alcove_smoke =normal'], ['alcove_smoke=private; alcove_smoke=private'],
+                        ['alcove_smoke=normal', 'alcove_smoke=private'], ['other=, alcove_smoke=private']):
+            self.assertEqual(server.received_cookie(damaged), 'unexpected')
+        self.assertIn(f'Alcove Smoke {token} first #1', server.page(token, 'first', 1, 'empty').decode())
+        pages = []
+        requests = {}
+        groups = ('initial', 'reopened', 'private', 'fresh')
+        windows = dict(zip(groups, (41, 44, 45, 46)))
+        tabs = dict(zip(groups, (35, 37, 38, 39)))
+        for index, (step, group, cookies, local, drafts) in enumerate(checks.PAGES):
+            owner = str(UUID(int=groups.index(group) + 1))
+            profile = str(UUID(int=10))
+            storage = profile if group in groups[:2] else str(UUID(int=11 if group == 'private' else 12))
+            serial = 2 if index == 5 else 1
+            cookie, draft = cookies[0], drafts[0]
+            pages.append({'step': step, 'owner': owner, 'profile': profile, 'profileDirectory': 'Alcove-' + storage,
+                          'isPrivate': group in groups[2:], 'status': 200, 'tab': 36 if step == 'extra' else tabs[group],
+                          'windowNumber': windows[group],
+                          'document': max(1, index), 'serial': serial, 'cookie': cookie, 'localStorage': local,
+                          'draft': draft, 'title': f'Alcove Smoke {token} {step} #{serial} cookie={cookie} local={local} draft={draft}'})
+            requests[step, serial] = {'step': step, 'serial': serial, 'cookie': cookie}
+        native = {'pid': pid, 'token': token, 'origin': origin, 'productQualified': False, 'nativePassed': True,
+                  'draftMouseDeliveries': 1, 'draftKeyDeliveries': 1,
+                  'checks': [{'id': name, 'passed': True} for name in checks.CHECKS],
+                  'keys': [{'command': command, 'enabled': True, 'deliveries': 1,
+                            'windowNumber': number} for command, number in
+                           zip(checks.COMMANDS, [41] * 6 + [0, 44, 45, 44])],
+                  'pages': pages}
+        http = {'origin': origin, 'token': token, 'requests': list(requests.values())}
+        checks.check_observations(native, http, pid, origin, token)
+
+        duplicate = deepcopy(native)
+        duplicate['keys'][0]['deliveries'] = 2
+        with self.assertRaisesRegex(ValueError, 'owned key action'):
+            checks.check_observations(duplicate, http, pid, origin, token)
+        wrong_window = deepcopy(native)
+        wrong_window['keys'][8]['windowNumber'] = windows['reopened']
+        with self.assertRaisesRegex(ValueError, 'keys targeted a different window'):
+            checks.check_observations(wrong_window, http, pid, origin, token)
+        mismatched = deepcopy(http)
+        mismatched['requests'][2]['cookie'] = 'empty'
+        with self.assertRaisesRegex(ValueError, 'owned HTTP request'):
+            checks.check_observations(native, mismatched, pid, origin, token)
+        inherited = deepcopy(native)
+        inherited['pages'][-1]['profileDirectory'] = inherited['pages'][8]['profileDirectory']
+        with self.assertRaisesRegex(ValueError, 'private parent identity'):
+            checks.check_observations(inherited, http, pid, origin, token)
+        stale = deepcopy(native)
+        stale['pages'][3]['document'] = stale['pages'][2]['document']
+        with self.assertRaisesRegex(ValueError, 'Draft, history, reload'):
+            checks.check_observations(stale, http, pid, origin, token)
+
 
 if __name__ == '__main__':
     unittest.main()
