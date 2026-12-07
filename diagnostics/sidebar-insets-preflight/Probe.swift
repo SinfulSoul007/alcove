@@ -70,6 +70,14 @@ private struct ViewportState: Codable, Equatable {
     let inputY: Double
     let scrollWidth: Double
     let scrollHeight: Double
+    let scrollX: Double
+    let scrollY: Double
+    let documentScrollTop: Double
+
+    var atFixtureScrollOrigin: Bool {
+        scrollX == 0 && scrollY == 0 && documentScrollTop == 0 &&
+            buttonX == 24 && buttonY == 84 && inputX == 24 && inputY == 129
+    }
 
     func calibrated(for viewport: Viewport) -> Bool {
         scale == 1 && narrow == (viewport.width <= 800) &&
@@ -120,11 +128,18 @@ private struct Pixels: Codable {
     let patternBoundary: Int
 
     init(image: NSBitmapImageRep, at viewport: Viewport, pattern: Bool) {
-        func matches(_ x: Int, _ y: Int, _ rgb: (CGFloat, CGFloat, CGFloat)) -> Bool {
-            guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
-            return abs(c.redComponent * 255 - rgb.0) <= 14 &&
-                abs(c.greenComponent * 255 - rgb.1) <= 14 &&
-                abs(c.blueComponent * 255 - rgb.2) <= 14
+        // Inspect the archived PNG's decoded samples directly, in its bitmap format.
+        // The calibration colors are literal encoded RGB values.
+        let alphaFirst = image.hasAlpha && image.bitmapFormat.contains(.alphaFirst)
+        let firstColorSample = alphaFirst ? 1 : 0
+        let alphaSample = alphaFirst ? 0 : 3
+        var samples = [Int](repeating: 0, count: image.samplesPerPixel)
+        func matches(_ x: Int, _ y: Int, _ rgb: (Int, Int, Int)) -> Bool {
+            image.getPixel(&samples, atX: x, y: y)
+            return (!image.hasAlpha || samples[alphaSample] == 255) &&
+                abs(samples[firstColorSample] - rgb.0) <= 14 &&
+                abs(samples[firstColorSample + 1] - rgb.1) <= 14 &&
+                abs(samples[firstColorSample + 2] - rgb.2) <= 14
         }
 
         let centerY = viewport.y + viewport.height / 2
@@ -135,7 +150,7 @@ private struct Pixels: Codable {
         left = green.first ?? -1
         right = green.last ?? -1
         bottomCoverage = column.last(where: { matches(centerX, $0, (24, 205, 120)) }) ?? -1
-        let coverColor: (CGFloat, CGFloat, CGFloat) = (30, 32, 46)
+        let coverColor: (Int, Int, Int) = (30, 32, 46)
         coverVisible = (viewport.left == 0 || matches(viewport.x - 12, centerY, coverColor)) &&
             (viewport.top == 0 || matches(centerX, viewport.y - 12, coverColor))
         rightMarker = row.last(where: { matches($0, centerY, (234, 46, 172)) }) ?? -1
@@ -150,8 +165,8 @@ private struct Pixels: Codable {
         thumbEnd = thumb.last ?? -1
 
         let patternY = viewport.y + 192
-        let firstColor: (CGFloat, CGFloat, CGFloat) = viewport.width <= 800 ? (187, 154, 198) : (220, 194, 72)
-        let secondColor: (CGFloat, CGFloat, CGFloat) = (103, 163, 200)
+        let firstColor: (Int, Int, Int) = viewport.width <= 800 ? (187, 154, 198) : (220, 194, 72)
+        let secondColor: (Int, Int, Int) = (103, 163, 200)
         let leading = pattern ? row.filter { matches($0, patternY, firstColor) } : []
         let trailing = pattern ? row.filter { matches($0, patternY, secondColor) } : []
         patternStart = leading.first ?? -1
@@ -194,6 +209,7 @@ private struct Observation: Codable {
     let boundsShape: Bool
     let nativeInsets: [Double]
     let state: ViewportState
+    let scrollReset: ScrollReset
     let stateStable: Bool
     let geometryCalibrated: Bool
     let pixels: Pixels
@@ -227,6 +243,7 @@ private struct Reset: Codable {
     let pixelsAligned: Bool
     let sameDocument: Bool
     let state: ViewportState
+    let scrollReset: ScrollReset
     let pixels: Pixels
     let screenshot: String
     let screenshotSHA256: String
@@ -234,6 +251,26 @@ private struct Reset: Codable {
     var passed: Bool {
         nativeFrameUnchanged && insetsCleared && geometryCalibrated && pixelsAligned && sameDocument
     }
+}
+
+private struct ScrollReset: Codable {
+    struct Sample: Codable {
+        let observedAt: Double
+        let scrollX: Double
+        let scrollY: Double
+        let documentScrollTop: Double
+        let buttonY: Double
+        let inputY: Double
+        let layoutCalibrated: Bool
+    }
+
+    let startedAt: Double
+    let requestedX: Int
+    let requestedY: Int
+    var requestTimes: [Double] = []
+    var firstRequestCompletedAt: Double?
+    var samples: [Sample] = []
+    var ready = false
 }
 
 @MainActor private final class Probe {
@@ -296,7 +333,8 @@ private struct Reset: Codable {
             buttonY:document.querySelector('#target').getBoundingClientRect().y,
             inputX:document.querySelector('#typing').getBoundingClientRect().x,
             inputY:document.querySelector('#typing').getBoundingClientRect().y,
-            scrollWidth:document.documentElement.scrollWidth,scrollHeight:document.documentElement.scrollHeight
+            scrollWidth:document.documentElement.scrollWidth,scrollHeight:document.documentElement.scrollHeight,
+            scrollX,scrollY,documentScrollTop:document.scrollingElement.scrollTop
         })
         """, as: ViewportState.self)
     }
@@ -306,6 +344,46 @@ private struct Reset: Codable {
         JSON.stringify({presses, trustedPresses, typed:document.querySelector('#typing').value,
             focus:document.activeElement.id, scrollY, token, draft:document.querySelector('#draft').value})
         """, as: InputState.self)
+    }
+
+    private func resetScroll(for viewport: Viewport) async throws -> (state: ViewportState, receipt: ScrollReset) {
+        let clock = ContinuousClock()
+        let start = clock.now
+        var earliestCapture: ContinuousClock.Instant?
+        let deadline = start.advanced(by: .milliseconds(1200))
+        var receipt = ScrollReset(startedAt: ProcessInfo.processInfo.systemUptime, requestedX: 0, requestedY: 0)
+        var startedStable: ContinuousClock.Instant?
+        var previous: ViewportState?
+        var nextRequest = clock.now
+        while true {
+            let state = try await viewportState()
+            let now = clock.now
+            let calibrated = state.calibrated(for: viewport)
+            receipt.samples.append(.init(observedAt: ProcessInfo.processInfo.systemUptime,
+                                         scrollX: state.scrollX, scrollY: state.scrollY,
+                                         documentScrollTop: state.documentScrollTop, buttonY: state.buttonY,
+                                         inputY: state.inputY, layoutCalibrated: calibrated))
+            if receipt.requestTimes.isEmpty || (!state.atFixtureScrollOrigin && now >= nextRequest && now < deadline) {
+                receipt.requestTimes.append(ProcessInfo.processInfo.systemUptime)
+                _ = try await web.evaluateJavaScript("scrollTo({left:0,top:0,behavior:'instant'});true")
+                if earliestCapture == nil {
+                    receipt.firstRequestCompletedAt = ProcessInfo.processInfo.systemUptime
+                    earliestCapture = clock.now.advanced(by: .milliseconds(400))
+                }
+                nextRequest = clock.now.advanced(by: .milliseconds(200))
+            } else if calibrated && state.atFixtureScrollOrigin {
+                if previous != state { startedStable = now }
+                if let startedStable, let earliestCapture, now >= earliestCapture, startedStable.duration(to: now) >= .milliseconds(80) {
+                    receipt.ready = now <= deadline
+                    return (state, receipt)
+                }
+            } else {
+                startedStable = nil
+            }
+            if now >= deadline { return (state, receipt) }
+            previous = calibrated && state.atFixtureScrollOrigin && startedStable != nil ? state : nil
+            try await Task.sleep(for: .milliseconds(25))
+        }
     }
 
     private func waitForInput(_ predicate: (InputState) -> Bool) async throws -> InputState {
@@ -421,19 +499,22 @@ private struct Reset: Codable {
         let bitmap = NSBitmapImageRep(cgImage: image)
         guard let png = bitmap.representation(using: .png, properties: [:]) else { throw Failure.capture }
         try png.write(to: output.appendingPathComponent(name), options: .atomic)
+        guard let decoded = NSBitmapImageRep(data: png),
+              decoded.bitsPerSample == 8, decoded.samplesPerPixel == (decoded.hasAlpha ? 4 : 3),
+              decoded.colorSpace.colorSpaceModel == .rgb,
+              decoded.pixelsWide == image.width, decoded.pixelsHigh == image.height else { throw Failure.capture }
         let hash = SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()
-        return (bitmap, hash)
+        return (decoded, hash)
     }
 
     private func observe(_ viewport: Viewport, mode: String, pattern: Bool, token: String) async throws -> Observation {
         apply(viewport, mode: mode)
         _ = try await web.evaluateJavaScript("""
         (()=>{document.activeElement.blur();document.body.className="\(pattern ? "pattern" : "")";
-        document.querySelector('#typing').value='';presses=0;trustedPresses=0;scrollTo(0,0);return true})()
+        document.querySelector('#typing').value='';presses=0;trustedPresses=0;return true})()
         """)
-        try await Task.sleep(for: .milliseconds(400))
+        let (before, scrollReset) = try await resetScroll(for: viewport)
         let initial = try await inputState()
-        let before = try await viewportState()
         let screenshot = try await snapshot()
         let name = "\(pattern ? "pattern" : "flat")-\(viewport.name)-\(mode)"
         let file = name + ".png"
@@ -445,11 +526,18 @@ private struct Reset: Codable {
         let insets = web.obscuredContentInsets
         let correctInsets = insets.left == (mode == "inset" ? Double(viewport.left) : 0) &&
             insets.top == (mode == "inset" ? Double(viewport.top) : 0) && insets.bottom == 0 && insets.right == 0
-        let input = try await checkInput(at: viewport)
+        let stable = scrollReset.ready && before == after && initial.scrollY == 0
+        let input: InputChecks
+        if stable {
+            input = try await checkInput(at: viewport)
+        } else {
+            input = InputChecks(webHit: false, routedButton: false, routedKeyboard: false,
+                                routedScrollbar: false, coverIntercepted: false, finalState: try await inputState())
+        }
         let record = Observation(name: name, mode: mode, pattern: pattern, viewport: viewport,
                                  nativeRect: NSStringFromRect(native), boundsShape: native == expected && correctInsets,
                                  nativeInsets: [insets.top, insets.left, insets.bottom, insets.right],
-                                 state: before, stateStable: before == after && initial.scrollY == 0,
+                                 state: before, scrollReset: scrollReset, stateStable: stable,
                                  geometryCalibrated: before.calibrated(for: viewport), pixels: pixels,
                                  pixelsAligned: pixels.aligned(at: viewport, state: before, pattern: pattern), input: input,
                                  sameDocument: initial.token == token && input.finalState.token == token &&
@@ -465,9 +553,8 @@ private struct Reset: Codable {
         let viewport = Viewport.union
         let before = web.convert(web.bounds, to: nil)
         apply(viewport, mode: "inset")
-        _ = try await web.evaluateJavaScript("document.activeElement.blur();scrollTo(0,0);true")
-        try await Task.sleep(for: .milliseconds(400))
-        let state = try await viewportState()
+        _ = try await web.evaluateJavaScript("document.activeElement.blur();true")
+        let (state, scrollReset) = try await resetScroll(for: viewport)
         let snapshot = try await snapshot()
         let name = "\(pattern ? "pattern" : "flat")-zero-reset"
         let file = name + ".png"
@@ -478,10 +565,10 @@ private struct Reset: Codable {
         let insets = web.obscuredContentInsets
         let record = Reset(name: name, nativeFrameUnchanged: before == viewport.frame && web.convert(web.bounds, to: nil) == before,
                            insetsCleared: insets.left == 0 && insets.top == 0 && insets.right == 0 && insets.bottom == 0,
-                           geometryCalibrated: state == after && state.calibrated(for: viewport) && identity.scrollY == 0,
+                           geometryCalibrated: scrollReset.ready && state == after && state.calibrated(for: viewport) && identity.scrollY == 0,
                            pixelsAligned: pixels.aligned(at: viewport, state: state, pattern: pattern),
                            sameDocument: identity.token == token && identity.draft == dirtyDraft,
-                           state: state, pixels: pixels, screenshot: file, screenshotSHA256: hash)
+                           state: state, scrollReset: scrollReset, pixels: pixels, screenshot: file, screenshotSHA256: hash)
         try write(record, name: name + ".json")
         print("OBSERVATION \(name) \(record.passed ? "PASS" : "FAIL")")
         return record
