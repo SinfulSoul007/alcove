@@ -38,6 +38,8 @@ import BrowserCore
     }
     private var reserved: [ObjectIdentifier: Reserved] = [:]
     private var entries: [NSWindow: Entry] = [:]
+    private var quickWindows: [UUID: ChromiumQuickWindow] = [:]
+    private var preparingQuickPages: Set<UUID> = []
     private var stopped = false
     private lazy var extensionCatalog=ChromiumExtensionCatalog(runtime:runtime,locate:{[weak self] page in
         self?.extensionCatalogLocator(for:page)
@@ -58,6 +60,59 @@ import BrowserCore
         profileRuntime = ChromiumProfileBindingsRuntime(runtime: runtime)
         profiles = BrowserProfileBindings(runtime: profileRuntime)
     }
+    func canPrepareQuickWindow(store:BrowserStore,profileID:UUID) -> Bool {
+        let key = EngineProfileKey(storageID:profileID,isPrivate:false)
+        return !stopped && runtime.application.engineIsReady && store.pageEngine == .chromium &&
+            store.metadataWriter === store && !store.isPrivate && store.acceptsNewRuntimeWork &&
+            !store.awaitingInitialMetadata && store.savingEnabled && store.vault != nil &&
+            !store.profileUnavailable(profileID) && runtime.application.isStorageAvailable(key)
+    }
+
+    func prepareQuickWindow(store:BrowserStore,pageID:UUID,profileID:UUID) async throws -> ChromiumQuickWindow {
+        try Task.checkCancellation()
+        guard !EngineNativeEvents.isDelivering,canPrepareQuickWindow(store:store,profileID:profileID),
+              quickWindows[pageID] == nil,preparingQuickPages.insert(pageID).inserted else { throw BrowserPrimaryWindowError.unavailable }
+        defer { preparingQuickPages.remove(pageID) }
+        let binding = EngineWindowBinding(profileID:profileID,key:EngineProfileKey(storageID:profileID,isPrivate:false))
+        let native = try await runtime.createWindow(binding:binding,contentRect:NSRect(x:0,y:0,width:760,height:600))
+        let ownerID = native.session.pageBackendOwnerID
+        let source: ChromiumStoredPages
+        do {
+            try Task.checkCancellation()
+            guard canPrepareQuickWindow(store:store,profileID:profileID),native.session.phase == .open,
+                  let family = try profileRuntime.source(ownerID:ownerID,modelID:ObjectIdentifier(store),isPrivate:false) as? ChromiumStoredPages else {
+                throw BrowserPrimaryWindowError.unavailable
+            }
+            source = family
+        } catch {
+            let adapter = profileRuntime, session = native.session
+            EngineNativeEvents.scheduleAfterDelivery {
+                adapter.releaseSource(ownerID:ownerID)
+                if session.phase == .open { _ = session.requestClose() }
+            }
+            throw error
+        }
+
+        let compact = ChromiumQuickWindow(runtime:native,source:source,profileID:profileID,pageID:pageID,
+            profileIsCurrent:{ [weak self,weak store] in
+                guard let self,let store else { return false }
+                return self.quickWindows[pageID]?.ownerID == ownerID &&
+                    self.canPrepareQuickWindow(store:store,profileID:profileID)
+            },didRetire:{ [weak self] compact in
+                guard let self,self.quickWindows[pageID] === compact else { return }
+                self.quickWindows.removeValue(forKey:pageID)
+                self.profileRuntime.releaseSource(ownerID:ownerID)
+            })
+        quickWindows[pageID] = compact
+        do {
+            try compact.prepare()
+            return compact
+        } catch {
+            compact.abandon()
+            throw error
+        }
+    }
+
     func reserveNativeWindow(_ native: ChromiumWindowRuntime, binding: EngineWindowBinding, store: BrowserStore,
                              prepareSource: @escaping @MainActor (any BrowserPageSource) throws -> Void) throws {
         guard !stopped, !EngineNativeEvents.isDelivering, native.session.phase == .open,
@@ -555,6 +610,7 @@ import BrowserCore
         extensionManagers.stop()
         privateUBlock.stop()
         extensionCatalog.stop()
+        for compact in Array(quickWindows.values) { compact.engineStopping() }
         profiles.stop()
         reserved.removeAll()
         for window in Array(entries.keys) { retireWindow(window) }

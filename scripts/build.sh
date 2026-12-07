@@ -407,6 +407,11 @@ run_bookmark_export_core_checks() {
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
+if [[ "${1:-}" == "chromium-compact-presentation-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/ChromiumCompactPresentationChecks.swift -o "$MANUAL/chromium-compact-presentation-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/chromium-compact-presentation-checks"; fi
+    exit
+fi
 if [[ "${1:-}" == "browser-pane-focus-native-test" ]]; then
     xcrun swiftc "${FLAGS[@]}" -D ALCOVE_PANE_FOCUS_FIXTURE -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/BrowserPaneFocusNativeChecks.swift -o "$MANUAL/browser-pane-focus-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/browser-pane-focus-checks"; fi
