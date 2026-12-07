@@ -1,0 +1,230 @@
+import AppKit
+import CryptoKit
+import SwiftUI
+
+@main struct BrowserPaneFocusNativeChecks {
+    private final class ClickSurface: NSView {
+        var presses = 0
+        var revokeOnHit: (() -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            let hit = super.hitTest(point)
+            if let revokeOnHit {
+                self.revokeOnHit = nil
+                revokeOnHit()
+            }
+            return hit
+        }
+        override func mouseDown(with event: NSEvent) { presses += 1 }
+    }
+
+    @MainActor static func main() {
+        guard CaptureRuntime.qualified() else {
+            print("Refusing native pane focus checks outside the qualified disposable runner")
+            exit(78)
+        }
+        setbuf(stdout, nil)
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        Task { @MainActor in
+            do { exit(try await run(app)) }
+            catch { print("FAIL: Native pane focus fixture: \(error)"); exit(2) }
+        }
+        app.run()
+    }
+
+    @MainActor private static func run(_ app: NSApplication) async throws -> Int32 {
+        var checks = 0, failures = 0
+        func check(_ value: Bool, _ name: String) {
+            checks += 1
+            if !value { failures += 1 }
+            print("\(value ? "PASS" : "FAIL"): \(name)")
+        }
+        func eventually(_ description: String, _ predicate: () -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+            while ContinuousClock.now < deadline {
+                if predicate() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            throw NSError(domain: "Alcove.NativePaneFocusChecks", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for \(description)"])
+        }
+
+        let data = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.PaneFocus.\(UUID())")
+        var keyReads = 0
+        let store = BrowserStore(isPrivate: true, dataRoot: data, keyProvider: { _ in
+            keyReads += 1
+            return SymmetricKey(size: .bits256)
+        })
+        let delegate = AppDelegate()
+        store.preferences.onboardingCompleted = true
+        store.preferences.automaticUpdateChecks = false
+        store.preferences.suspendTabs = false
+        store.onboardingVisible = false
+        let leftID = store.newTab(url: URL(string: "about:blank#left")!)
+        let rightID = store.newTab(url: URL(string: "about:blank#right")!)
+        store.select(leftID)
+        guard store.openInSplit(rightID, at: .right) else {
+            throw NSError(domain: "Alcove.NativePaneFocusChecks", code: 2)
+        }
+        let left = store.view(for: leftID), right = store.view(for: rightID)
+        let frame = NSRect(x: 0, y: 0, width: 1000, height: 650)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        delegate.windows[window] = store
+        defer {
+            delegate.removePaneFocusMonitor()
+            delegate.windows.removeAll()
+            window.contentView = nil
+            window.close()
+            store.shutdown()
+            try? FileManager.default.removeItem(at: data)
+        }
+
+        var pending: Int?
+        var deliveries: [Int: Int] = [:]
+        var number = 930_000
+        guard let observer = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown, handler: { event in
+            if event.window === window, event.eventNumber == pending {
+                deliveries[event.eventNumber, default: 0] += 1
+            }
+            return event
+        }) else { throw NSError(domain: "Alcove.NativePaneFocusChecks", code: 3) }
+        defer { NSEvent.removeMonitor(observer) }
+        delegate.installPaneFocusMonitor()
+        delegate.installPaneFocusMonitor()
+
+        func click(_ point: NSPoint, _ name: String) async throws {
+            number += 1
+            let current = number
+            pending = current
+            defer { pending = nil }
+            let time = ProcessInfo.processInfo.systemUptime
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: time,
+                                                     windowNumber: window.windowNumber, context: nil,
+                                                     eventNumber: current, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else {
+                    throw NSError(domain: "Alcove.NativePaneFocusChecks", code: 4)
+                }
+                app.postEvent(event, atStart: false)
+            }
+            try await eventually("application event \(current) for \(name)") { deliveries[current, default: 0] > 0 }
+            try await Task.sleep(for: .milliseconds(35))
+            check(deliveries[current] == 1, "AppKit observed exactly one owned-window mouse-down for \(name)")
+        }
+        func center(_ host: NSView) -> NSPoint {
+            host.convert(NSPoint(x: host.bounds.midX, y: host.bounds.midY), to: nil)
+        }
+
+        do {
+            let production = NSHostingView(rootView: BrowserUI(store: store).environmentObject(delegate.updates))
+            production.safeAreaRegions = []
+            window.contentView = production
+            window.center()
+            window.makeKeyAndOrderFront(nil)
+            app.activate(ignoringOtherApps: true)
+            try await eventually("both actual BrowserUI split hosts in an active window") {
+                window.isKeyWindow && store.visiblePaneIDs == [leftID, rightID] &&
+                    [left, right].allSatisfy { web in
+                        guard let host = web.superview as? EdgeToEdgeWebHost else { return false }
+                        return host.window === window && host.bounds.width > 100 && host.bounds.height > 100
+                    }
+            }
+            guard let productionLeft = left.superview, let productionRight = right.superview else {
+                throw NSError(domain: "Alcove.NativePaneFocusChecks", code: 5)
+            }
+            store.focusPane(leftID)
+            try await click(center(productionRight), "actual right BrowserUI pane")
+            check(store.focusedID == rightID, "An ordinary visible click focuses the actual right BrowserUI pane")
+            try await click(center(productionLeft), "actual left BrowserUI pane")
+            check(store.focusedID == leftID, "An ordinary visible click returns focus to the actual left BrowserUI pane")
+        }
+
+        // Mount the same real pages with a controlled AppKit clip and chrome sibling.
+        // Static native geometry lets us distinguish a raw WebKit hit from a pane hit.
+        let surface = ClickSurface(frame: frame)
+        window.contentView = surface
+        let leftHost = SplitDropWebHost(frame: NSRect(x: 24, y: 30, width: 310, height: 520))
+        let rightHost = SplitDropWebHost(frame: NSRect(x: 420, y: 30, width: 320, height: 520))
+        for host in [leftHost, rightHost] { surface.addSubview(host) }
+        WebPane(webView: left, store: store).mount(in: leftHost)
+        WebPane(webView: right, store: store).mount(in: rightHost)
+        surface.layoutSubtreeIfNeeded()
+        let rightPoint = center(rightHost)
+        let outside = surface.convert(NSPoint(x: 392, y: 280), to: nil)
+        let coverPoint = surface.convert(NSPoint(x: 456, y: 280), to: nil)
+        let chrome = ClickSurface(frame: NSRect(x: 376, y: 242, width: 96, height: 75))
+        surface.addSubview(chrome, positioned: .above, relativeTo: rightHost)
+        rightHost.clipsToBounds = true
+        right.autoresizingMask = []
+        right.frame = NSRect(x: -70, y: 0, width: 390, height: 520)
+        check(right.convert(right.bounds, to: nil).contains(outside) &&
+              !rightHost.convert(rightHost.bounds, to: nil).contains(outside),
+              "The fixture places the chrome point inside raw WebKit geometry and outside the mounted host")
+        store.focusPane(leftID)
+        try await click(outside, "clipped page behind chrome")
+        check(store.focusedID == leftID && chrome.presses == 1 && right.convert(right.bounds, to: nil).contains(outside),
+              "Clipped WebKit behind chrome leaves the other pane focused while retaining the raw overhang")
+        try await click(coverPoint, "sibling chrome covering the host")
+        check(store.focusedID == leftID && chrome.presses == 2, "A real sibling cover inside the pane aperture receives the click without changing pane focus")
+        chrome.removeFromSuperview()
+        try await click(rightPoint, "exposed clipped host")
+        check(store.focusedID == rightID, "A visible point in the extended WebKit host still focuses its pane")
+
+        let paneOverlay = ClickSurface(frame: NSRect(x: 82, y: 70, width: 120, height: 120))
+        leftHost.addSubview(paneOverlay, positioned: .above, relativeTo: left)
+        try await click(center(paneOverlay), "overlay owned by the left pane")
+        check(paneOverlay.presses == 1 && store.focusedID == leftID,
+              "A host-owned overlay receives the click and focuses its pane while the right pane was active")
+        paneOverlay.removeFromSuperview()
+
+        store.focusPane(leftID)
+        right.removeFromSuperview()
+        right.frame = rightHost.frame
+        surface.addSubview(right)
+        check(right.window === window && right.superview === surface, "The raw page is still in the same window without a pane mount")
+        try await click(rightPoint, "raw page without a pane mount")
+        check(store.focusedID == leftID, "A page without a current pane mount cannot take focus")
+        WebPane(webView: right, store: store).mount(in: rightHost)
+
+        store.commandVisible = true
+        try await click(rightPoint, "command palette guard")
+        check(store.focusedID == leftID && store.commandVisible, "Command palette state blocks monitor pane routing")
+        store.dismissCommand()
+        store.openPeek(URL(string: "about:blank#peek")!)
+        let peekPresented = store.primaryPeekView != nil
+        try await click(rightPoint, "primary Peek guard")
+        check(peekPresented && store.primaryPeekView != nil && store.focusedID == leftID, "Primary Peek state blocks monitor pane routing")
+        store.closePrimaryPeek()
+        let switcherPresented = store.advanceRecentTab(1)
+        try await click(rightPoint, "recent-tab guard")
+        check(switcherPresented && store.visibleRecentTabSwitcher != nil && store.focusedID == leftID,
+              "The visible recent-tab switcher blocks monitor pane routing")
+        store.cancelRecentTabSwitcher()
+
+        var revocations = 0
+        surface.revokeOnHit = {
+            revocations += 1
+            delegate.windows.removeValue(forKey: window)
+        }
+        try await click(rightPoint, "registration revocation during hit testing")
+        check(revocations == 1 && delegate.windows[window] == nil && store.focusedID == leftID,
+              "Window ownership revoked during AppKit hit testing cannot focus the stale pane")
+        try await click(rightPoint, "unregistered window")
+        check(store.focusedID == leftID, "A delivered event in an unregistered window cannot change pane focus")
+
+        delegate.windows[window] = store
+        delegate.removePaneFocusMonitor()
+        delegate.removePaneFocusMonitor()
+        try await click(rightPoint, "removed production monitor")
+        check(store.focusedID == leftID, "Removing the production monitor leaves ordinary event delivery intact")
+        delegate.installPaneFocusMonitor()
+        try await click(rightPoint, "reinstalled production monitor")
+        check(store.focusedID == rightID, "One reinstalled monitor restores the intended native focus route")
+        check(deliveries.count == 14 && deliveries.values.allSatisfy { $0 == 1 },
+              "Every expected AppKit mouse-down was observed exactly once")
+        check(keyReads == 0 && !FileManager.default.fileExists(atPath: data.path),
+              "The owned private fixture requested no saved-data key and created no metadata root")
+        print("Native pane focus checks: \(checks) checked, \(failures) failed; \(deliveries.count) delivered mouse-down events")
+        return failures == 0 ? 0 : 1
+    }
+}

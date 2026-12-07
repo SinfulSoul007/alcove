@@ -209,14 +209,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
             updateTimer?.tolerance = 60
         }
-        paneFocusMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            guard let self, let window = event.window, let store = self.windows[window],
-                  store.primaryPeekView == nil, !store.commandVisible, store.visibleRecentTabSwitcher == nil else { return event }
-            for (id, web) in store.views where web.window === window {
-                if web.convert(web.bounds, to: nil).contains(event.locationInWindow) { store.focusPane(store.liveCapturePage(id)?.key.tabID ?? id); break }
-            }
-            return event
-        }
+        installPaneFocusMonitor()
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             if self.handleRecentTabInput(event) { return nil }
@@ -639,7 +632,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         heldPrimaryCloses.removeAll()
         primaryWindows?.shutdown()
         if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }; escapeMonitor = nil
-        if let paneFocusMonitor { NSEvent.removeMonitor(paneFocusMonitor) }; paneFocusMonitor = nil
+        removePaneFocusMonitor()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func terminationDecision(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply { outputTermination.decision(reply: reply) }
