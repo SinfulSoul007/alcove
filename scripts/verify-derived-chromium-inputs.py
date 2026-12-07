@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify separately approved derived Chromium inputs without building or launching them."""
 import argparse
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import json
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from typing import NamedTuple
 
 
 REPO = Path(__file__).resolve().parents[1]
@@ -170,6 +172,7 @@ def check_corresponding_source(snapshot, approval):
         paths['packages/ardiacore/scripts/signing/' + name] = {'bytes': size, 'sha256': checksum}
     expected = {'derived-ardia-source/' + name: pin for name, pin in paths.items()}
     seen = set()
+    policies = {}
     with tarfile.open(snapshot / 'source/derived-ardia-source.tar.gz', 'r:gz') as archive:
         for member in archive:
             pin = expected.get(member.name)
@@ -182,9 +185,12 @@ def check_corresponding_source(snapshot, approval):
             require(len(data) == pin['bytes'] and SOURCE.digest(data) == pin['sha256'],
                     'Corresponding source member differs from approval: ' + member.name)
             seen.add(member.name)
+            if PurePosixPath(member.name).name in PREVIEW.POLICY_INPUTS:
+                policies[PurePosixPath(member.name).name] = data
         require(archive.pax_headers.get('comment') == approval['provenance']['derivedCommit'],
                 'Corresponding source archive does not identify the approved Git commit')
     require(seen == set(expected), 'Corresponding source headers, notices or helper policies are missing')
+    return policies
 
 
 def check_archive_limits(path):
@@ -273,6 +279,7 @@ def check_exports(output):
              if len(line.split()) >= 2 and re.fullmatch(r'0x[0-9a-fA-F]+', line.split()[0])}
     missing = sorted(REQUIRED_EXPORTS - names)
     require(not missing, 'Derived framework is missing exact host exports: ' + ', '.join(missing))
+    return names
 
 
 def inspect_framework(framework, roles):
@@ -295,16 +302,28 @@ def inspect_framework(framework, roles):
             'Unexpected derived framework install name')
     exports = PREVIEW.inspect(['/usr/bin/xcrun', 'dyld_info', '-exports', str(image)])
     require(exports['exit'] == 0, 'Could not read actual derived framework exports')
-    check_exports(exports['output'])
+    return check_exports(exports['output'])
 
 
-def verify(bundle, approval, inspect_macho):
+class VerifiedInputs(NamedTuple):
+    snapshot: Path
+    framework: Path
+    inventory: dict
+    policies: dict
+    exports: set
+    report: dict
+
+
+@contextmanager
+def verified_inputs(bundle, approval, inspect_macho):
+    # Package consumers keep this owner alive through every copy and compiler
+    # invocation. They never reopen the supplied artifact paths after approval.
     with tempfile.TemporaryDirectory(prefix='alcove-derived-inputs-') as directory:
         snapshot = Path(directory).resolve()
         for name, pin in approval['files'].items():
             copy_approved(bundle, snapshot, name, pin)
         check_receipt(snapshot, approval)
-        check_corresponding_source(snapshot, approval)
+        policies = check_corresponding_source(snapshot, approval)
         archive = snapshot / FRAMEWORK_ARCHIVE
         check_archive_limits(archive)
         pin = approval['files'][FRAMEWORK_ARCHIVE]
@@ -316,9 +335,8 @@ def verify(bundle, approval, inspect_macho):
         roles = framework_roles(framework)
         require({'bytes': image.stat().st_size, 'sha256': PREVIEW.digest(image)} == approval['image'],
                 'Actual derived framework image differs from approval')
-        if inspect_macho:
-            inspect_framework(framework, roles)
-        return {
+        exports = inspect_framework(framework, roles) if inspect_macho else set()
+        report = {
             'approvedArtifact': approval['provenance'],
             'verifiedInputs': len(approval['files']),
             'typedFrameworkMembers': len(typed),
@@ -327,6 +345,12 @@ def verify(bundle, approval, inspect_macho):
             'machoInspection': 'passed' if inspect_macho else 'not-requested',
             'runtimeQualified': False,
         }
+        yield VerifiedInputs(snapshot, framework, typed, policies, exports, report)
+
+
+def verify(bundle, approval, inspect_macho):
+    with verified_inputs(bundle, approval, inspect_macho) as verified:
+        return verified.report
 
 
 def main():

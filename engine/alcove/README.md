@@ -58,6 +58,20 @@ python3 scripts/verify-derived-chromium-inputs.py \
 
 The verifier copies bounded authenticated files into an owned temporary directory, joins the successful build receipt to its source lock, headers and corresponding source, and checks the framework inventory and helper layout. The optional macOS inspection checks ARM64 images, the framework install name and concrete host service exports. It runs no engine, signing command or app build. Without `--inspect-macho`, its report explicitly leaves native image inspection open. No derived input manifest or shipping pin is published before a successful full build is authenticated.
 
+The explicit app packager consumes the same authenticated bundle and records the exact app source commit:
+
+```sh
+python3 scripts/prepare-derived-chromium-preview.py \
+  --derived-inputs /path/to/authenticated/bundle \
+  --approval-manifest /path/to/reviewed-inputs.json \
+  --approval-sha256 REVIEWED_MANIFEST_SHA256 \
+  --app-source-commit REVIEWED_APP_COMMIT \
+  --sdk /path/to/MacOSX26.5.sdk \
+  --output /path/to/fresh/derived-build
+```
+
+It snapshots Git blobs, keeps verified engine inputs alive through compilation, and checks the linked owner imports against actual framework exports. The output is an unsealed `Alcove Chromium Derived` development app and a build receipt. Runtime, signature, installed distribution and update qualification remain separate gates. The retained preview builder and its eight input pins stay unchanged.
+
 ## Source and support
 
 Alcove maintains this verifier and these derived changes. The verifier and this documentation are covered by the repository’s [MIT license](../../LICENSE). The patch contexts retain upstream attribution. Keep Ardia’s license and notices, Chromium’s license and component notices, and the matching Helium source and notices in any derived engine distribution. [Ardia license](https://github.com/ardia-browser/ardia/blob/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/LICENSE) · [Ardia notice](https://github.com/ardia-browser/ardia/blob/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/NOTICE) · [Chromium license](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.88/LICENSE)
