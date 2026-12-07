@@ -107,6 +107,15 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     func canChangeUserScripts(_ entry:EngineExtensionCatalogEntry)->Bool {
         canModify(entry) && entry.userScriptsAvailable
     }
+    func canRevoke(_ permission:EngineExtensionRevocablePermission,from entry:EngineExtensionCatalogEntry)->Bool {
+        canModify(entry) && permission.isGranted(in:entry)
+    }
+    func revoke(_ permission:EngineExtensionRevocablePermission,from entry:EngineExtensionCatalogEntry){
+        guard canRevoke(permission,from:entry) else{return}
+        clearConfirmation();installationError=nil
+        guard canRevoke(permission,from:entry) else{return}
+        session?.perform(.revokePermission(entry.id,permission))
+    }
     var hasOptionsPageAction:Bool{optionsPageAction != nil}
     func canOpenOptions(_ entry:EngineExtensionCatalogEntry)->Bool {
         !isClosed && !busy && entry.enabled && !entry.blockedByPolicy && hasOptionsPageAction &&
@@ -123,8 +132,11 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     @discardableResult func cancelRemoval()->Bool{guard confirmation != nil else{return false};clearConfirmation();return true}
     func refresh(){guard installation==nil else{return};installationError=nil;session?.refresh()}
     func perform(_ command:EngineExtensionManagementCommand){
-        // Removal has exactly one UI entry point: the named confirmation below.
-        if case .uninstall=command{return};guard installation==nil else{return};session?.perform(command)
+        // Destructive and permission actions use their current catalog row routes.
+        switch command {
+        case .uninstall,.revokePermission:return
+        default:guard installation==nil else{return};session?.perform(command)
+        }
     }
     func requestRemoval(_ id:String,confirm:Confirm){
         guard let entry=catalog?.entries.first(where:{$0.id==id}),canModify(entry) else{return}
@@ -271,7 +283,8 @@ private struct NativeExtensionManagerView:View {
                                 Toggle("Pinned",isOn:Binding(get:{entry.pinned},set:{model.perform(.setPinned(entry.id,$0))})).toggleStyle(.checkbox).disabled(!model.canPin(entry))
                                 Spacer()
                                 if model.hasOptionsPageAction,entry.optionsPageURL != nil {
-                                    NativeExtensionOptionsButton(extensionID:entry.id,enabled:model.canOpenOptions(entry),request:{model.openOptions(entry)}).fixedSize()
+                                    NativeExtensionActionButton(title:"Options…",label:"Extension options",identifier:"AlcoveExtensionOptions-"+entry.id,
+                                        enabled:model.canOpenOptions(entry),request:{model.openOptions(entry)}).fixedSize()
                                 }
                                 Button("Reload"){model.perform(.reload(entry.id))}.disabled(!model.canModify(entry))
                                 Button("Remove…",role:.destructive){remove(entry.id)}.disabled(!model.canModify(entry))
@@ -284,10 +297,14 @@ private struct NativeExtensionManagerView:View {
                                     Text("Let this extension run scripts you add to it.").font(.caption).foregroundStyle(.secondary)
                                 }
                             }
+                            if entry.fileAccess {permissionControl(.fileAccess,entry:entry,title:"Remove file URL access")}
+                            if entry.incognito {permissionControl(.privateAccess,entry:entry,title:"Remove private access")}
                             if !entry.mayModify || entry.blockedByPolicy{Label("Managed by policy",systemImage:"building.2").font(.caption).foregroundStyle(.secondary)}
                             DisclosureGroup("Details"){
                                 VStack(alignment:.leading,spacing:6){
                                     Text(entry.id).font(.system(.caption,design:.monospaced)).textSelection(.enabled)
+                                    Text(entry.fileAccess ? "File URL access is on." : "File URL access is off.")
+                                    Text(entry.incognito ? "Private access is on for this profile." : "Private access is off for this profile.")
                                     if !entry.userScriptsAvailable{Text("User scripts are unavailable for this extension.").foregroundStyle(.secondary)}
                                     if !entry.permissions.isEmpty{Text("Permissions: "+entry.permissions.joined(separator:", ")).textSelection(.enabled)}
                                     if !entry.sites.isEmpty{Text("Sites: "+entry.sites.joined(separator:", ")).textSelection(.enabled)}
@@ -300,11 +317,16 @@ private struct NativeExtensionManagerView:View {
             }
         }.padding(20).frame(minWidth:520,minHeight:350)
     }
+
+    private func permissionControl(_ permission:EngineExtensionRevocablePermission,entry:EngineExtensionCatalogEntry,title:String)->some View {
+        NativeExtensionActionButton(title:title,label:title,identifier:"AlcoveExtensionRevoke-"+permission.rawValue+"-"+entry.id,
+            enabled:model.canRevoke(permission,from:entry),request:{model.revoke(permission,from:entry)}).fixedSize()
+    }
 }
 
 /// A native action bound to the current catalog row and original profile route.
-private struct NativeExtensionOptionsButton:NSViewRepresentable {
-    let extensionID:String,enabled:Bool
+private struct NativeExtensionActionButton:NSViewRepresentable {
+    let title:String,label:String,identifier:String,enabled:Bool
     let request:()->Void
     @MainActor final class Coordinator:NSObject {
         var enabled=false
@@ -314,13 +336,13 @@ private struct NativeExtensionOptionsButton:NSViewRepresentable {
     }
     func makeCoordinator()->Coordinator{Coordinator(request:request)}
     func makeNSView(context:Context)->NSButton {
-        let button=NSButton(title:"Options…",target:context.coordinator,action:#selector(Coordinator.open(_:)))
+        let button=NSButton(title:title,target:context.coordinator,action:#selector(Coordinator.open(_:)))
         button.bezelStyle = .rounded;button.controlSize = .small
-        button.setAccessibilityElement(true);button.setAccessibilityLabel("Extension options")
+        button.setAccessibilityElement(true);button.setAccessibilityRole(.button)
         return button
     }
     func updateNSView(_ button:NSButton,context:Context){
-        let identifier="AlcoveExtensionOptions-"+extensionID
+        button.title=title;button.setAccessibilityLabel(label)
         button.identifier=NSUserInterfaceItemIdentifier(identifier);button.setAccessibilityIdentifier(identifier)
         button.isEnabled=enabled;context.coordinator.enabled=enabled;context.coordinator.request=request
     }

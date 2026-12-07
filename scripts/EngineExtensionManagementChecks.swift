@@ -6,8 +6,9 @@ import BrowserCore
     @MainActor static var count=0,failures=0
     @MainActor static func check(_ value:Bool,_ name:String){count+=1;if !value{failures+=1};print("\(value ? "PASS":"FAIL"): \(name)")}
     static let id=String(repeating:"a",count:32)
-    static func catalog(enabled:Bool=true,modifiable:Bool=true,blocked:Bool=false,userScriptsAvailable:Bool=false,userScripts:Bool=false) throws -> EngineExtensionCatalog {
-        let row:[String:Any] = ["id":id,"name":"Sample","version":"1","description":"Test extension","state":enabled ? "enabled":"disabled","location":"internal","enabled":enabled,"incognito":false,"fileAccess":false,"userScriptsAvailable":userScriptsAvailable,"userScripts":userScripts,"pinned":false,"mayModify":modifiable,"blockedByPolicy":blocked,"permissions":["tabs"],"sites":[],"errors":[],"siteAccess":NSNull(),"optionsUrl":NSNull(),"homepageUrl":NSNull(),"path":NSNull()]
+    static func catalog(enabled:Bool=true,modifiable:Bool=true,blocked:Bool=false,userScriptsAvailable:Bool=false,userScripts:Bool=false,
+                        fileAccess:Bool=false,privateAccess:Bool=false,path:String?=nil,version:String="1") throws -> EngineExtensionCatalog {
+        let row:[String:Any] = ["id":id,"name":"Sample","version":version,"description":"Test extension","state":enabled ? "enabled":"disabled","location":"internal","enabled":enabled,"incognito":privateAccess,"fileAccess":fileAccess,"userScriptsAvailable":userScriptsAvailable,"userScripts":userScripts,"pinned":false,"mayModify":modifiable,"blockedByPolicy":blocked,"permissions":["tabs"],"sites":[],"errors":[],"siteAccess":NSNull(),"optionsUrl":NSNull(),"homepageUrl":NSNull(),"path":path as Any? ?? NSNull()]
         return try EngineExtensionCatalog(data:JSONSerialization.data(withJSONObject:["extensions":[row]]))
     }
     @MainActor final class Profile {}
@@ -91,9 +92,74 @@ import BrowserCore
         do {let f=Fixture();let off=try catalog(userScriptsAvailable:true);f.load(off);f.session.perform(.setUserScripts(id,true));f.flush();f.mutationReply?(.failure(.engine("Permission refused")));f.flush();check(f.session.catalog==off && f.loads==1 && f.session.error == .engine("Permission refused"),"Native grant refusal stays visible without claiming an enabled state or refreshing optimistically")}
         do {let f=Fixture();f.load(try catalog(userScriptsAvailable:true));f.session.perform(.setUserScripts(id,true));f.valid=false;f.flush();check(f.mutations.isEmpty && f.session.isClosed,"Revoking the exact normal-profile scope before dispatch prevents a user-script grant")}
         do {let f=Fixture();f.load(try catalog(userScriptsAvailable:true));f.session.perform(.setUserScripts(id,true));f.flush();let reply=f.mutationReply!;f.session.close();reply(.success(()));f.flush();check(f.loads==1 && f.session.catalog==nil && f.session.isClosed,"A late user-script acknowledgement cannot revive a closed original-profile manager")}
+        try revocations()
         try await profileScopes()
         print("Extension management: \(count) checks, \(failures) failures")
         exit(failures==0 ? 0:1)
+    }
+    @MainActor static func revocations() throws {
+        let path = "/fixture/extension/1"
+        let enabled = try catalog(fileAccess:true,privateAccess:true,path:path)
+        for (permission,key,after) in [
+            (EngineExtensionRevocablePermission.fileAccess,"fileAccess",try catalog(privateAccess:true,path:path)),
+            (.privateAccess,"incognito",try catalog(fileAccess:true,path:path))
+        ] {
+            let command = EngineExtensionManagementCommand.revokePermission(id,permission)
+            let payload = try JSONSerialization.jsonObject(with:Data(command.argumentsJSON!.utf8)) as! [String:Any]
+            let flags = payload["options"] as? [String:Any]
+            let allowed = flags?[key] as? NSNumber
+            check(payload.count==2 && payload["id"] as? String==id && flags?.count==1 && allowed?.boolValue==false &&
+                  allowed.map{CFGetTypeID($0)==CFBooleanGetTypeID()}==true,
+                  "Only a strict false for the named permission crosses the fixed configure boundary")
+
+            let f = Fixture();f.load(enabled);f.session.perform(command);f.flush()
+            check(f.loads==2 && f.mutations.isEmpty && f.session.catalog==enabled && f.session.busy,
+                  "Revocation reads the current owned registry before the single permission write")
+            f.loadReply?(.success(enabled));f.flush()
+            check(f.mutations==[command] && f.session.catalog==enabled,"Current authority allows one nonoptimistic revocation")
+            let acknowledge = f.mutationReply
+            acknowledge?(.success(()));acknowledge?(.success(()));f.flush()
+            check(f.loads==3 && f.session.busy && f.session.catalog==enabled,"An acknowledgement only starts one independent permission readback")
+            f.loadReply?(.success(after))
+            check(f.session.catalog==after && !f.session.busy && f.session.error==nil,"The fresh exact row confirms only the targeted permission was removed")
+        }
+
+        let file = EngineExtensionManagementCommand.revokePermission(id,.fileAccess)
+        check(EngineExtensionManagementCommand.revokePermission("../bad",.fileAccess).argumentsJSON==nil,
+              "Permission removal never accepts an arbitrary path as an extension ID")
+        for unavailable in [try catalog(path:path),try catalog(modifiable:false,fileAccess:true,path:path),try catalog(blocked:true,fileAccess:true,path:path)] {
+            let f=Fixture();f.load(unavailable);f.session.perform(file);f.flush()
+            check(f.loads==1 && f.mutations.isEmpty && f.session.error != nil,"Inactive and policy-managed permissions cannot be changed")
+        }
+        for invalidated in [try catalog(modifiable:false,fileAccess:true,path:path),try catalog(fileAccess:true,path:"/fixture/extension/2")] {
+            let f=Fixture();f.load(enabled);f.session.perform(file);f.flush();f.loadReply?(.success(invalidated));f.flush()
+            check(f.mutations.isEmpty && f.session.catalog==invalidated && f.session.error != nil,
+                  "A fresh ownership or policy change prevents a queued revocation")
+        }
+        do {
+            let packed=try catalog(fileAccess:true),updated=try catalog(fileAccess:true,version:"2")
+            let f=Fixture();f.load(packed);f.session.perform(file);f.flush();f.loadReply?(.success(updated));f.flush()
+            check(f.mutations.isEmpty && f.session.catalog==updated && f.session.error != nil,
+                  "A packed extension whose reported version changed cannot borrow the earlier row's action")
+        }
+        do {
+            let f=Fixture();f.load(enabled);f.session.perform(file);f.flush();f.loadReply?(.success(enabled));f.flush()
+            f.mutationReply?(.success(()));f.flush();f.loadReply?(.success(enabled));f.flush()
+            check(f.mutations==[file] && f.session.catalog==enabled && !f.session.busy && f.session.error != nil,
+                  "An unchanged native grant is shown as unconfirmed and never triggers another write")
+        }
+        do {
+            let absent=try EngineExtensionCatalog(data:Data("{\"extensions\":[]}".utf8))
+            let f=Fixture();f.load(enabled);f.session.perform(file);f.flush();f.loadReply?(.success(enabled));f.flush()
+            f.mutationReply?(.success(()));f.flush();f.loadReply?(.success(absent));f.flush()
+            check(f.mutations==[file] && f.loads==3 && f.session.catalog==absent && !f.session.busy && f.session.error != nil,
+                  "An absent reload row cannot confirm removal or trigger an automatic permission write")
+        }
+        do {
+            let f=Fixture();f.load(enabled);f.session.perform(file);f.flush()
+            let preflight=f.loadReply;f.valid=false;preflight?(.success(enabled));f.flush()
+            check(f.mutations.isEmpty && f.session.isClosed,"Lost original-profile authority cannot dispatch after a late preflight read")
+        }
     }
     @MainActor static func profileScopes() async throws {
         typealias Session=EngineWindowSession<WindowProfiles,WindowSurface>

@@ -1,15 +1,35 @@
 import Foundation
 import CoreFoundation
 
+/// The current engine catalog reports active state, with no applicability flag.
+/// Only removal of an existing grant is supported through this contract.
+public enum EngineExtensionRevocablePermission:String,Equatable,Sendable {
+    case fileAccess
+    case privateAccess = "incognito"
+
+    public func isGranted(in entry:EngineExtensionCatalogEntry)->Bool {
+        switch self {
+        case .fileAccess:return entry.fileAccess
+        case .privateAccess:return entry.incognito
+        }
+    }
+}
+
 /// Only these fixed native operations can be requested by the installed manager.
 public enum EngineExtensionManagementCommand:Equatable,Sendable {
-    case setEnabled(String,Bool),setPinned(String,Bool),setUserScripts(String,Bool),reload(String),uninstall(String)
-    public var extensionID:String {switch self{case .setEnabled(let id,_),.setPinned(let id,_),.setUserScripts(let id,_),.reload(let id),.uninstall(let id):return id}}
+    case setEnabled(String,Bool),setPinned(String,Bool),setUserScripts(String,Bool),revokePermission(String,EngineExtensionRevocablePermission),reload(String),uninstall(String)
+    public var extensionID:String {switch self{case .setEnabled(let id,_),.setPinned(let id,_),.setUserScripts(let id,_),.revokePermission(let id,_),.reload(let id),.uninstall(let id):return id}}
     public var argumentsJSON:String? {
         let id=extensionID
         guard id.utf8.count==32,id.utf8.allSatisfy({(97...112).contains($0)}) else{return nil}
         var args:[String:Any]=["id":id]
-        switch self{case .setEnabled(_,let value):args["enabled"]=value;case .setPinned(_,let value):args["options"]=["pinned":value];case .setUserScripts(_,let value):args["options"]=["userScripts":value];case .reload,.uninstall:break}
+        switch self {
+        case .setEnabled(_,let value):args["enabled"]=value
+        case .setPinned(_,let value):args["options"]=["pinned":value]
+        case .setUserScripts(_,let value):args["options"]=["userScripts":value]
+        case .revokePermission(_,let permission):args["options"]=[permission.rawValue:false]
+        case .reload,.uninstall:break
+        }
         guard let data=try? JSONSerialization.data(withJSONObject:args,options:.sortedKeys) else{return nil}
         return String(data:data,encoding:.utf8)
     }
@@ -17,6 +37,7 @@ public enum EngineExtensionManagementCommand:Equatable,Sendable {
         guard extensionID==entry.id,!entry.blockedByPolicy else{return false}
         if case .setPinned=self{return true}
         if case .setUserScripts=self{return entry.mayModify && entry.userScriptsAvailable}
+        if case .revokePermission(_,let permission)=self{return entry.mayModify && permission.isGranted(in:entry)}
         return entry.mayModify
     }
     public static func validateAcknowledgement(_ data:Data) throws {
@@ -37,7 +58,26 @@ public enum EngineExtensionManagementCommand:Equatable,Sendable {
     public typealias Cancel=@MainActor()->Void
     public typealias CatalogCompletion=@MainActor(Result<EngineExtensionCatalog,EngineExtensionCatalogFailure>)->Void
     public typealias MutationCompletion=@MainActor(Result<Void,EngineExtensionCatalogFailure>)->Void
-    private enum Operation {case load,mutation(EngineExtensionManagementCommand)}
+    private struct Revocation {
+        let original:EngineExtensionCatalogEntry
+        let permission:EngineExtensionRevocablePermission
+
+        var command:EngineExtensionManagementCommand{.revokePermission(original.id,permission)}
+
+        func currentEntry(in catalog:EngineExtensionCatalog)->EngineExtensionCatalogEntry? {
+            guard let entry=catalog.entries.first(where:{$0.id==original.id}),entry.location==original.location,
+                  entry.version.utf8.elementsEqual(original.version.utf8) else{return nil}
+            switch (original.path,entry.path) {
+            case (nil,nil):return entry
+            case (let before?,let after?) where before.utf8.elementsEqual(after.utf8):return entry
+            default:return nil
+            }
+        }
+    }
+    private enum Operation {
+        case load,mutation(EngineExtensionManagementCommand,Revocation?)
+        case verifyRevocation(Revocation),confirmRevocation(Revocation)
+    }
     @MainActor private final class Work {
         let operation:Operation
         var stopped=false
@@ -71,8 +111,13 @@ public enum EngineExtensionManagementCommand:Equatable,Sendable {
         if case .setUserScripts=command,!entry.userScriptsAvailable {
             error = .engine("User scripts are unavailable for this extension.");changed();return
         }
+        if case .revokePermission(_,let permission)=command,!permission.isGranted(in:entry) {
+            error = .engine("This extension no longer has that access.");changed();return
+        }
         guard command.canApply(to:entry) else{error = .engine("This extension is managed by policy and cannot be changed.");changed();return}
-        begin(.mutation(command))
+        if case .revokePermission(_,let permission)=command {
+            begin(.verifyRevocation(Revocation(original:entry,permission:permission)))
+        } else {begin(.mutation(command,nil))}
     }
     public func close(){
         guard !isClosed else{return};isClosed=true;let old=pending;pending=nil;busy=false;catalog=nil;old?.stop();changed()
@@ -99,23 +144,42 @@ public enum EngineExtensionManagementCommand:Equatable,Sendable {
         let gate:@MainActor()->Bool = {[weak self,weak work] in guard let self,let work else{return false};return self.current(work)}
         let cancel:Cancel
         switch work.operation {
-        case .load:cancel=load(scope,gate){[weak self,weak work] result in
+        case .load,.verifyRevocation,.confirmRevocation:cancel=load(scope,gate){[weak self,weak work] result in
             guard let self,let work,self.requireCurrent(work) else{return}
-            switch result{case .success(let catalog):self.catalog=catalog;self.finish(work);case .failure(let error):self.fail(error,work:work)}
+            switch result{case .success(let catalog):self.acceptCatalog(catalog,work:work);case .failure(let error):self.fail(error,work:work)}
         }
-        case .mutation(let command):cancel=mutate(scope,command,gate){[weak self,weak work] result in
+        case .mutation(let command,let revocation):cancel=mutate(scope,command,gate){[weak self,weak work] result in
             guard let self,let work,self.requireCurrent(work) else{return}
             switch result {
             case .failure(let error):self.fail(error,work:work)
-            case .success:
-                // Install the next work identity before releasing any external
-                // cancellation handles, which may synchronously call us back.
-                let next=Work(.load);self.pending=next;self.error=nil
-                work.stop();self.changed();self.enqueue(next)
+            case .success:self.advance(from:work,to:revocation.map(Operation.confirmRevocation) ?? .load)
             }
         }
         }
         work.setTransport(cancel)
+    }
+    private func acceptCatalog(_ catalog:EngineExtensionCatalog,work:Work){
+        self.catalog=catalog
+        switch work.operation {
+        case .load:finish(work)
+        case .verifyRevocation(let revocation):
+            guard let entry=revocation.currentEntry(in:catalog),entry.mayModify,!entry.blockedByPolicy else {
+                fail(.engine("The installed extension or its management policy changed."),work:work);return
+            }
+            guard revocation.permission.isGranted(in:entry) else{finish(work);return}
+            advance(from:work,to:.mutation(revocation.command,revocation))
+        case .confirmRevocation(let revocation):
+            guard let entry=revocation.currentEntry(in:catalog),!revocation.permission.isGranted(in:entry) else {
+                fail(.engine("Could not confirm that access was removed. Refresh to check the current state."),work:work);return
+            }
+            finish(work)
+        case .mutation:break
+        }
+    }
+    private func advance(from work:Work,to operation:Operation){
+        // Install the next work identity before releasing handles, which may call back inline.
+        let next=Work(operation);pending=next;error=nil
+        work.stop();changed();enqueue(next)
     }
     private func fail(_ error:EngineExtensionCatalogFailure,work:Work){guard pending===work,!isClosed else{return};self.error=error;finish(work)}
     private func finish(_ work:Work){guard pending===work,!isClosed else{return};pending=nil;busy=false;work.stop();changed()}

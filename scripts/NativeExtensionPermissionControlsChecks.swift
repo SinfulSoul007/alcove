@@ -6,9 +6,10 @@ import BrowserCore
 @main struct NativeExtensionPermissionControlsChecks {
     static let id = String(repeating: "a", count: 32)
     static func catalog(available: Bool = true, allowed: Bool = false, modifiable: Bool = true,
-                        options: String? = nil, extensionEnabled: Bool = true, blocked: Bool = false) throws -> EngineExtensionCatalog {
+                        options: String? = nil, extensionEnabled: Bool = true, blocked: Bool = false,
+                        fileAccess: Bool = false, privateAccess: Bool = false) throws -> EngineExtensionCatalog {
         let row: [String: Any] = ["id": id, "name": "Owned user-script fixture", "version": "1", "description": "Controlled permission fixture",
-            "state": extensionEnabled ? "enabled" : "disabled", "location": "internal", "enabled": extensionEnabled, "incognito": false, "fileAccess": false,
+            "state": extensionEnabled ? "enabled" : "disabled", "location": "internal", "enabled": extensionEnabled, "incognito": privateAccess, "fileAccess": fileAccess,
             "userScriptsAvailable": available, "userScripts": allowed, "pinned": false, "mayModify": modifiable,
             "blockedByPolicy": blocked, "permissions": ["userScripts"], "sites": ["https://example.com/*"], "errors": [],
             "siteAccess": NSNull(), "optionsUrl": options as Any? ?? NSNull(), "homepageUrl": NSNull(), "path": NSNull()]
@@ -98,6 +99,11 @@ import BrowserCore
         func optionsButton(in window:NSWindow?)->NSButton? {
             guard let view=window?.contentView else{return nil}
             return elements(view).compactMap{$0 as? NSButton}.first{$0.identifier?.rawValue=="AlcoveExtensionOptions-"+id}
+        }
+        func revocationButton(_ permission:EngineExtensionRevocablePermission,in window:NSWindow?)->NSButton? {
+            guard let view=window?.contentView else{return nil}
+            let identifier="AlcoveExtensionRevoke-"+permission.rawValue+"-"+id
+            return elements(view).compactMap{$0 as? NSButton}.first{$0.identifier?.rawValue==identifier}
         }
         func modern(_ node: AnyObject, _ property: String) -> Any? {
             let selector=NSSelectorFromString(property)
@@ -224,6 +230,47 @@ import BrowserCore
         defer{foreignWindow.close()};foreignWindow.surface()
         check(optionsButton(in:foreignWindow.window)==nil && !foreign.model.canOpenOptions(foreign.catalog.entries[0]),
               "Foreign extension options metadata exposes no actionable native control")
+        foreignWindow.close()
+
+        let active=try catalog(available:false,fileAccess:true,privateAccess:true)
+        let privateOnly=try catalog(available:false,privateAccess:true)
+        let access=Fixture(active);access.start()
+        let accessWindow=BrowserNativeExtensionManagerWindow(model:access.model,sourceWindow:source,closed:{})
+        defer{accessWindow.close()};accessWindow.surface()
+        try await wait("native access removal buttons") {
+            revocationButton(.fileAccess,in:accessWindow.window) != nil && revocationButton(.privateAccess,in:accessWindow.window) != nil
+        }
+        guard let fileButton=revocationButton(.fileAccess,in:accessWindow.window),
+              let privateButton=revocationButton(.privateAccess,in:accessWindow.window) else{throw CocoaError(.userCancelled)}
+        check(fileButton.title=="Remove file URL access" && fileButton.accessibilityLabel()==fileButton.title &&
+              fileButton.accessibilityRole() == .button && fileButton.accessibilityIdentifier()=="AlcoveExtensionRevoke-fileAccess-"+id &&
+              privateButton.title=="Remove private access" && privateButton.accessibilityLabel()==privateButton.title &&
+              privateButton.accessibilityRole() == .button && privateButton.accessibilityIdentifier()=="AlcoveExtensionRevoke-incognito-"+id,
+              "The native manager exposes distinct accessible button roles, labels and identifiers for active grants")
+        let pressed=fileButton.accessibilityPerformPress();access.flush()
+        check(pressed && access.loads==2 && access.mutations==[.revokePermission(id,.fileAccess)] && access.model.catalog==active,
+              "The native accessibility press uses the captured normal profile and waits for native readback")
+        access.deferCatalog=true
+        access.mutationReply?(.success(()));access.flush()
+        check(access.loads==3 && access.model.busy && access.model.catalog==active,"The real manager does not remove the reported grant on acknowledgement alone")
+        access.catalogReply?(.success(privateOnly))
+        try await wait("remove inactive file control after readback") {
+            revocationButton(.fileAccess,in:accessWindow.window)==nil && revocationButton(.privateAccess,in:accessWindow.window)?.isEnabled==true
+        }
+        access.model.revoke(.privateAccess,from:active.entries[0]);access.flush()
+        check(access.mutations==[.revokePermission(id,.fileAccess)] && !access.model.canRevoke(.fileAccess,from:privateOnly.entries[0]),
+              "A stale row cannot perform another permission mutation or expose a grant action")
+        accessWindow.close()
+
+        let policyAccess=Fixture(try catalog(available:false,modifiable:false,fileAccess:true,privateAccess:true));policyAccess.start()
+        let policyAccessWindow=BrowserNativeExtensionManagerWindow(model:policyAccess.model,sourceWindow:source,closed:{})
+        defer{policyAccessWindow.close()};policyAccessWindow.surface()
+        try await wait("policy disables native removal controls") {
+            revocationButton(.fileAccess,in:policyAccessWindow.window)?.isEnabled==false &&
+            revocationButton(.privateAccess,in:policyAccessWindow.window)?.isEnabled==false
+        }
+        policyAccess.model.revoke(.privateAccess,from:policyAccess.catalog.entries[0]);policyAccess.flush()
+        check(policyAccess.mutations.isEmpty,"A policy-managed active grant is visible and cannot be removed through the application model")
         print("Native extension permission and options controls: \(checks) checks, \(failures) failures")
         return failures == 0 ? 0 : 1
     }
