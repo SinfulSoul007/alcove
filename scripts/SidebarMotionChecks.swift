@@ -11,6 +11,47 @@ import BrowserCore
 
 private enum MotionFailure: Error { case missingWindow, timeout(String), missingOwnedWindow, oracle(String) }
 
+@MainActor private final class MotionFrameSizeTrace {
+    private struct Sample: Encodable {
+        let startedHostTime: Double
+        let completedHostTime: Double
+        let previousWidth: CGFloat
+        let previousHeight: CGFloat
+        let requestedWidth: CGFloat
+        let requestedHeight: CGFloat
+        let actualWidth: CGFloat
+        let actualHeight: CGFloat
+    }
+
+    private let limit = 600
+    private var samples: [Sample] = []
+    private var dropped = 0
+
+    init() { samples.reserveCapacity(limit) }
+
+    func record(previous: NSSize, requested: NSSize, actual: NSSize, started: Double, completed: Double) {
+        guard samples.count < limit else { dropped += 1; return }
+        samples.append(Sample(startedHostTime: started, completedHostTime: completed,
+                              previousWidth: previous.width, previousHeight: previous.height,
+                              requestedWidth: requested.width, requestedHeight: requested.height,
+                              actualWidth: actual.width, actualHeight: actual.height))
+    }
+
+    func write(to output: URL, pid: Int32, windowID: CGWindowID) throws {
+        struct Report: Encodable {
+            let ownedProcessID: Int32
+            let ownedWindowID: CGWindowID
+            let dropped: Int
+            let samples: [Sample]
+        }
+        let report = Report(ownedProcessID: pid, ownedWindowID: windowID, dropped: dropped,
+                            samples: samples.sorted { $0.startedHostTime < $1.startedHostTime })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(report).write(to: output.appendingPathComponent("native-frame-size.json"), options: .atomic)
+    }
+}
+
 // Diagnostic reads only: no layout, display, transaction or frame assignments.
 // The compositor timestamp labels the frame that queued this later AppKit read;
 // readStarted/readCompleted bound its delivery delay rather than claiming simultaneity.
@@ -89,6 +130,24 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var errors: [String] = []
     private var retained = 0
     private var frameObserver: (@Sendable (String, Double, Double) -> Void)?
+    private let streamTelemetryEnabled: Bool
+    private static let sampleLimit = 600
+    private var streamTelemetry: [SidebarRunLoopTelemetry.StreamFrame] = []
+    private var omittedStreamFrames = 0
+
+    init(streamTelemetryEnabled: Bool) {
+        self.streamTelemetryEnabled = streamTelemetryEnabled
+        super.init()
+        if streamTelemetryEnabled { streamTelemetry.reserveCapacity(Self.sampleLimit) }
+    }
+
+    @MainActor func writeTelemetry(_ telemetry: SidebarRunLoopTelemetry, to output: URL, pid: Int32, windowID: CGWindowID) throws {
+        lock.lock()
+        let frames = streamTelemetry, omitted = omittedStreamFrames
+        lock.unlock()
+        try telemetry.write(to: output, pid: pid, windowID: windowID, streamFrameLimit: Self.sampleLimit,
+                            streamFrames: frames, omittedStreamFrames: omitted)
+    }
 
     func setPhase(_ name: String, at time: Double) { lock.lock(); phaseEvents.append((name, time)); lock.unlock() }
     func setFrameObserver(_ observer: @escaping @Sendable (String, Double, Double) -> Void) {
@@ -99,6 +158,7 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         lock.lock(); errors.append(String(describing: error)); lock.unlock()
     }
     func stream(_ stream: SCStream, didOutputSampleBuffer buffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        let entered = streamTelemetryEnabled ? SidebarRunLoopTelemetry.hostTime() : nil
         guard type == .screen, CMSampleBufferIsValid(buffer),
               let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
@@ -170,17 +230,37 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             CVPixelBufferUnlockBaseAddress(copy, [])
         }
         CVPixelBufferUnlockBaseAddress(pixels, .readOnly)
+        let pixelWorkCompleted = entered.map { _ in SidebarRunLoopTelemetry.hostTime() }
         lock.lock()
         let bottomInset = Int((Double(width) * 8.0 / 1000.0).rounded())
-        let observe = samples.count < 600 ? frameObserver : nil
-        if samples.count < 600 {
+        let oracleIndex = samples.count
+        let included = oracleIndex < Self.sampleLimit
+        let observe = included ? frameObserver : nil
+        if included {
             samples.append(Sample(phase: phase, time: time, edge: edge, pageRight: pageRight, pageBottom: pageBottom,
                 headerRight: headerRight, rightGap: headerRight - pageRight,
                 bottomGap: height - 1 - bottomInset - pageBottom,
                 rightMarker: rightMarker, bottomMarker: bottomMarker, width: width, height: height, pixels: snapshot))
         }
         lock.unlock()
-        observe?(phase, time, CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())))
+        var geometryEnqueued: Double?
+        if let observe {
+            let enqueued = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+            geometryEnqueued = enqueued
+            observe(phase, time, enqueued)
+        }
+        if let entered, let pixelWorkCompleted {
+            let completed = SidebarRunLoopTelemetry.hostTime()
+            lock.lock()
+            if included {
+                streamTelemetry.append(.init(oracleIndex: oracleIndex, phase: phase, presentationTime: time,
+                                             enteredHostTime: entered, pixelWorkCompletedHostTime: pixelWorkCompleted,
+                                             geometryEnqueuedHostTime: geometryEnqueued, callbackWorkCompletedHostTime: completed))
+            } else {
+                omittedStreamFrames += 1
+            }
+            lock.unlock()
+        }
     }
 }
 
@@ -244,6 +324,14 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let identity = store.documentIdentity(for: web), token = try await web.evaluateJavaScript("motionToken") as? String
         let marked = ProcessInfo.processInfo.environment["ALCOVE_MOTION_MARKERS"] == "1"
         let compositorGeometryEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_GEOMETRY"] == "frames"
+        let documentGeometryEnabled = compositorGeometryEnabled || ProcessInfo.processInfo.environment["ALCOVE_MOTION_DOCUMENT_GEOMETRY"] == "1"
+        let frameSizeTraceEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_FRAME_SIZE_TRACE"] == "1"
+        let motionWeb = web as? SplitDropWebView
+        let frameSizeTraceAvailable = marked && documentGeometryEnabled && motionWeb != nil
+        var auxiliaryErrors: [String: String] = [:]
+        if frameSizeTraceEnabled && !frameSizeTraceAvailable {
+            auxiliaryErrors["native-frame-size.json"] = "Frame setter timing needs the marked motion fixture and its clock calibration"
+        }
         var documentGeometryClock: [String: Any] = [:]
         var documentGeometry: [String: Any] = [:]
         var markerRightInset = 12.0, markerBottomInset = 12.0
@@ -287,31 +375,36 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
                 .write(to: output.appendingPathComponent("marker-calibration.json"), options: .atomic)
         }
-        if compositorGeometryEnabled {
-            let started = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
-            let clock = try await web.evaluateJavaScript("""
-            (() => {
-                const trace = {samples: [], request: 0};
-                window.__alcoveSidebarMotionTrace = trace;
-                const rect = id => {
-                    const element = document.getElementById(id);
-                    if (!element) return null;
-                    const r = element.getBoundingClientRect();
-                    return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom};
-                };
-                function sample(rafTime) {
-                    trace.samples.push({rafTime,readTime:performance.now(),innerWidth,innerHeight,
-                        clientWidth:document.documentElement.clientWidth,clientHeight:document.documentElement.clientHeight,
-                        scrollX,scrollY,devicePixelRatio,viewportScale:visualViewport.scale,
-                        right:rect('motionRightMarker'),bottom:rect('motionBottomMarker'),draft:rect('draft')});
-                    if (trace.samples.length < 600) trace.request = requestAnimationFrame(sample);
-                }
-                trace.request = requestAnimationFrame(sample);
-                return {performanceNow:performance.now(),timeOrigin:performance.timeOrigin,dateNow:Date.now()};
-            })()
-            """) as? [String: Any] ?? [:]
-            documentGeometryClock = ["installHostStarted": started,
-                "installHostCompleted": CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())), "documentClock": clock]
+        if documentGeometryEnabled {
+            do {
+                let started = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+                let clock = try await web.evaluateJavaScript("""
+                (() => {
+                    const trace = {samples: [], request: 0};
+                    window.__alcoveSidebarMotionTrace = trace;
+                    const rect = id => {
+                        const element = document.getElementById(id);
+                        if (!element) return null;
+                        const r = element.getBoundingClientRect();
+                        return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom};
+                    };
+                    function sample(rafTime) {
+                        trace.samples.push({rafTime,readTime:performance.now(),innerWidth,innerHeight,
+                            clientWidth:document.documentElement.clientWidth,clientHeight:document.documentElement.clientHeight,
+                            scrollX,scrollY,devicePixelRatio,viewportScale:visualViewport.scale,
+                            right:rect('motionRightMarker'),bottom:rect('motionBottomMarker'),draft:rect('draft'),
+                            readCompleted:performance.now()});
+                        if (trace.samples.length < 600) trace.request = requestAnimationFrame(sample);
+                    }
+                    trace.request = requestAnimationFrame(sample);
+                    return {performanceNow:performance.now(),timeOrigin:performance.timeOrigin,dateNow:Date.now()};
+                })()
+                """) as? [String: Any] ?? [:]
+                documentGeometryClock = ["installHostStarted": started,
+                    "installHostCompleted": CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock())), "documentClock": clock]
+            } catch {
+                auxiliaryErrors["document-geometry.json"] = String(describing: error)
+            }
         }
         check(window.isVisible && window.isKeyWindow, "Uses the actual shown production primary window")
         check(!NSWorkspace.shared.accessibilityDisplayShouldReduceMotion && store.appearance.animationsEnabled, "Normal sidebar motion is enabled in the disposable process")
@@ -327,7 +420,9 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
         configuration.pixelFormat = kCVPixelFormatType_32BGRA; configuration.queueDepth = 8
         configuration.showsCursor = false
-        let observer = MotionFrames()
+        let runLoopTelemetryEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_RUNLOOP_TRACE"] == "1"
+        let runLoopTelemetry = runLoopTelemetryEnabled ? SidebarRunLoopTelemetry() : nil
+        let observer = MotionFrames(streamTelemetryEnabled: runLoopTelemetryEnabled)
         let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: owned), configuration: configuration, delegate: observer)
         let queue = DispatchQueue(label: "dev.alcove.owned-sidebar-motion")
         try stream.addStreamOutput(observer, type: .screen, sampleHandlerQueue: queue)
@@ -337,6 +432,15 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         var nativeGeometry: [[String: Any]] = []
         let geometrySamplingEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_GEOMETRY"] != "off"
         let compositorGeometry = MotionGeometryTrace()
+        let frameSizeTrace = frameSizeTraceEnabled && frameSizeTraceAvailable ? MotionFrameSizeTrace() : nil
+        if let frameSizeTrace, let motionWeb {
+            motionWeb.observeMotionFrameSize = { [weak motionWeb, weak window] previous, requested, started, completed in
+                guard let motionWeb, let window, motionWeb.window === window else { return }
+                frameSizeTrace.record(previous: previous, requested: requested, actual: motionWeb.frame.size,
+                                      started: started, completed: completed)
+            }
+        }
+        defer { motionWeb?.observeMotionFrameSize = nil }
         if compositorGeometryEnabled {
             observer.setFrameObserver { [weak web, weak window] phase, presentationTime, enqueued in
                 Task { @MainActor in
@@ -369,6 +473,8 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             }
         }
         defer { geometryTask.cancel() }
+        runLoopTelemetry?.start()
+        defer { runLoopTelemetry?.stop() }
         try await stream.startCapture()
         for (name, visible) in [("pinned-start", true), ("hiding", false), ("showing", true)] {
             if name != "pinned-start" {
@@ -383,10 +489,12 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             let state = try await web.evaluateJavaScript("({token:motionToken,draft:document.querySelector('#draft').value,dirty:document.querySelector('#draft').value!==document.querySelector('#draft').defaultValue})") as? [String: Any]
             check(store.documentIdentity(for: web) === identity && state?["token"] as? String == token && state?["draft"] as? String == "Actual unsaved draft" && state?["dirty"] as? Bool == true, "\(name) retains the original live document and unsaved draft")
         }
+        motionWeb?.observeMotionFrameSize = nil
         try await stream.stopCapture()
         geometryTask.cancel()
         await geometryTask.value
         queue.sync {}
+        runLoopTelemetry?.stop()
         let (samples, errors) = observer.result()
         // This independent still is taken only after the stream has stopped.
         // It cannot alter the recorded animation or its existing assertions.
@@ -414,17 +522,21 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission]
         try JSONSerialization.data(withJSONObject: settledRecord, options: [.prettyPrinted, .sortedKeys])
             .write(to: output.appendingPathComponent("post-stream-restored.json"), options: .atomic)
-        if compositorGeometryEnabled {
-            let started = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
-            documentGeometry = try await web.evaluateJavaScript("""
-            (() => {
-                const trace = window.__alcoveSidebarMotionTrace;
-                cancelAnimationFrame(trace.request);
-                return {samples:trace.samples,performanceNow:performance.now(),timeOrigin:performance.timeOrigin,dateNow:Date.now()};
-            })()
-            """) as? [String: Any] ?? [:]
-            documentGeometryClock["collectHostStarted"] = started
-            documentGeometryClock["collectHostCompleted"] = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        if documentGeometryEnabled, auxiliaryErrors["document-geometry.json"] == nil {
+            do {
+                let started = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+                documentGeometry = try await web.evaluateJavaScript("""
+                (() => {
+                    const trace = window.__alcoveSidebarMotionTrace;
+                    cancelAnimationFrame(trace.request);
+                    return {samples:trace.samples,performanceNow:performance.now(),timeOrigin:performance.timeOrigin,dateNow:Date.now()};
+                })()
+                """) as? [String: Any] ?? [:]
+                documentGeometryClock["collectHostStarted"] = started
+                documentGeometryClock["collectHostCompleted"] = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+            } catch {
+                auxiliaryErrors["document-geometry.json"] = String(describing: error)
+            }
         }
         guard !samples.isEmpty, samples.allSatisfy({ $0.width == configuration.width && $0.height == configuration.height }) else {
             throw MotionFailure.oracle("Actual captured buffer dimensions differ from the declared window scale")
@@ -496,14 +608,6 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         }
         images.append(["file": "post-stream-restored.png", "phase": "post-stream-restored",
                        "presentationTime": settledReadEnd, "sha256": settledSHA])
-        try JSONSerialization.data(withJSONObject: nativeGeometry, options: [.prettyPrinted, .sortedKeys])
-            .write(to: output.appendingPathComponent("native-geometry.json"), options: .atomic)
-        if compositorGeometryEnabled {
-            try JSONSerialization.data(withJSONObject: compositorGeometry.records, options: [.prettyPrinted, .sortedKeys])
-                .write(to: output.appendingPathComponent("compositor-geometry.json"), options: .atomic)
-            try JSONSerialization.data(withJSONObject: ["clock": documentGeometryClock, "trace": documentGeometry], options: [.prettyPrinted, .sortedKeys])
-                .write(to: output.appendingPathComponent("document-geometry.json"), options: .atomic)
-        }
         let paintFrames = samples.map { ["phase": $0.phase, "presentationTime": $0.time, "left": $0.edge,
             "right": $0.pageRight, "bottom": $0.pageBottom, "headerRight": $0.headerRight,
             "rightGap": $0.rightGap, "bottomGap": $0.bottomGap,
@@ -539,7 +643,39 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             check(matches(web.layer?.backgroundColor.flatMap { NSColor(cgColor: $0) }),
                   "Actual page paper survives AppKit layer redraw for " + css)
         }
-        let record: [String: Any] = ["checks": checks, "failures": failures, "geometrySamplingEnabled": geometrySamplingEnabled, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Hosted native source-built private BrowserUI, state-triggered hide/show. Not physical hardware, external input, Safari comparison or full-browser performance certification."]
+        func writeAuxiliary(_ file: String, _ work: () throws -> Void) {
+            do { try work() }
+            catch { auxiliaryErrors[file] = String(describing: error) }
+        }
+        let paired = ProcessInfo.processInfo.environment["ALCOVE_MOTION_PAIRED"] == "1"
+        if !paired || geometrySamplingEnabled {
+            writeAuxiliary("native-geometry.json") {
+                try JSONSerialization.data(withJSONObject: nativeGeometry, options: [.prettyPrinted, .sortedKeys])
+                    .write(to: output.appendingPathComponent("native-geometry.json"), options: .atomic)
+            }
+        }
+        if compositorGeometryEnabled {
+            writeAuxiliary("compositor-geometry.json") {
+                try JSONSerialization.data(withJSONObject: compositorGeometry.records, options: [.prettyPrinted, .sortedKeys])
+                    .write(to: output.appendingPathComponent("compositor-geometry.json"), options: .atomic)
+            }
+        }
+        if documentGeometryEnabled, auxiliaryErrors["document-geometry.json"] == nil {
+            writeAuxiliary("document-geometry.json") {
+                try JSONSerialization.data(withJSONObject: ["clock": documentGeometryClock, "trace": documentGeometry], options: [.prettyPrinted, .sortedKeys])
+                    .write(to: output.appendingPathComponent("document-geometry.json"), options: .atomic)
+            }
+        }
+        if let frameSizeTrace {
+            writeAuxiliary("native-frame-size.json") { try frameSizeTrace.write(to: output, pid: pid, windowID: owned.windowID) }
+        }
+        if let runLoopTelemetry {
+            writeAuxiliary("runloop-telemetry.json") {
+                try observer.writeTelemetry(runLoopTelemetry, to: output, pid: pid, windowID: owned.windowID)
+            }
+        }
+        var record: [String: Any] = ["checks": checks, "failures": failures, "geometrySamplingEnabled": geometrySamplingEnabled, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Hosted native source-built private BrowserUI, state-triggered hide/show. Not physical hardware, external input, Safari comparison or full-browser performance certification."]
+        if !auxiliaryErrors.isEmpty { record["auxiliaryErrors"] = auxiliaryErrors }
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("motion.json"), options: .atomic)
         print("SIDEBAR_MOTION_METRICS", String(data: try JSONSerialization.data(withJSONObject: metrics), encoding: .utf8)!)
         print("Sidebar compositor checks: \(checks) checked, \(failures) failed")

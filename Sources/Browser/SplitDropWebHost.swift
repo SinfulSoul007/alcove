@@ -1,4 +1,5 @@
 import AppKit
+import CoreMedia
 import WebKit
 
 enum BrowserSplitDropGeometry {
@@ -36,6 +37,21 @@ enum BrowserSplitDropGeometry {
 /// WebKit registers drag types of its own. Route Alcove's type from the
 /// actual hit view, which AppKit visits before its container.
 final class SplitDropWebView: WKWebView {
+    // This hook exists only in the generated diagnostic browser.
+    var observeMotionFrameSize: ((NSSize, NSSize, Double, Double) -> Void)?
+
+    override func setFrameSize(_ newSize: NSSize) {
+        guard let observeMotionFrameSize, frame.size != newSize else {
+            super.setFrameSize(newSize)
+            return
+        }
+        let previousSize = frame.size
+        let started = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        super.setFrameSize(newSize)
+        let completed = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
+        observeMotionFrameSize(previousSize, newSize, started, completed)
+    }
+
     private(set) var websiteFullscreen: WebsiteFullscreen?
     private var liveCaptureEditingUndo: UndoManager?
     override var undoManager: UndoManager? { liveCaptureEditingUndo ?? super.undoManager }
