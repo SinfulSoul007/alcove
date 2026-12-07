@@ -17,6 +17,66 @@ import SwiftUI
         override func mouseDown(with event: NSEvent) { presses += 1 }
     }
 
+    private struct EventSnapshot: Encodable {
+        let type: UInt
+        let eventNumber: Int?
+        let windowNumber: Int
+        let eventWindowIdentity: String?
+        let eventWindowIsOwned: Bool
+        let timestamp: TimeInterval
+        let locationInWindow: [CGFloat]?
+
+        @MainActor init(_ event: NSEvent, ownedWindow: NSWindow) {
+            type = event.type.rawValue
+            let isObservedMouseType = event.type == .leftMouseDown || event.type == .leftMouseUp
+            eventNumber = isObservedMouseType ? event.eventNumber : nil
+            windowNumber = event.windowNumber
+            let eventWindow = event.window
+            eventWindowIdentity = eventWindow.map { String(describing: ObjectIdentifier($0)) }
+            eventWindowIsOwned = eventWindow === ownedWindow
+            timestamp = event.timestamp
+            locationInWindow = isObservedMouseType ? [event.locationInWindow.x, event.locationInWindow.y] : nil
+        }
+    }
+
+    private struct EventObservation: Encodable {
+        let source: String
+        let observedAt: TimeInterval
+        let pendingSequence: Int?
+        let event: EventSnapshot
+    }
+
+    private struct ClickFailure: Encodable {
+        let name: String
+        let reason: String
+        let pendingSequence: Int
+        let requestedLocation: [CGFloat]
+        let requestedTimestamp: TimeInterval
+        let acceptedMouseDowns: Int
+        let applicationIsActive: Bool
+        let keyWindowIsOwned: Bool
+        let windowIsKey: Bool
+        let windowIsVisible: Bool
+        let focusedID: UUID?
+        let currentEvent: EventSnapshot?
+    }
+
+    private struct EventReport: Encodable {
+        let schema = 1
+        let limit = 96
+        let ownedWindowNumber: Int
+        let ownedWindowIdentity: String
+        var observations: [EventObservation] = []
+        var omitted = 0
+        var failure: ClickFailure?
+
+        @MainActor mutating func append(_ source: String, event: NSEvent, window: NSWindow, pendingSequence: Int?) {
+            guard observations.count < limit else { omitted += 1; return }
+            observations.append(EventObservation(source: source, observedAt: ProcessInfo.processInfo.systemUptime,
+                pendingSequence: pendingSequence, event: EventSnapshot(event, ownedWindow: window)))
+        }
+    }
+
     @MainActor static func main() {
         guard CaptureRuntime.qualified() else {
             print("Refusing native pane focus checks outside the qualified disposable runner")
@@ -83,8 +143,21 @@ import SwiftUI
         var pending: Int?
         var deliveries: [Int: Int] = [:]
         var number = 930_000
-        guard let observer = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown, handler: { event in
-            if event.window === window, event.eventNumber == pending {
+        var observations = EventReport(ownedWindowNumber: window.windowNumber,
+                                       ownedWindowIdentity: String(describing: ObjectIdentifier(window)))
+        observations.observations.reserveCapacity(observations.limit)
+        defer {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            if let data = try? encoder.encode(observations) {
+                print("PANE_FOCUS_EVENT_OBSERVATIONS", String(decoding: data, as: UTF8.self))
+            } else {
+                print("PANE_FOCUS_EVENT_OBSERVATIONS_ERROR")
+            }
+        }
+        guard let observer = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp], handler: { event in
+            observations.append("localMonitor", event: event, window: window, pendingSequence: pending)
+            if event.type == .leftMouseDown, event.window === window, event.eventNumber == pending {
                 deliveries[event.eventNumber, default: 0] += 1
             }
             return event
@@ -99,16 +172,27 @@ import SwiftUI
             pending = current
             defer { pending = nil }
             let time = ProcessInfo.processInfo.systemUptime
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: time,
-                                                     windowNumber: window.windowNumber, context: nil,
-                                                     eventNumber: current, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else {
-                    throw NSError(domain: "Alcove.NativePaneFocusChecks", code: 4)
+            do {
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: time,
+                                                         windowNumber: window.windowNumber, context: nil,
+                                                         eventNumber: current, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else {
+                        throw NSError(domain: "Alcove.NativePaneFocusChecks", code: 4)
+                    }
+                    observations.append("createdBeforePost", event: event, window: window, pendingSequence: pending)
+                    app.postEvent(event, atStart: false)
                 }
-                app.postEvent(event, atStart: false)
+                try await eventually("application event \(current) for \(name)") { deliveries[current, default: 0] > 0 }
+                try await Task.sleep(for: .milliseconds(35))
+            } catch {
+                observations.failure = ClickFailure(name: name, reason: error.localizedDescription, pendingSequence: current,
+                    requestedLocation: [point.x, point.y], requestedTimestamp: time,
+                    acceptedMouseDowns: deliveries[current, default: 0], applicationIsActive: app.isActive,
+                    keyWindowIsOwned: app.keyWindow === window, windowIsKey: window.isKeyWindow,
+                    windowIsVisible: window.isVisible, focusedID: store.focusedID,
+                    currentEvent: app.currentEvent.map { EventSnapshot($0, ownedWindow: window) })
+                throw error
             }
-            try await eventually("application event \(current) for \(name)") { deliveries[current, default: 0] > 0 }
-            try await Task.sleep(for: .milliseconds(35))
             check(deliveries[current] == 1, "AppKit observed exactly one owned-window mouse-down for \(name)")
         }
         func center(_ host: NSView) -> NSPoint {
