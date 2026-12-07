@@ -1,5 +1,8 @@
 # Extension access and WebKit inset layout
 
+Later engine identity, pane-focus, archive preservation and final optimized
+build results are in the [next checkpoint](2026-12-07-engine-identity-and-pane-focus.md).
+
 Source checkpoint `71bae4fd9fcc63750ffb22fde10d428e15e93faa`.
 Later sidebar experiments through `1949025` are diagnostic-only and are not
 enabled in the normal app build below.
