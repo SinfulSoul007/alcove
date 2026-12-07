@@ -475,7 +475,7 @@ class Builder:
         self.run('03-helium',(sys.executable,scripts/'run-step3.py','--apply','--tree',self.src,
                  '--helium',self.build/'helium','--helium-macos',self.build/'helium-macos',
                  '--platform','mac','--cpu','arm64','--work',self.build/'helium-staging',
-                 '--domsub-cache',self.build/'helium-domain-cache','--report',self.root/'helium-report.json'),locked=True)
+                 '--domsub-cache',self.build/'helium-domain-cache.tar.gz','--report',self.root/'helium-report.json'),locked=True)
         self.retain(self.root/'helium-report.json',self.evidence/'helium-report.json')
         self.retain(self.src.parent/'.ardia-step3-src.json',self.evidence/'helium-stamp.json')
         self.run('capture-post-helium-base',(sys.executable,scripts/'run-capture.py',
