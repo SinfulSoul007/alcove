@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import plistlib
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -139,8 +140,10 @@ def fingerprint_native_inputs(paths, checkout, commit):
     return all(committed[name] == sha(path) for name, path in paths.items())
 
 
-def run_child(binary, capture, log_file):
+def run_child(binary, capture, log_file, mode=None):
     env = {**os.environ, "ALCOVE_INSETS_PREFLIGHT_OUTPUT": str(capture)}
+    if mode is not None:
+        env["ALCOVE_INSETS_HELD_MODE"] = mode
     timed_out = False
     with log_file.open("wb") as log:
         child = subprocess.Popen([str(binary)], stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
@@ -157,9 +160,34 @@ def run_child(binary, capture, log_file):
     return child.pid, code, timed_out
 
 
+def run_held(binary, output, receipt):
+    import held
+
+    captures = output / "capture"
+    captures.mkdir()
+    results, children = {}, {}
+    for mode in held.MODES:
+        capture = captures / mode
+        capture.mkdir()
+        log = output / f"{mode}.log"
+        pid, code, timed_out = run_child(binary, capture, log, mode)
+        print(log.read_text(errors="replace"), end="")
+        children[mode] = {"pid": pid, "nativeExit": code, "timedOut": timed_out, "reaped": True}
+        try:
+            results[mode] = held.inspect(capture, mode, pid, code)
+        except (OSError, ValueError, TypeError, KeyError, IndexError, struct.error) as error:
+            results[mode] = {"complete": False, "gaps": [str(error)]}
+        if timed_out:
+            results[mode]["complete"] = False
+    comparison = held.compare(results)
+    receipt.update(nativeExecuted=True, children=children, heldCases=results, heldComparison=comparison)
+    return comparison
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compile-only", action="store_true")
+    parser.add_argument("--held-steps", action="store_true")
     parser.add_argument("--checkout", type=Path, default=DIRECTORY.parents[1])
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -181,6 +209,8 @@ def main():
     paths = {"run.py": DIRECTORY / "run.py", "Probe.swift": DIRECTORY / "Probe.swift",
              "page.html": DIRECTORY / "page.html", "CaptureRuntime.swift": checkout / GUARD,
              "ci.yml": checkout / ".github/workflows/ci.yml"}
+    if args.held_steps:
+        paths.update({name: DIRECTORY / name for name in ("HeldSteps.swift", "held.py")})
     hashes = {name: sha(path) for name, path in paths.items()}
     if not args.compile_only and not fingerprint_native_inputs(paths, checkout, commit):
         raise SystemExit("Refusing native execution because the runner inputs differ from Git.")
@@ -204,12 +234,14 @@ def main():
         "-target", "arm64-apple-macosx26.0", "-module-cache-path", str(output / "cache"),
         str(evidence / "Probe.swift"), str(evidence / "CaptureRuntime.swift"), "-o", str(binary)
     ]
+    if args.held_steps:
+        compile_command[-2:-2] = ["-D", "ALCOVE_INSET_HELD_STEPS", str(evidence / "HeldSteps.swift")]
     with (output / "compile.log").open("wb") as log:
         built = subprocess.run(compile_command, stdout=log, stderr=subprocess.STDOUT, timeout=180)
     receipt = {
         "source": commit, "inputsSHA256": hashes, "sdk": sdk, "sdkVersion": sdk_version, "xcode": xcode,
         "compileCommand": compile_command, "compilerExit": built.returncode, "compileOnly": args.compile_only,
-        "nativeExecuted": False, "animationQualified": False, "verdict": "invalid",
+        "nativeExecuted": False, "animationQualified": False, "verdict": "invalid", "heldSteps": args.held_steps,
         "runtime": {"system": platform.system(), "machine": platform.machine(), "os": platform.mac_ver()[0]},
     }
     result = built.returncode
@@ -223,9 +255,18 @@ def main():
             receipt["verdict"] = "compile-only"
             return 0
 
+        shutil.copyfile(evidence / "page.html", output / "page.html")
+        if args.held_steps:
+            comparison = run_held(binary, output, receipt)
+            inputs_match = {name: sha(path) for name, path in paths.items()} == hashes
+            copies_match = {name: sha(evidence / name) for name in paths} == hashes
+            build_match = sha(binary) == binary_hash and sha(info) == info_hash and sha(output / "page.html") == hashes["page.html"]
+            receipt.update(inputsUnchanged=inputs_match, copiedInputsUnchanged=copies_match, buildUnchanged=build_match)
+            if inputs_match and copies_match and build_match:
+                receipt["verdict"] = "incomplete" if comparison == "incomplete" else "classified"
+            return 0 if receipt["verdict"] == "classified" else 2
         capture = output / "capture"
         capture.mkdir()
-        shutil.copyfile(evidence / "page.html", output / "page.html")
         pid, code, timed_out = run_child(binary, capture, output / "native.log")
         print((output / "native.log").read_text(errors="replace"), end="")
         before_after = {name: sha(path) for name, path in paths.items()} == hashes
@@ -242,7 +283,8 @@ def main():
         return {"equivalent": 0, "control-red": 1, "inset-red": 1, "invalid": 2}[receipt["verdict"]]
     finally:
         (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-        print(json.dumps({key: receipt[key] for key in ("source", "compilerExit", "verdict", "animationQualified")}))
+        keys = ("source", "compilerExit", "verdict", "animationQualified", "heldComparison")
+        print(json.dumps({key: receipt[key] for key in keys if key in receipt}))
 
 
 if __name__ == "__main__":

@@ -284,20 +284,35 @@ private struct ScrollReset: Codable {
     private let permissionBefore = CGPreflightScreenCaptureAccess()
     private let pid = ProcessInfo.processInfo.processIdentifier
     private var eventNumber = 0
+#if ALCOVE_INSET_HELD_STEPS
+    private let heldMode = HeldMode(rawValue: ProcessInfo.processInfo.environment["ALCOVE_INSETS_HELD_MODE"] ?? "")
+    private let heldHost = NSView()
+    private let heldLeft = NSView()
+    private let heldTop = NSView()
+    private let heldPulse = NSView()
+#endif
 
     init(output: URL) {
         self.output = output
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+#if ALCOVE_INSET_HELD_STEPS
+        web = HeldWebView(frame: .zero, configuration: configuration)
+#else
         web = WKWebView(frame: .zero, configuration: configuration)
+#endif
         window.isReleasedWhenClosed = false
         window.hasShadow = false
         window.backgroundColor = .black
         window.contentView = root
+#if ALCOVE_INSET_HELD_STEPS
+        configureHeldWindow()
+#else
         root.addSubview(web)
         root.addSubview(left)
         root.addSubview(top)
         apply(Viewport.cases[0], mode: "frame")
+#endif
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -309,6 +324,10 @@ private struct ScrollReset: Codable {
         if web.frame != nextFrame { web.frame = nextFrame }
         web.obscuredContentInsets = NSEdgeInsets(top: fixed ? Double(viewport.top) : 0,
                                                 left: fixed ? Double(viewport.left) : 0, bottom: 0, right: 0)
+        placeCovers(at: viewport)
+    }
+
+    private func placeCovers(at viewport: Viewport) {
         left.frame = NSRect(x: Viewport.margin, y: Viewport.margin,
                             width: viewport.left, height: Viewport.height - 2 * Viewport.margin)
         top.frame = NSRect(x: viewport.x, y: Viewport.height - Viewport.margin - viewport.top,
@@ -575,7 +594,14 @@ private struct ScrollReset: Codable {
     }
 
     func run() async throws -> Int32 {
+#if ALCOVE_INSET_HELD_STEPS
+        let resourceDirectory = output.deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: resourceDirectory.appendingPathComponent("page.html"), encoding: .utf8)
+        let page = source + heldMarkup
+        let markerLoadRequested = heldHostTime()
+#else
         let page = try String(contentsOf: output.deletingLastPathComponent().appendingPathComponent("page.html"), encoding: .utf8)
+#endif
         web.loadHTMLString(page, baseURL: nil)
         let deadline = ContinuousClock.now.advanced(by: .seconds(8))
         while ContinuousClock.now < deadline {
@@ -585,6 +611,9 @@ private struct ScrollReset: Codable {
         _ = try await web.evaluateJavaScript("document.querySelector('#draft').value='\(dirtyDraft)';true")
         let token = try await inputState().token
         guard !token.isEmpty, web.pageZoom == 1, web.magnification == 1 else { throw Failure.document }
+#if ALCOVE_INSET_HELD_STEPS
+        return try await runHeld(token: token, markerLoadRequested: markerLoadRequested)
+#else
 
         var observations: [Observation] = []
         var pairs: [Pair] = []
@@ -634,6 +663,7 @@ private struct ScrollReset: Codable {
         try write(report, name: "summary.json")
         print("INSETS_STABLE_PREFLIGHT pairs=\(pairs.count) passing=\(pairs.filter(\.passed).count) animationQualified=false")
         return equivalent ? 0 : 1
+#endif
     }
 
     func finish(code: Int32) -> Never {
@@ -641,6 +671,247 @@ private struct ScrollReset: Codable {
         exit(code)
     }
 }
+
+#if ALCOVE_INSET_HELD_STEPS
+private extension Probe {
+    static let heldViewports = [
+        Viewport(name: "pinned", left: 260, top: 0),
+        Viewport(name: "width", left: 130, top: 0),
+        Viewport(name: "height", left: 130, top: 16),
+        Viewport(name: "height-reverse", left: 130, top: 0),
+        Viewport(name: "width-reverse", left: 260, top: 0)
+    ]
+
+    struct Pose: Codable, Equatable {
+        let webLocal: CGRect
+        let webGlobal: CGRect
+        let webVisible: CGRect
+        let webBounds: CGRect
+        let publicViewport: CGRect
+        let hostFrame: CGRect
+        let hostBounds: CGRect
+        let hostGlobal: CGRect
+        let hostVisible: CGRect
+        let clip: Bool
+        let autoresizingMask: UInt
+        let insets: [CGFloat]
+        let coverRects: [CGRect]
+    }
+
+    struct Step: Codable {
+        let viewport: Viewport
+        let started: Double
+        let completed: Double
+        let insetWrite: [Double]?
+        let pulses: [Double]
+        let ended: Double
+        let before: Pose
+        let after: Pose
+        let stable: Pose
+    }
+
+    struct PaintedFrame: Codable {
+        let file: String
+        let sha256: String
+        let pts: Double
+        let callback: Double
+        let pixels: HeldPixels
+    }
+
+    struct DOM: Codable {
+        struct Row: Codable {
+            let started: Double
+            let finished: Double
+            let inner: [Int]
+            let client: [Int]
+            let visual: [Double]
+            let scroll: [Double]
+            let token: String
+            let draft: String
+        }
+        let now: Double
+        let dropped: Int
+        let rows: [Row]
+    }
+
+    func configureHeldWindow() {
+        heldHost.clipsToBounds = true
+        heldHost.autoresizesSubviews = false
+        web.autoresizingMask = []
+        root.addSubview(heldHost)
+        heldHost.addSubview(web)
+        for sibling in [left, top, heldLeft, heldTop, heldPulse] { root.addSubview(sibling) }
+        HeldPalette.paint(heldLeft, HeldPalette.nativeLeft)
+        HeldPalette.paint(heldTop, HeldPalette.nativeTop)
+        heldPulse.frame = CGRect(x: 500, y: Viewport.height - 8, width: 14, height: 7)
+        let pinned = Self.heldViewports[0]
+        heldHost.frame = heldMode == .coupled ? pinned.frame : Viewport.union.frame
+        web.frame = CGRect(origin: heldHost.convert(Viewport.union.frame.origin, from: nil), size: Viewport.union.frame.size)
+        _ = applyHeld(pinned)
+    }
+
+    func applyHeld(_ viewport: Viewport) -> [Double]? {
+        if heldMode == .coupled {
+            if heldHost.frame != viewport.frame { heldHost.frame = viewport.frame }
+            let origin = heldHost.convert(Viewport.union.frame.origin, from: nil)
+            if web.frame.origin != origin { web.setFrameOrigin(origin) }
+        }
+        let insets = web.obscuredContentInsets
+        var write: [Double]?
+        if insets.top != CGFloat(viewport.top) || insets.left != CGFloat(viewport.left) {
+            // The held positions are integer points and exactly binary32 representable.
+            let start = heldHostTime()
+            web.obscuredContentInsets = NSEdgeInsets(top: CGFloat(viewport.top), left: CGFloat(viewport.left), bottom: 0, right: 0)
+            write = [start, heldHostTime()]
+        }
+        placeCovers(at: viewport)
+        heldLeft.frame = CGRect(x: viewport.x - 4, y: Viewport.height - 342, width: 4, height: 18)
+        heldTop.frame = CGRect(x: 910, y: Viewport.height - viewport.y, width: 28, height: 4)
+        return write
+    }
+
+    func heldPose() -> Pose {
+        let insets = web.obscuredContentInsets
+        let bounds = web.bounds
+        let aperture = CGRect(x: bounds.minX + insets.left, y: bounds.minY + (web.isFlipped ? insets.top : insets.bottom),
+                              width: bounds.width - insets.left - insets.right,
+                              height: bounds.height - insets.top - insets.bottom)
+        return Pose(webLocal: web.frame, webGlobal: web.convert(web.bounds, to: nil),
+                    webVisible: web.convert(web.visibleRect, to: nil), webBounds: web.bounds,
+                    publicViewport: web.convert(aperture, to: nil),
+                    hostFrame: heldHost.frame, hostBounds: heldHost.bounds,
+                    hostGlobal: heldHost.convert(heldHost.bounds, to: nil),
+                    hostVisible: heldHost.convert(heldHost.visibleRect, to: nil),
+                    clip: heldHost.clipsToBounds, autoresizingMask: web.autoresizingMask.rawValue,
+                    insets: [insets.top, insets.left, insets.bottom, insets.right],
+                    coverRects: [left.frame, top.frame, heldLeft.frame, heldTop.frame])
+    }
+
+    func heldOwned(frame: CGRect, screen: NSScreen?, scale: CGFloat, windowID: Int) -> Bool {
+        window.contentView === root && window.isVisible && window.isKeyWindow && window.windowNumber == windowID &&
+            window.frame == frame && window.screen === screen && window.backingScaleFactor == scale &&
+            root.frame.size == frame.size && web.window === window && heldHost.superview === root &&
+            web.superview === heldHost && heldHost.subviews.count == 1 &&
+            !web.configuration.websiteDataStore.isPersistent && web.pageZoom == 1 && web.magnification == 1 &&
+            CGPreflightScreenCaptureAccess() == permissionBefore
+    }
+
+    func runHeld(token: String, markerLoadRequested: Double) async throws -> Int32 {
+        guard let heldMode, let observedWeb = web as? HeldWebView else { throw Failure.ownership }
+        let frame = window.frame, screen = window.screen, scale = window.backingScaleFactor, windowID = window.windowNumber
+        guard heldOwned(frame: frame, screen: screen, scale: scale, windowID: windowID) else { throw Failure.ownership }
+        let installStart = heldHostTime()
+        let installNow = try await read("JSON.stringify(performance.now())", as: Double.self)
+        let installEnd = heldHostTime()
+        let capture = HeldCapture(width: Viewport.width, height: Viewport.height)
+        let configuration = SCStreamConfiguration()
+        configuration.width = Viewport.width
+        configuration.height = Viewport.height
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.colorSpaceName = CGColorSpace.sRGB
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        let owned = try await ownWindow()
+        let filter = SCContentFilter(desktopIndependentWindow: owned)
+        let stream = SCStream(filter: filter, configuration: configuration, delegate: capture)
+        try stream.addStreamOutput(capture, type: .screen, sampleHandlerQueue: capture.queue)
+        try await stream.startCapture()
+        var steps: [Step] = []
+        var ownershipValid = true
+        var nativeError: String?
+        do {
+            for (index, viewport) in Self.heldViewports.enumerated() {
+                guard heldOwned(frame: frame, screen: screen, scale: scale, windowID: windowID) else {
+                    ownershipValid = false
+                    break
+                }
+                let before = heldPose()
+                let started = heldHostTime()
+                let insetWrite = index == 0 ? nil : applyHeld(viewport)
+                let completed = heldHostTime(), after = heldPose()
+                guard heldOwned(frame: frame, screen: screen, scale: scale, windowID: windowID) else {
+                    ownershipValid = false
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(550))
+                var pulses: [Double] = []
+                for color in HeldPalette.pulses {
+                    pulses.append(heldHostTime())
+                    HeldPalette.paint(heldPulse, color)
+                    try await Task.sleep(for: .milliseconds(120))
+                }
+                steps.append(Step(viewport: viewport, started: started, completed: completed, insetWrite: insetWrite, pulses: pulses,
+                                  ended: heldHostTime(), before: before, after: after, stable: heldPose()))
+                ownershipValid = heldOwned(frame: frame, screen: screen, scale: scale, windowID: windowID)
+                if !ownershipValid { break }
+            }
+            try await stream.stopCapture()
+        } catch {
+            try? await stream.stopCapture()
+            nativeError = String(describing: error)
+        }
+        let collected = capture.result()
+        let collectStart = heldHostTime()
+        let document = try? await read("""
+            cancelAnimationFrame(heldRAF);
+            JSON.stringify({now:performance.now(),dropped:heldDropped,rows:heldSamples})
+            """, as: DOM.self)
+        let collectEnd = heldHostTime()
+        let identity = try? await inputState()
+        var frames: [PaintedFrame] = []
+        for (index, sample) in collected.frames.enumerated() {
+            guard let image = sample.image(width: Viewport.width, height: Viewport.height) else { throw Failure.capture }
+            let name = String(format: "held-%03d.png", index)
+            let saved = try saveImage(image, name: name)
+            frames.append(PaintedFrame(file: name, sha256: saved.hash, pts: sample.pts, callback: sample.callback,
+                                       pixels: HeldPixels(saved.bitmap)))
+        }
+        struct Report: Encodable {
+            let mode: HeldMode
+            let ownedProcessID: Int32
+            let ownedWindowID: Int
+            let contentScope: String
+            let backingScale: CGFloat
+            let windowRect: CGRect
+            let captureWindowRect: CGRect
+            let ownershipValid: Bool
+            let screenRecordingStateUnchanged: Bool
+            let token: String
+            let markerLoadRequested: Double
+            let sameDocumentAndDraft: Bool
+            let installClock: [Double]
+            let collectClock: [Double]
+            let steps: [Step]
+            let frames: [PaintedFrame]
+            let invalidComplete: Int
+            let setters: [HeldWebView.Write]
+            let droppedSetters: Int
+            let otherStatuses: [Int: Int]
+            let streamErrors: [String]
+            let document: DOM?
+            let nativeError: String?
+            let permissionsRequested = false
+            let animationQualified = false
+            let scope = "controlled AppKit isolation"
+        }
+        try write(Report(mode: heldMode, ownedProcessID: pid, ownedWindowID: windowID, contentScope: captureScope,
+                         backingScale: scale, windowRect: frame, captureWindowRect: owned.frame,
+                         ownershipValid: ownershipValid && heldOwned(frame: frame, screen: screen, scale: scale, windowID: windowID),
+                         screenRecordingStateUnchanged: CGPreflightScreenCaptureAccess() == permissionBefore,
+                         token: token, markerLoadRequested: markerLoadRequested,
+                         sameDocumentAndDraft: identity?.token == token && identity?.draft == dirtyDraft,
+                         installClock: [installStart, installNow, installEnd], collectClock: [collectStart, document?.now ?? -1, collectEnd],
+                         steps: steps, frames: frames, invalidComplete: collected.invalidComplete,
+                         setters: observedWeb.writes, droppedSetters: observedWeb.droppedWrites,
+                         otherStatuses: collected.otherStatuses, streamErrors: collected.errors, document: document,
+                         nativeError: nativeError),
+                  name: "held.json")
+        print("INSETS_HELD \(heldMode.rawValue) steps=\(steps.count) frames=\(frames.count) animationQualified=false")
+        return 0
+    }
+}
+#endif
 
 @main private struct Main {
     @MainActor static func main() {
@@ -650,6 +921,12 @@ private struct ScrollReset: Codable {
             print("Refusing GUI execution outside the qualified disposable runner")
             exit(78)
         }
+#if ALCOVE_INSET_HELD_STEPS
+        guard HeldMode(rawValue: ProcessInfo.processInfo.environment["ALCOVE_INSETS_HELD_MODE"] ?? "") != nil else {
+            print("Refusing an unspecified held-step mode")
+            exit(78)
+        }
+#endif
         NSApplication.shared.setActivationPolicy(.regular)
         let probe = Probe(output: URL(fileURLWithPath: location, isDirectory: true))
         Task { @MainActor in
