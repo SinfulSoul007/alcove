@@ -49,6 +49,10 @@ PGO_STORED_SHA256 = 'edd6ba4facde2cf6944d7ed4a7f7851d370b0ebaed131f7f1a70816bf72
 PGO_DECODED_BYTES = 318_905_408
 PGO_DECODED_SHA256 = '7e57c60838e577ccf1e27993bfc320844892b1f990499342d36a22471b34ce2c'
 PATCHES = ('alcove-safe-storage-namespace.patch', 'extension-grant-eligibility.patch', 'pre-start-engine-identity.patch')
+HELIUM_BEHAVIOR_PAGE = 'chrome/browser/resources/settings/appearance_page/appearance_behavior_page.html'
+HELIUM_BEHAVIOR_PATCH_SHA256 = '265e8daea7621ef87e6c1f6cbbbc3878b375a00c74f3c88fce22946ca3105dfd'
+HELIUM_BEHAVIOR_BASE_SHA256 = '2e7f77bcd273dd96351560829bd1403b32e2156fbf27d767e245f463ef22f7ff'
+HELIUM_BEHAVIOR_POST_SHA256 = '235a0ff6aac05ca4adf4166d41ecace5361aefe9dee86bd04b25f3c306fc2a84'
 GIB = 1 << 30
 INITIAL_FREE = 64 * GIB
 DISK_RESERVE = 4 * GIB
@@ -469,6 +473,34 @@ class Builder:
         require(self.quick(GIT,'rev-parse','HEAD',cwd=self.src)==CHROMIUM_COMMIT
                 and digest(self.src/'DEPS')==DEPS_SHA, 'Chromium source or its DEPS changed during provisioning')
 
+    def ensure_helium_behavior_patch(self):
+        # The pinned series live apply can mistake this deletion-only patch for
+        # an applied patch when BSD patch's fuzzy reverse probe succeeds. Repair
+        # only the authenticated file before the full ordered-series check.
+        patch = self.ardia/'engine/patches/chromium-helium-behavior-switches-off.patch'
+        page = self.src/HELIUM_BEHAVIOR_PAGE
+        captured = self.build/'series-base'/HELIUM_BEHAVIOR_PAGE
+        inputs = {'patchSHA256': patch, 'capturedSHA256': captured, 'beforeSHA256': page}
+        proof = {key: digest(path) if path.is_file() and not path.is_symlink() else None
+                 for key,path in inputs.items()}
+        proof.update(path=HELIUM_BEHAVIOR_PAGE, afterSHA256=proof['beforeSHA256'], mode='refused')
+        self.record['heliumBehaviorPatch'] = proof
+        self.save()
+        require(proof['patchSHA256']==HELIUM_BEHAVIOR_PATCH_SHA256, 'Unexpected Helium behavior patch bytes')
+        require(proof['capturedSHA256']==HELIUM_BEHAVIOR_BASE_SHA256, 'Unexpected Helium behavior capture bytes')
+        require(proof['beforeSHA256'] in (HELIUM_BEHAVIOR_BASE_SHA256,HELIUM_BEHAVIOR_POST_SHA256),
+                'Unexpected live Helium behavior page')
+        if proof['beforeSHA256']==HELIUM_BEHAVIOR_BASE_SHA256:
+            self.run('04-ensure-helium-behavior-patch',(GIT,'apply','--whitespace=error',patch),
+                     cwd=self.src,locked=True)
+            proof['afterSHA256'] = digest(page)
+            self.save()
+            require(proof['afterSHA256']==HELIUM_BEHAVIOR_POST_SHA256, 'Unexpected Helium behavior patch postimage')
+            proof['mode'] = 'strict-forward'
+        else:
+            proof['mode'] = 'already-correct'
+        self.save()
+
     def generate(self):
         build_scripts = self.ardia/'engine/patches/build'
         scripts = self.ardia/'scripts/engine'
@@ -482,6 +514,7 @@ class Builder:
                  '--platform','mac','--cpu','arm64'),locked=True)
         self.retain(self.build/'series-base/.ardia-capture.json',self.evidence/'helium-capture.json')
         self.run('04-apply-ordered-series',(build_scripts/'04-series.sh','--apply'),locked=True)
+        self.ensure_helium_behavior_patch()
         self.run('04-check-ordered-series',(sys.executable,self.ardia/'engine/patches/series.py','check',
                  '--platform','mac','--cpu','arm64'),locked=True)
         for layer in ('chromium','ardiacore'):

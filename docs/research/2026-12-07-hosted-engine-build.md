@@ -43,9 +43,36 @@ offline regression tests cover decoded acceptance, compressed/wrong-length/
 same-size-changed input, missing input and changed markers. Existing unittest
 discovery includes them.
 
-The [corrected full build](https://github.com/SinfulSoul007/alcove/actions/runs/47801936038)
-was dispatched at `750c597`. Its result must be read from the run and retained
-artifacts; launching it is not evidence of a successful framework build.
+The second full run at `750c5972f97b908016110535c2ebe9d538b31547` matched
+the decoded PGO size and SHA-256. All 22 recorded setup commands succeeded.
+Helium applied 371 patches without fuzz, then stopped during domain substitution.
+The suffixless cache filename selected plain tar mode, which rejected the
+`compresslevel` passed by the pinned Helium script. The original evidence ZIP
+and 980 tracked files before and after matched their expected identities.
+[Second full run](https://github.com/SinfulSoul007/alcove/actions/runs/47801936038)
+
+The third full run at `b1f91aaacb1fb25ace6891911cee479bef0f44d9` gave the
+cache a `.tar.gz` suffix. The decoded PGO check passed again, and Helium,
+post-Helium base capture and both ordered engine layers completed. The next
+command, `04-check-ordered-series`, reported one replay mismatch across 95
+steps and 317 paths in
+`chrome/browser/resources/settings/appearance_page/appearance_behavior_page.html`.
+The original logs identify the path. They contain neither compared file.
+The original 146,311-byte ZIP (artifact 16055941255) matched GitHub's SHA-256
+`38376866b58787e1204a369a2713bc5fcb9e4bc47328ef1147ef84ca168b0d09`, and all
+981 tracked inputs matched Git before and after. Of 26 recorded commands, 25
+exited successfully and the replay check exited 1. GN generation, compilation
+and linking did not start. No framework artifact was uploaded.
+[Third full run](https://github.com/SinfulSoul007/alcove/actions/runs/47806918849)
+
+The prior apply log marked the settings patch as already applied. On the exact
+captured base, BSD `patch` accepted a fuzzy reverse dry run while Git rejected
+the reverse and applied the stock patch strictly. The driver now records the
+patch, captured base and live file hashes. It applies the stock patch only to
+the exact known base and checks the expected postimage. It leaves an exact
+postimage intact and refuses any unexpected input. The full ordered replay
+still runs and must pass. Three owned-input tests passed. Native build
+qualification remains open.
 
 The manual `engine-source-build` suite in the existing CI workflow uses a fresh
 standard hosted Mac. It checks the actual OS, architecture, SDK, disk budget
@@ -87,3 +114,12 @@ arbitrary extensions, sidebar pixels, installed distribution and updates need
 their own native evidence. The public download remains the WebKit preview.
 The [browser checkpoint](2026-12-07-engine-identity-and-pane-focus.md) records
 the currently verified app and native-control behavior.
+
+The corrected direct Library fixture passed 13/17 with the guard removed and
+17/17 with it enabled. Both runs exercised the same visible AppKit Library
+action and production BrowserStore against a controlled Chromium page boundary.
+Without the guard the button consumed the archive and inserted a Quick record
+in both the live and saved documents. The ciphertext changed. The guarded
+action displayed the refusal and preserved the records and exact ciphertext.
+[Guard removed](https://github.com/SinfulSoul007/alcove/actions/runs/47812133212) ·
+[Guard enabled](https://github.com/SinfulSoul007/alcove/actions/runs/47810683797)
