@@ -36,6 +36,7 @@ import BrowserCore
         let sources=NSStackView();sources.orientation = .horizontal;sources.spacing=8
         sources.addArrangedSubview(NSTextField(labelWithString:"Source:"));sources.addArrangedSubview(sourcePicker)
         sourcePicker.target=self;sourcePicker.action=#selector(sourceChanged)
+        sourcePicker.setAccessibilityRole(.popUpButton)
         sourcePicker.setAccessibilityLabel("Cast source");sourcePicker.setAccessibilityIdentifier("alcove.cast.source")
         content.addArrangedSubview(sources)
         message.font = .systemFont(ofSize:12);message.textColor = .secondaryLabelColor
@@ -55,7 +56,8 @@ import BrowserCore
         let column=NSTableColumn(identifier:NSUserInterfaceItemIdentifier(id));column.title=title;column.width=width;return column
     }
     private func configure(_ button:NSButton,title:String,identifier:String,selector:Selector) {
-        button.title=title;button.bezelStyle = .rounded;button.target=self;button.action=selector
+        button.title=title;button.setButtonType(.momentaryPushIn);button.bezelStyle = .rounded
+        button.target=self;button.action=selector;button.setAccessibilityRole(.button)
         button.setAccessibilityIdentifier(identifier);button.setAccessibilityLabel(title)
     }
     func apply(_ state:EngineCastDialogViewState) {
