@@ -74,6 +74,28 @@ postimage intact and refuses any unexpected input. The full ordered replay
 still runs and must pass. Three owned-input tests passed. Native build
 qualification remains open.
 
+The fourth full run at `aedfc3f2165952421cce1451859cd7a43a2aa251` applied
+the strict repair. The full replay matched all 317 paths across 95 ordered
+steps. Both individual engine layers passed their checks. Of 30 recorded
+commands, 29 exited successfully. The release GN wrapper exited 1 because
+`python3_bin_reldir.txt` was missing. Effective GN validation, compilation
+and linking did not run. The original evidence ZIP (artifact 16058078171,
+147,346 bytes) matched GitHub's SHA-256
+`dd4d3802f963091e919703eb64d61198490698d99da4d54c06c8e9d1162b7fc5`,
+and all 981 tracked files matched Git before and after. The job uploaded
+only evidence. [Fourth full run](https://github.com/SinfulSoul007/alcove/actions/runs/47813393094)
+
+With depot_tools automatic updates disabled, the pinned `gclient` wrapper
+uses `vpython3`. The pinned GN and autoninja wrappers use a separate interpreter
+launcher that reads the missing marker. The driver correction provisions the
+pinned ARM64 CPython 3.11.8 package from the depot_tools bootstrap manifest in
+the owned checkout. It verifies the installed CIPD instance and ARM64 client
+before writing the marker exclusively, then probes the exact interpreter and
+GN. It preserves the existing PGO, patch replay, toolchain and compilation
+gates. Four isolated bootstrap tests and three existing PGO tests passed.
+Hosted provisioning and GN results remain pending.
+[Pinned depot_tools source](https://chromium.googlesource.com/chromium/tools/depot_tools/+/d18cd705fdb3541d6ff3dd5202c1e0b30f7383fc/)
+
 The manual `engine-source-build` suite in the existing CI workflow uses a fresh
 standard hosted Mac. It checks the actual OS, architecture, SDK, disk budget
 and Metal toolchain on that run, then acquires the exact Chromium, Ardia,

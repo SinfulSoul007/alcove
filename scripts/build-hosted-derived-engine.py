@@ -27,6 +27,19 @@ CHROMIUM_URL = 'https://chromium.googlesource.com/chromium/src.git'
 DEPS_SHA = 'db3d3a3f508dd4210446814aa977d6ef9e4a046194b04a94ad6a0d3ea5f39017'
 DEPOT_COMMIT = 'd18cd705fdb3541d6ff3dd5202c1e0b30f7383fc'
 DEPOT_TREE = '1581b48144e47def98f21fb8027ee7f2919b8b66'
+# Exact d18cd705 bootstrap/manifest.txt plus its resolved mac-arm64 version.
+DEPOT_PYTHON_PACKAGE = 'infra/3pp/tools/cpython3/mac-arm64'
+DEPOT_PYTHON_INSTANCE = 'dl9bUIZGl7f8pb51Mu3HiNfyngIPmCaS-aoII_eAklUC'
+DEPOT_PYTHON_BOOTSTRAP = 'bootstrap-2@3.11.8.chromium.35_bin'
+DEPOT_CIPD_ARM_SHA256 = 'c94d10dc389f673a20949d5189253171cb5b4c8304551bea9b878724198393ee'
+DEPOT_BOOTSTRAP_INPUTS = {
+    'bootstrap/manifest.txt': '43c2e05335e57b031b8e908492ec57cd15f95bac3ee4832158fb7274b3e9b2a3',
+    'bootstrap/manifest.versions': '586b796554b96714ce6a781cb6500a3311f62d092ca350cbf43939cdc1e2a3e3',
+    'python-bin/python3': '21060d3e7a5a32f3e316ce80e65eebc69ea7d77c9cc6250699fd17c8f3c32820',
+    'cipd': 'f64569f1bf5a3978724af8901af51b6462e4e8a64510b405e66c9dce3f1b55bc',
+    'cipd_client_version': 'cbab09df049517ad7b30f913b7d0a9a874fc05de0bdc04705729d32eea62bf2b',
+    'cipd_client_version.digests': 'ecb176103973d19929c9ac8b7c63fcc2d03f7efebd74d19bb277d642a1c249ca',
+}
 # Immobilize the public Ardia latest resolution from the source preflight.
 SISO_INSTANCE = 'i1RV4fe2DNLszZ8Hm_4TstFisVmEMrE53mzWvccP_1IC'
 HELIUM = (
@@ -402,6 +415,70 @@ class Builder:
         require(path.is_file() and 0<path.stat().st_size<=limit, f'Missing or oversized evidence: {path.name}')
         shutil.copyfile(path,destination)
 
+    def check_depot_checkout(self):
+        require(self.quick(GIT,'rev-parse','HEAD',cwd=self.depot)==DEPOT_COMMIT and
+                self.quick(GIT,'rev-parse','HEAD^{tree}',cwd=self.depot)==DEPOT_TREE and
+                not self.quick(GIT,'status','--porcelain','--untracked-files=no',cwd=self.depot),
+                'depot_tools checkout updated or changed during dependency provisioning')
+
+    def bootstrap_depot_python(self):
+        # With DEPOT_TOOLS_UPDATE=0, gclient provisions vpython3 but does not
+        # initialize the separate python-bin launcher used by gn and autoninja.
+        self.record['status'] = '01-bootstrap-depot-python'
+        self.check_depot_checkout()
+        inputs = {name: digest(self.depot/name) for name in DEPOT_BOOTSTRAP_INPUTS}
+        require(inputs==DEPOT_BOOTSTRAP_INPUTS, 'Pinned depot_tools Python input differs')
+        bootstrap = self.depot/DEPOT_PYTHON_BOOTSTRAP
+        marker = self.depot/'python3_bin_reldir.txt'
+        require(not bootstrap.exists() and not bootstrap.is_symlink() and not marker.exists() and not marker.is_symlink(),
+                'Require a fresh owned depot_tools Python installation')
+        expected = {'package': DEPOT_PYTHON_PACKAGE, 'instance_id': DEPOT_PYTHON_INSTANCE}
+        relative = Path(DEPOT_PYTHON_BOOTSTRAP)/'python3/bin'
+        proof = {'expectedPackage': expected, 'inputSHA256': inputs, 'expectedMarker': relative.as_posix(),
+                 'expectedCIPDClientSHA256': DEPOT_CIPD_ARM_SHA256}
+        self.record['depotPython'] = proof
+        self.save()
+
+        cipd = self.depot/'cipd'
+        # Follow the pinned bootstrap_python3 package install without its
+        # bootstrap.py cleanup of retired caches outside this checkout.
+        self.run('01-bootstrap-depot-python',(cipd,'ensure','-log-level','warning',
+                 '-ensure-file','bootstrap/manifest.txt','-root',bootstrap),
+                 cwd=self.depot,locked=True,timeout=600)
+        client = self.depot/'.cipd_client'
+        proof['observedCIPDClientSHA256'] = digest(client) if client.is_file() and not client.is_symlink() else None
+        self.save()
+        require(proof['observedCIPDClientSHA256']==DEPOT_CIPD_ARM_SHA256, 'Depot Python CIPD client differs from its ARM64 pin')
+
+        inventory = self.evidence/'depot-python-installed.json'
+        self.run('01-query-depot-python-pin',(cipd,'installed','-root',bootstrap,'-json-output',inventory),
+                 cwd=self.depot,locked=True,timeout=45)
+        require(0<inventory.stat().st_size<=64*1024, 'Invalid depot Python CIPD inventory size')
+        packages = [row for package_set in json.loads(inventory.read_text())['result'].values() for row in package_set]
+        proof['observedPackage'] = packages[0] if len(packages)==1 else packages
+        self.save()
+        require(packages==[{'package': DEPOT_PYTHON_PACKAGE, 'pin': expected}],
+                'Unexpected installed Python package or CIPD instance')
+        interpreter = (self.depot/relative/'python3').resolve(strict=True)
+        require(bootstrap.resolve(strict=True)==bootstrap and interpreter.is_relative_to(bootstrap)
+                and interpreter.is_file() and interpreter.stat().st_uid==os.geteuid() and os.access(interpreter,os.X_OK),
+                'Depot Python interpreter is outside its owned CIPD directory or is unusable')
+        self.check_depot_checkout()
+        # Match the upstream marker precisely, after the pinned interpreter
+        # exists. Exclusive creation preserves any unexpected entry for review.
+        with marker.open('x',encoding='utf-8') as stream:
+            stream.write(relative.as_posix())
+        proof.update(marker=marker.read_text(), markerSHA256=digest(marker), interpreterSHA256=digest(interpreter))
+        self.save()
+        probe = ('import json, pathlib, platform, sys; '
+                 'print(json.dumps(dict(executable=str(pathlib.Path(sys.executable).resolve()), '
+                 'architecture=platform.machine(), version=list(sys.version_info[:3]))))')
+        actual = json.loads(self.quick(str(self.depot/'python-bin/python3'),'-c',probe,cwd=self.depot))
+        proof['launcher'] = actual
+        self.save()
+        require(actual=={'executable': str(interpreter), 'architecture': 'arm64', 'version': [3,11,8]},
+                'Depot Python launcher did not use the approved ARM64 interpreter')
+
     def sync(self):
         # Fresh-tree equivalent of Ardia 01-sync.sh. Preserve its hook order and
         # custom variables, except freeze the source ref and resolved Siso
@@ -427,10 +504,7 @@ class Builder:
         self.check_chromium_source()
         self.run('01-run-hooks',(gclient,'runhooks'),cwd=self.checkout,locked=True)
         self.check_chromium_source()
-        require(self.quick(GIT,'rev-parse','HEAD',cwd=self.depot)==DEPOT_COMMIT and
-                self.quick(GIT,'rev-parse','HEAD^{tree}',cwd=self.depot)==DEPOT_TREE and
-                not self.quick(GIT,'status','--porcelain','--untracked-files=no',cwd=self.depot),
-                'depot_tools checkout updated or changed during dependency provisioning')
+        self.check_depot_checkout()
 
         deps = self.root/'dependency-revisions.json'
         self.run('01-resolve-actual-dependencies',(gclient,'revinfo','--actual','--output-json',deps),
@@ -684,7 +758,12 @@ def main():
         manifest,lock = package_manifest(REPOSITORY)
         builder.acquire(manifest)
         builder.patch(lock)
+        builder.bootstrap_depot_python()
         builder.sync()
+        builder.record['status'] = '01-probe-depot-gn'
+        builder.save()
+        builder.record['depotPython']['gnVersion'] = builder.quick(str(builder.depot/'gn'),'--version',cwd=builder.src)
+        builder.save()
         builder.generate()
         if args.phase=='full':
             builder.compile_framework()
