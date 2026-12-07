@@ -6,12 +6,42 @@ import WebKit
 /// Diagnostic-only layout of the real, mounted WebKit child.
 @available(macOS 26.0, *)
 @MainActor final class SidebarInsetMotionExperiment {
+    struct Insets: Encodable, Equatable {
+        let top: CGFloat
+        let left: CGFloat
+        let bottom: CGFloat
+        let right: CGFloat
+
+        init(_ insets: NSEdgeInsets) {
+            top = insets.top
+            left = insets.left
+            bottom = insets.bottom
+            right = insets.right
+        }
+    }
+
     struct Placement: Encodable {
         let hostTime: Double
         let logicalWindowRect: CGRect
         let webWindowRect: CGRect
         let leftInset: CGFloat
         let topInset: CGFloat
+        let transportInsets: Insets
+        let observedInsets: Insets
+    }
+
+    struct OverwrittenLayout: Encodable {
+        let hostTime: Double
+        let logicalBounds: CGRect
+        let logicalInsets: Insets
+        let transportInsets: Insets
+        let observedInsets: Insets
+        let expectedFrame: CGRect
+        let observedFrame: CGRect
+        let expectedAutoresizingMask: UInt
+        let observedAutoresizingMask: UInt
+        let expectedClipping: Bool
+        let observedClipping: Bool
     }
 
     struct Receipt: Encodable {
@@ -25,6 +55,7 @@ import WebKit
         let outcome: String?
         let settledWindowRect: CGRect?
         let nativeSizeChanges: Int
+        let overwrittenLayout: OverwrittenLayout?
 
         var completed: Bool {
             guard let settledWindowRect, let first = placements.first,
@@ -34,7 +65,8 @@ import WebKit
                 Set(placements.map { $0.logicalWindowRect.width.rounded() }).count >= 3 &&
                 placements.allSatisfy { placement in
                     let web = placement.webWindowRect, logical = placement.logicalWindowRect
-                    return web.size == fixedSize && abs(web.minX - first.webWindowRect.minX) < 0.000001 &&
+                    return placement.transportInsets == placement.observedInsets &&
+                        web.size == fixedSize && abs(web.minX - first.webWindowRect.minX) < 0.000001 &&
                         abs(web.minY - first.webWindowRect.minY) < 0.000001 && abs(web.maxX - logical.maxX) < 0.000001 &&
                         abs(web.minY - logical.minY) < 0.000001 &&
                         abs(logical.minX - web.minX - placement.leftInset) < 0.000001 &&
@@ -61,6 +93,7 @@ import WebKit
     private var outcome: String?
     private var settledWindowRect: CGRect?
     private var nativeSizeChanges = 0
+    private var overwrittenLayout: OverwrittenLayout?
     private var fitting = false
     private var stopping = false
 
@@ -120,24 +153,38 @@ import WebKit
 
         // Only switch to the fixed native size after the production host actually moves.
         if lastLogicalBounds == nil, logicalBounds == web.frame { return true }
-        guard web.autoresizingMask.isEmpty, host.clipsToBounds else { stop("fixed-layout-overwritten"); return false }
         let left = fixedSize.width - logicalBounds.width
         let top = fixedSize.height - logicalBounds.height
         let extended = CGRect(x: logicalBounds.maxX - fixedSize.width, y: logicalBounds.minY,
                               width: fixedSize.width, height: fixedSize.height)
-        let insets = NSEdgeInsets(top: top, left: left, bottom: 0, right: 0)
-        if logicalBounds == lastLogicalBounds {
-            guard web.frame == extended, NSEdgeInsetsEqual(web.obscuredContentInsets, insets) else {
-                stop("fixed-layout-overwritten"); return false
-            }
-            return true
+        // WebKit stores received insets as Float and widens the getter to CGFloat.
+        // Compare the transported values exactly and keep the logical offsets for geometry checks.
+        let insets = NSEdgeInsets(top: CGFloat(Float(top)), left: CGFloat(Float(left)), bottom: 0, right: 0)
+        let boundsUnchanged = logicalBounds == lastLogicalBounds
+        let observedMask = web.autoresizingMask
+        let observedClipping = host.clipsToBounds
+        let observedFrame = web.frame
+        let observedInsets = web.obscuredContentInsets
+        guard observedMask.isEmpty, observedClipping,
+              !boundsUnchanged || (observedFrame == extended && NSEdgeInsetsEqual(observedInsets, insets)) else {
+            overwrittenLayout = OverwrittenLayout(
+                hostTime: Self.hostTime(), logicalBounds: logicalBounds,
+                logicalInsets: Insets(NSEdgeInsets(top: top, left: left, bottom: 0, right: 0)),
+                transportInsets: Insets(insets), observedInsets: Insets(observedInsets),
+                expectedFrame: extended, observedFrame: observedFrame,
+                expectedAutoresizingMask: 0, observedAutoresizingMask: observedMask.rawValue,
+                expectedClipping: true, observedClipping: observedClipping
+            )
+            stop("fixed-layout-overwritten")
+            return false
         }
+        if boundsUnchanged { return true }
         lastLogicalBounds = logicalBounds
         stableTask?.cancel()
         stableTask = nil
         fitting = true
         defer { fitting = false }
-        if !NSEdgeInsetsEqual(web.obscuredContentInsets, insets) { web.obscuredContentInsets = insets }
+        if !NSEdgeInsetsEqual(observedInsets, insets) { web.obscuredContentInsets = insets }
         guard isCurrent(host, web) else { stop("placement-revoked"); return false }
         if web.frame != extended {
             if web.frame.size != extended.size { nativeSizeChanges += 1 }
@@ -147,7 +194,8 @@ import WebKit
         guard host.bounds == logicalBounds else { host.needsLayout = true; return true }
         if placements.count < 256 {
             placements.append(Placement(hostTime: Self.hostTime(), logicalWindowRect: host.convert(logicalBounds, to: nil),
-                                        webWindowRect: web.convert(web.bounds, to: nil), leftInset: left, topInset: top))
+                                        webWindowRect: web.convert(web.bounds, to: nil), leftInset: left, topInset: top,
+                                        transportInsets: Insets(insets), observedInsets: Insets(web.obscuredContentInsets)))
         } else { dropped += 1 }
 
         // The original spring can cross its target. Require the actual host rect
@@ -202,7 +250,8 @@ import WebKit
     func receipt() -> Receipt {
         Receipt(phase: phase, fixedSize: fixedSize, targetWidth: targetWidth, placements: placements,
                 dropped: dropped, started: started, finished: finished, outcome: outcome,
-                settledWindowRect: settledWindowRect, nativeSizeChanges: nativeSizeChanges)
+                settledWindowRect: settledWindowRect, nativeSizeChanges: nativeSizeChanges,
+                overwrittenLayout: overwrittenLayout)
     }
 }
 #endif
