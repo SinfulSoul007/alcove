@@ -37,7 +37,7 @@ private enum MotionFailure: Error { case missingWindow, timeout(String), missing
                               actualWidth: actual.width, actualHeight: actual.height))
     }
 
-    func write(to output: URL, pid: Int32, windowID: CGWindowID) throws {
+    func write(to output: URL, pid: Int32, windowID: CGWindowID, name: String = "native-frame-size.json") throws {
         struct Report: Encodable {
             let ownedProcessID: Int32
             let ownedWindowID: CGWindowID
@@ -48,7 +48,7 @@ private enum MotionFailure: Error { case missingWindow, timeout(String), missing
                             samples: samples.sorted { $0.startedHostTime < $1.startedHostTime })
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(report).write(to: output.appendingPathComponent("native-frame-size.json"), options: .atomic)
+        try encoder.encode(report).write(to: output.appendingPathComponent(name), options: .atomic)
     }
 }
 
@@ -107,6 +107,211 @@ private enum MotionFailure: Error { case missingWindow, timeout(String), missing
     }
 }
 
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+private final class PersistentMotionCapture: @unchecked Sendable {
+    private struct PixelRect: Encodable {
+        var left = -1, right = -1, top = -1, bottom = -1, count = 0
+
+        mutating func add(x: Int, y: Int) {
+            left = count == 0 ? x : min(left, x); right = max(right, x)
+            top = count == 0 ? y : min(top, y); bottom = max(bottom, y)
+            count += 1
+        }
+    }
+
+    private struct Frame: Encodable {
+        let phase: String
+        let presentationTime: Double
+        let width: Int
+        let height: Int
+        let legacyEdge: Int
+        let banner: PixelRect
+        let page: PixelRect
+        let anchors: [PixelRect]
+    }
+
+    private struct Retained {
+        let index: Int
+        let pixels: CVPixelBuffer
+    }
+
+    static let frameLimit = 900
+    static let imageLimit = 24
+    static let anchorInset = 12
+    static let anchorSize = 14
+    private let lock = NSLock()
+    private var frames: [Frame] = []
+    private var counts: [String: Int] = [:]
+    private var retained: [String: Retained] = [:]
+    private var loadRequested: Double?
+    private var dropped = 0
+    private var imageCopyFailures = 0
+    private var sawFirstMarker = false
+    private var scale = 0.6
+    private var rightInset = Double(anchorInset)
+    private var bottomInset = Double(anchorInset)
+
+    func configure(windowWidth: CGFloat, rightInset: Double?, bottomInset: Double?) {
+        lock.lock(); defer { lock.unlock() }
+        scale = 600 / windowWidth
+        if let rightInset { self.rightInset = rightInset }
+        if let bottomInset { self.bottomInset = bottomInset }
+    }
+
+    func omitComplete() {
+        lock.lock(); dropped += 1; lock.unlock()
+    }
+
+    func markLoadRequested(_ time: Double) {
+        lock.lock(); loadRequested = time; lock.unlock()
+    }
+
+    func hasBlank() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return retained["blank"] != nil
+    }
+
+    // Called on the serial capture queue while the SDK's BGRA buffer is locked.
+    // The native indigo notice spans the aperture independently of the page.
+    // Rulers avoid all three original scans used for legacy marker acceptance.
+    func scan(_ pixels: CVPixelBuffer, phase: String, time: Double, edge: Int, pageRight: Int, pageBottom: Int) {
+        lock.lock()
+        let load = loadRequested
+        lock.unlock()
+        let phase = load.map { time < $0 ? "before-load" : phase == "idle" ? "first-paint" : phase } ?? "before-load"
+        let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
+        let stride = CVPixelBufferGetBytesPerRow(pixels)
+        guard width > 0, height > 0, let base = CVPixelBufferGetBaseAddress(pixels)?.assumingMemoryBound(to: UInt8.self) else {
+            lock.lock(); dropped += 1; lock.unlock()
+            return
+        }
+        func pageColor(_ p: Int) -> Bool {
+            base[p + 1] > 170 && base[p + 2] < 80 && base[p] > 70 && base[p] < 160
+        }
+        func bannerColor(_ p: Int) -> Bool {
+            base[p] > 200 && base[p + 2] > 65 && base[p + 2] < 150 && base[p + 1] > 65 && base[p + 1] < 150
+        }
+        // Select the lowest near-full indigo row. The rounded outer corners
+        // and text inside the notice cannot define a competing wide aperture.
+        var banner = PixelRect()
+        for y in 5..<min(80, height) {
+            var row = PixelRect()
+            for x in 0..<width where bannerColor(y * stride + x * 4) { row.add(x: x, y: y) }
+            if row.count >= width / 2 && row.count * 10 >= (row.right - row.left + 1) * 9 { banner = row }
+        }
+        var page = PixelRect()
+        if edge >= 0 && pageRight >= edge && pageBottom >= 0 {
+            let column = (edge + pageRight) / 2
+            if let top = (0..<height).first(where: { pageColor($0 * stride + column * 4) }) {
+                page = PixelRect(left: edge, right: pageRight, top: top, bottom: pageBottom, count: 1)
+            }
+        }
+        var anchors = [PixelRect](repeating: PixelRect(), count: 4)
+        let split = height / 2
+        for y in (0..<height) where y < min(110, split) || y >= max(split, height - 64) {
+            for x in 0..<width {
+                let p = y * stride + x * 4
+                let b = base[p], g = base[p + 1], r = base[p + 2]
+                if y < split {
+                    if b > 220 && (100...152).contains(g) && r < 50 { anchors[0].add(x: x, y: y) }
+                    if r > 220 && g > 204 && b < 50 { anchors[1].add(x: x, y: y) }
+                } else {
+                    if r > 210 && g < 60 && b < 70 { anchors[2].add(x: x, y: y) }
+                    if b > 220 && g > 180 && r < 65 { anchors[3].add(x: x, y: y) }
+                }
+            }
+        }
+
+        lock.lock(); defer { lock.unlock() }
+        guard frames.count < Self.frameLimit else { dropped += 1; return }
+        let frame = Frame(phase: phase, presentationTime: time, width: width, height: height,
+                          legacyEdge: edge, banner: banner, page: page, anchors: anchors)
+        let index = frames.count
+        frames.append(frame)
+        let count = counts[phase, default: 0]
+        counts[phase] = count + 1
+        let marked = anchors.contains { $0.count >= 8 }
+        var category: String?
+        if phase == "before-load", page.count == 0, !marked { category = "blank" }
+        else if phase != "before-load", marked, !sawFirstMarker {
+            sawFirstMarker = true
+            category = "first-marker"
+        } else if ["pinned-start", "hiding", "showing"].contains(phase) {
+            if count == 0 { retain(phase + "-entry", pixels: pixels, index: index) }
+            retain(phase + "-latest", pixels: pixels, index: index, replace: true)
+            if !aligned(frame) && retained[phase + "-violation"] == nil { category = phase + "-violation" }
+            else if [3, 7, 15, 29].contains(count) { category = phase + "-\(count)" }
+        }
+        if let category { retain(category, pixels: pixels, index: index) }
+    }
+
+    private func aligned(_ frame: Frame) -> Bool {
+        let banner = frame.banner, page = frame.page
+        let bottom = frame.height - 1 - Int((8 * scale).rounded())
+        func near(_ first: Double, _ second: Double) -> Bool { abs(first - second) <= 2 }
+        guard banner.count > 0, page.count > 0, near(Double(page.left), Double(banner.left)),
+              near(Double(page.top), Double(banner.bottom + 1)), near(Double(page.right), Double(banner.right)),
+              near(Double(page.bottom), Double(bottom)) else { return false }
+        let inset = Double(Self.anchorInset) * scale, diameter = Double(Self.anchorSize) * scale
+        return frame.anchors.enumerated().allSatisfy { index, anchor in
+            let fromRight = index == 1 || index == 3, fromBottom = index >= 2
+            let x = fromRight ? Double(banner.right) - rightInset * scale : Double(banner.left) + inset
+            let y = fromBottom ? Double(bottom) - bottomInset * scale : Double(banner.bottom + 1) + inset
+            return Double(anchor.count) >= diameter * diameter * 0.55 &&
+                near(Double(fromRight ? anchor.right : anchor.left), x) && near(Double(fromBottom ? anchor.bottom : anchor.top), y) &&
+                near(Double(anchor.right - anchor.left + 1), diameter) && near(Double(anchor.bottom - anchor.top + 1), diameter)
+        }
+    }
+
+    // Keep the latest endpoint of each phase in one reusable owned buffer.
+    private func retain(_ category: String, pixels: CVPixelBuffer, index: Int, replace: Bool = false) {
+        var snapshot = retained[category]?.pixels
+        if snapshot != nil, !replace { return }
+        let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels)
+        if snapshot == nil {
+            guard retained.count < Self.imageLimit,
+                  CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &snapshot) == kCVReturnSuccess else {
+                imageCopyFailures += 1; return
+            }
+        }
+        guard let snapshot, CVPixelBufferGetWidth(snapshot) == width, CVPixelBufferGetHeight(snapshot) == height,
+              CVPixelBufferLockBaseAddress(snapshot, []) == kCVReturnSuccess else { imageCopyFailures += 1; return }
+        defer { CVPixelBufferUnlockBaseAddress(snapshot, []) }
+        guard let source = CVPixelBufferGetBaseAddress(pixels), let destination = CVPixelBufferGetBaseAddress(snapshot) else {
+            imageCopyFailures += 1; return
+        }
+        let incomingStride = CVPixelBufferGetBytesPerRow(pixels), outgoingStride = CVPixelBufferGetBytesPerRow(snapshot)
+        for row in 0..<height {
+            memcpy(destination.advanced(by: row * outgoingStride), source.advanced(by: row * incomingStride), width * 4)
+        }
+        retained[category] = Retained(index: index, pixels: snapshot)
+    }
+
+    func report(to output: URL, context: CIContext) throws -> [String: Any] {
+        lock.lock()
+        let frames = self.frames, retained = self.retained, dropped = self.dropped, imageCopyFailures = self.imageCopyFailures
+        lock.unlock()
+        var images: [[String: Any]] = []
+        for (category, sample) in retained.sorted(by: { $0.value.index < $1.value.index }) {
+            let image = CIImage(cvPixelBuffer: sample.pixels)
+            guard let cg = context.createCGImage(image, from: image.extent),
+                  let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) else {
+                throw MotionFailure.oracle("Companion PNG encoding failed for " + category)
+            }
+            let name = "persistent-\(category).png", frame = frames[sample.index]
+            try png.write(to: output.appendingPathComponent(name), options: .atomic)
+            images.append(["file": name, "category": category, "frameIndex": sample.index,
+                "presentationTime": frame.presentationTime,
+                "sha256": SHA256.hash(data: png).map { String(format: "%02x", $0) }.joined()])
+        }
+        return ["frameLimit": Self.frameLimit, "imageLimit": Self.imageLimit, "dropped": dropped,
+            "imageCopyFailures": imageCopyFailures, "frames": try JSONSerialization.jsonObject(with: JSONEncoder().encode(frames)),
+            "images": images]
+    }
+}
+
+#endif
+
 private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     struct Sample {
         let phase: String
@@ -130,16 +335,28 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var errors: [String] = []
     private var retained = 0
     private var frameObserver: (@Sendable (String, Double, Double) -> Void)?
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+    private let persistentCapture: PersistentMotionCapture?
+#endif
     private let streamTelemetryEnabled: Bool
     private static let sampleLimit = 600
     private var streamTelemetry: [SidebarRunLoopTelemetry.StreamFrame] = []
     private var omittedStreamFrames = 0
 
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+    init(streamTelemetryEnabled: Bool, persistentCapture: PersistentMotionCapture? = nil) {
+        self.persistentCapture = persistentCapture
+        self.streamTelemetryEnabled = streamTelemetryEnabled
+        super.init()
+        if streamTelemetryEnabled { streamTelemetry.reserveCapacity(Self.sampleLimit) }
+    }
+#else
     init(streamTelemetryEnabled: Bool) {
         self.streamTelemetryEnabled = streamTelemetryEnabled
         super.init()
         if streamTelemetryEnabled { streamTelemetry.reserveCapacity(Self.sampleLimit) }
     }
+#endif
 
     @MainActor func writeTelemetry(_ telemetry: SidebarRunLoopTelemetry, to output: URL, pid: Int32, windowID: CGWindowID) throws {
         lock.lock()
@@ -161,11 +378,21 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let entered = streamTelemetryEnabled ? SidebarRunLoopTelemetry.hostTime() : nil
         guard type == .screen, CMSampleBufferIsValid(buffer),
               let attachments = CMSampleBufferGetSampleAttachmentsArray(buffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
-              let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
-              let pixels = CMSampleBufferGetImageBuffer(buffer),
-              CVPixelBufferGetPixelFormatType(pixels) == kCVPixelFormatType_32BGRA else { return }
+              let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue else { return }
+        guard let pixels = CMSampleBufferGetImageBuffer(buffer),
+              CVPixelBufferGetPixelFormatType(pixels) == kCVPixelFormatType_32BGRA else {
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+            persistentCapture?.omitComplete()
+#endif
+            return
+        }
         let time = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(buffer))
-        guard time.isFinite, CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return }
+        guard time.isFinite, CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else {
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+            persistentCapture?.omitComplete()
+#endif
+            return
+        }
         lock.lock()
         // Label by presentation time, not delayed callback delivery time.
         let phase = phaseEvents.last(where: { $0.time <= time })?.name ?? "idle"
@@ -218,6 +445,13 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 }
             }
         }
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        persistentCapture?.scan(pixels, phase: phase, time: time, edge: edge, pageRight: pageRight, pageBottom: pageBottom)
+        if persistentCapture != nil, phase == "idle" {
+            CVPixelBufferUnlockBaseAddress(pixels, .readOnly)
+            return  // Before the legacy phase stamp, consume only companion capacity.
+        }
+#endif
         // Copy selected pixels into our own buffer. Retaining SCStream's pool
         // buffers across frames could itself stall the stream being measured.
         var snapshot: CVPixelBuffer?
@@ -266,7 +500,7 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
 @main struct SidebarMotionChecks {
     @MainActor static func main() {
-#if ALCOVE_SIDEBAR_INSET_MOTION
+#if ALCOVE_SIDEBAR_INSET_MOTION || ALCOVE_SIDEBAR_PERSISTENT_INSETS
         guard CaptureRuntime.qualified() else {
             print("Refusing the inset-motion diagnostic outside the qualified disposable runner")
             exit(78)
@@ -307,27 +541,139 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         for _ in 1...16 { _ = store.newTab(url: URL(string: "about:blank")!) }
         let id = store.newTab(url: URL(string: "about:blank")!), web = store.view(for: id)
         let app = AppDelegate(), owner = app.makeOwner(store)
+        let window: NSWindow
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        let persistentMode = ProcessInfo.processInfo.environment["ALCOVE_MOTION_PERSISTENT_VIEWPORT"]
+        let usePersistentComparison = persistentMode == "control" || persistentMode == "candidate"
+        let persistent = persistentMode == "candidate" ? SidebarPersistentInsetExperiment(store: store, tabID: id, web: web) : nil
+        let persistentCapture = usePersistentComparison ? PersistentMotionCapture() : nil
+        var auxiliaryErrors: [String: String] = [:]
+        var persistentEpoch: [String: Any] = [:]
+        var persistentEndpoints: [[String: Any]] = []
+        func recordPersistentStartupFailure(_ error: Error, stage: String, window: NSWindow? = nil) {
+            var failed = persistentEpoch
+            failed["schema"] = 1
+            failed["comparisonMode"] = persistentMode
+            failed["ownedProcessID"] = ProcessInfo.processInfo.processIdentifier
+            failed["ownedWindowID"] = window?.windowNumber
+            failed["startupFailure"] = ["phase": stage, "hostTime": SidebarRunLoopTelemetry.hostTime(),
+                                           "reason": String(describing: error)]
+            if let persistent, let data = try? JSONEncoder().encode(persistent.receipt()) {
+                failed["install"] = try? JSONSerialization.jsonObject(with: data)
+            }
+            if let data = try? JSONSerialization.data(withJSONObject: failed, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: output.appendingPathComponent("persistent-viewport.json"), options: .atomic)
+            }
+        }
+        let persistentSetterTrace = usePersistentComparison ? MotionFrameSizeTrace() : nil
+        let persistentTraceAvailable = web is SplitDropWebView
+        if let persistentSetterTrace, let motionWeb = web as? SplitDropWebView {
+            motionWeb.observeMotionFrameSize = { [weak motionWeb] previous, requested, started, completed in
+                guard let motionWeb else { return }
+                persistentSetterTrace.record(previous: previous, requested: requested, actual: motionWeb.frame.size,
+                                             started: started, completed: completed)
+            }
+        }
+        let persistentSetterObserver = (web as? SplitDropWebView)?.observeMotionFrameSize
+        defer { (web as? SplitDropWebView)?.observeMotionFrameSize = nil }
+        if let persistent {
+            do {
+                window = try app.openPrimary(owner, activate: false, sidebarPersistentInsets: persistent,
+                                             contentSize: NSSize(width: 1000, height: 650))
+            } catch {
+                recordPersistentStartupFailure(error, stage: "primary-window")
+                throw error
+            }
+        } else {
+            app.openPrimary(owner)
+            guard let opened = app.primaryOwners.first(where: { $0.value === owner })?.key else { throw MotionFailure.missingWindow }
+            window = opened
+        }
+#else
         app.openPrimary(owner)
-        guard let window = app.primaryOwners.first(where: { $0.value === owner })?.key else { throw MotionFailure.missingWindow }
+        guard let opened = app.primaryOwners.first(where: { $0.value === owner })?.key else { throw MotionFailure.missingWindow }
+        window = opened
+#endif
         defer {
             window.performClose(nil); window.contentView = nil; window.close()
             owner.shutdown(); store.shutdown(); try? FileManager.default.removeItem(at: root)
             if let previousWidth { UserDefaults.standard.set(previousWidth, forKey: "sidebarWidth") }
             else { UserDefaults.standard.removeObject(forKey: "sidebarWidth") }
         }
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        if persistent == nil { window.setContentSize(NSSize(width: 1000, height: 650)) }
+        window.contentView?.layoutSubtreeIfNeeded()
+        if let persistent {
+            do {
+                try await eventually("persistent mount before marker load") {
+                    persistent.prepareInitialMount(in: window) && persistent.isInstalled(in: window)
+                }
+            } catch {
+                recordPersistentStartupFailure(error, stage: "hidden-mount", window: window)
+                throw error
+            }
+        }
+        window.makeKeyAndOrderFront(nil)
+#else
         window.setContentSize(NSSize(width: 1000, height: 650)); window.makeKeyAndOrderFront(nil)
+#endif
         NSApp.activate(ignoringOtherApps: true)
-        web.loadHTMLString("""
+        let runLoopTelemetryEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_RUNLOOP_TRACE"] == "1"
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        var companionHTML = ""
+        var earlyCapture: OwnedCapture?
+        var earlyCaptureStarted = false
+        defer {
+            if earlyCaptureStarted, let earlyCapture {
+                Task { try? await earlyCapture.stream.stopCapture() }
+            }
+        }
+        if let persistentCapture {
+            do {
+                let collector = MotionFrames(streamTelemetryEnabled: runLoopTelemetryEnabled, persistentCapture: persistentCapture)
+                let capture = try await makeOwnedCapture(window: window, observer: collector)
+                earlyCapture = capture
+                persistentCapture.configure(windowWidth: capture.owned.frame.width,
+                    rightInset: ProcessInfo.processInfo.environment["ALCOVE_MOTION_PERSISTENT_RIGHT_INSET"].flatMap(Double.init),
+                    bottomInset: ProcessInfo.processInfo.environment["ALCOVE_MOTION_PERSISTENT_BOTTOM_INSET"].flatMap(Double.init))
+                try await capture.stream.startCapture()
+                earlyCaptureStarted = true
+                persistentEpoch["captureAcknowledgedHostTime"] = SidebarRunLoopTelemetry.hostTime()
+                try await eventually("marker-free complete buffer before load") { persistentCapture.hasBlank() }
+                if let observation = persistentGeometry(web: web, window: window, experiment: persistent, phase: "before-load") {
+                    persistentEndpoints.append(observation)
+                }
+                companionHTML = persistentDocumentMarkup
+                let requested = SidebarRunLoopTelemetry.hostTime()
+                persistentEpoch["loadRequestedHostTime"] = requested
+                persistentCapture.markLoadRequested(requested)
+            } catch {
+                recordPersistentStartupFailure(error, stage: "early-owned-capture", window: window)
+                if earlyCaptureStarted, let earlyCapture {
+                    try? await earlyCapture.stream.stopCapture()
+                    earlyCaptureStarted = false
+                }
+                throw error
+            }
+        }
+#else
+        let companionHTML = ""
+#endif
+        let legacyHTML = """
         <!doctype html><meta charset="utf-8"><title>Owned sidebar motion</title>
         <style>html,body{margin:0;min-height:3000px;background:#18cd78;font:18px system-ui}input{margin:24px}</style>
         <input id="draft" value="Initial"><script>window.motionToken=Date.now().toString(36)+Math.random().toString(36)</script>
-        """, baseURL: nil)
+        """
+        web.loadHTMLString(companionHTML.isEmpty ? legacyHTML : legacyHTML + "\n" + companionHTML, baseURL: nil)
         try await eventually("owned document") {
             guard !web.isLoading, web.window === window else { return false }
             return (try? await web.evaluateJavaScript("!!document.querySelector('#draft')")) as? Bool == true
         }
         _ = try await web.evaluateJavaScript("document.querySelector('#draft').value='Actual unsaved draft';true")
         let identity = store.documentIdentity(for: web), token = try await web.evaluateJavaScript("motionToken") as? String
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        if let persistent { persistentEpoch["documentBound"] = persistent.bindDocument(identity, in: window) }
+#endif
         let marked = ProcessInfo.processInfo.environment["ALCOVE_MOTION_MARKERS"] == "1"
 #if ALCOVE_SIDEBAR_INSET_MOTION
         let insetMotionRequested = ProcessInfo.processInfo.environment["ALCOVE_MOTION_OBSCURED_INSETS"] == "1"
@@ -342,7 +688,9 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let frameSizeTraceEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_FRAME_SIZE_TRACE"] == "1"
         let motionWeb = web as? SplitDropWebView
         let frameSizeTraceAvailable = marked && documentGeometryEnabled && motionWeb != nil
+#if !ALCOVE_SIDEBAR_PERSISTENT_INSETS
         var auxiliaryErrors: [String: String] = [:]
+#endif
         if frameSizeTraceEnabled && !frameSizeTraceAvailable {
             auxiliaryErrors["native-frame-size.json"] = "Frame setter timing needs the marked motion fixture and its clock calibration"
         }
@@ -382,6 +730,11 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             }
             markerRightInset += innerWidth - clientWidth
             markerBottomInset += innerHeight - clientHeight
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+            if persistentMode == "control", let earlyCapture {
+                persistentCapture?.configure(windowWidth: earlyCapture.owned.frame.width, rightInset: markerRightInset, bottomInset: markerBottomInset)
+            }
+#endif
             var record = calibration
             record["pageZoom"] = web.pageZoom; record["magnification"] = web.magnification
             record["expectedRightCSSInsetWithScrollbar"] = markerRightInset
@@ -425,21 +778,19 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let dirty = try await web.evaluateJavaScript("document.querySelector('#draft').value!==document.querySelector('#draft').defaultValue") as? Bool
         check(token != nil && dirty == true, "Begins with a live document and genuinely dirty form")
         try await Task.sleep(for: .milliseconds(600))
-        let beforePermission = CGPreflightScreenCaptureAccess()
-        let content = try await SCShareableContent.currentProcess
-        let pid = ProcessInfo.processInfo.processIdentifier
-        guard let owned = content.windows.first(where: { $0.windowID == CGWindowID(window.windowNumber) && $0.owningApplication?.processID == pid }) else { throw MotionFailure.missingOwnedWindow }
-        let configuration = SCStreamConfiguration()
-        configuration.width = 600; configuration.height = Int(600 * owned.frame.height / owned.frame.width)
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
-        configuration.pixelFormat = kCVPixelFormatType_32BGRA; configuration.queueDepth = 8
-        configuration.showsCursor = false
-        let runLoopTelemetryEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_RUNLOOP_TRACE"] == "1"
+        let capture: OwnedCapture
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        if let earlyCapture { capture = earlyCapture }
+        else { capture = try await makeOwnedCapture(window: window, observer: MotionFrames(streamTelemetryEnabled: runLoopTelemetryEnabled)) }
+#else
+        capture = try await makeOwnedCapture(window: window, observer: MotionFrames(streamTelemetryEnabled: runLoopTelemetryEnabled))
+#endif
+        let beforePermission = capture.permissionBefore, owned = capture.owned, pid = capture.pid
+        let configuration = capture.configuration, observer = capture.observer, stream = capture.stream, queue = capture.queue
         let runLoopTelemetry = runLoopTelemetryEnabled ? SidebarRunLoopTelemetry() : nil
-        let observer = MotionFrames(streamTelemetryEnabled: runLoopTelemetryEnabled)
-        let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: owned), configuration: configuration, delegate: observer)
-        let queue = DispatchQueue(label: "dev.alcove.owned-sidebar-motion")
-        try stream.addStreamOutput(observer, type: .screen, sampleHandlerQueue: queue)
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        if earlyCapture != nil { runLoopTelemetry?.start() }
+#endif
         let baselineTime = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
         observer.setPhase("pinned-start", at: baselineTime)
         var events: [[String: Any]] = [["phase": "pinned-start", "hostTime": baselineTime, "targetPinned": true]]
@@ -448,7 +799,13 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let compositorGeometry = MotionGeometryTrace()
         let frameSizeTrace = frameSizeTraceEnabled && frameSizeTraceAvailable ? MotionFrameSizeTrace() : nil
         if let frameSizeTrace, let motionWeb {
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+            let earlierTrace = motionWeb.observeMotionFrameSize
+#endif
             motionWeb.observeMotionFrameSize = { [weak motionWeb, weak window] previous, requested, started, completed in
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+                earlierTrace?(previous, requested, started, completed)
+#endif
                 guard let motionWeb, let window, motionWeb.window === window else { return }
                 frameSizeTrace.record(previous: previous, requested: requested, actual: motionWeb.frame.size,
                                       started: started, completed: completed)
@@ -489,7 +846,11 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         defer { geometryTask.cancel() }
         runLoopTelemetry?.start()
         defer { runLoopTelemetry?.stop() }
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        if earlyCapture == nil { try await stream.startCapture() }
+#else
         try await stream.startCapture()
+#endif
         for (name, visible) in [("pinned-start", true), ("hiding", false), ("showing", true)] {
             if name != "pinned-start" {
                 let time = CMTimeGetSeconds(CMClockGetTime(CMClockGetHostTimeClock()))
@@ -520,6 +881,14 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             check(abs(rect.minX - (visible ? 268 : 8)) <= 1, "\(name) reaches the intended native page position")
             let state = try await web.evaluateJavaScript("({token:motionToken,draft:document.querySelector('#draft').value,dirty:document.querySelector('#draft').value!==document.querySelector('#draft').defaultValue})") as? [String: Any]
             check(store.documentIdentity(for: web) === identity && state?["token"] as? String == token && state?["draft"] as? String == "Actual unsaved draft" && state?["dirty"] as? Bool == true, "\(name) retains the original live document and unsaved draft")
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+            if usePersistentComparison,
+               var observation = persistentGeometry(web: web, window: window, experiment: persistent, phase: name) {
+                observation["sameDocument"] = store.documentIdentity(for: web) === identity && state?["token"] as? String == token
+                observation["originalDraft"] = state?["draft"] as? String == "Actual unsaved draft" && state?["dirty"] as? Bool == true
+                persistentEndpoints.append(observation)
+            }
+#endif
 #if ALCOVE_SIDEBAR_INSET_MOTION
             if insetMotionRequested, name == "pinned-start", let contentView = window.contentView {
                 let width = rect.maxX - (contentView.bounds.minX + 8)
@@ -534,8 +903,15 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             }
 #endif
         }
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        motionWeb?.observeMotionFrameSize = persistentSetterObserver
+#else
         motionWeb?.observeMotionFrameSize = nil
+#endif
         try await stream.stopCapture()
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        earlyCaptureStarted = false
+#endif
         geometryTask.cancel()
         await geometryTask.value
         queue.sync {}
@@ -747,11 +1123,316 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             }
         }
 #endif
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        if let persistentCapture {
+            // Keep the original completed verdict if an auxiliary input or PNG
+            // operation stalls. The process status remains independently bounded.
+            try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys])
+                .write(to: output.appendingPathComponent("motion.json"), options: .atomic)
+            writeAuxiliary("persistent-viewport.json") {
+                persistentEpoch["comparisonMode"] = persistentMode
+                persistentEpoch["ownedProcessID"] = pid
+                persistentEpoch["ownedWindowID"] = owned.windowID
+                persistentEpoch["screenRecordingStateUnchanged"] = CGPreflightScreenCaptureAccess() == beforePermission
+                persistentEpoch["documentToken"] = token
+                persistentEpoch["schema"] = 1
+                persistentEpoch["streamErrors"] = errors
+                persistentEpoch["persistentTraceAvailable"] = persistentTraceAvailable
+                persistentEpoch["windowWidth"] = owned.frame.width
+                persistentEpoch["windowHeight"] = owned.frame.height
+                persistentEpoch["anchorInset"] = PersistentMotionCapture.anchorInset
+                persistentEpoch["anchorSize"] = PersistentMotionCapture.anchorSize
+                persistentEpoch["sameDocumentBeforeInput"] = store.documentIdentity(for: web) === identity
+                persistentEpoch["relativeMarkerRightInset"] = markerRightInset
+                persistentEpoch["relativeMarkerBottomInset"] = markerBottomInset
+                persistentEpoch["geometry"] = persistentEndpoints
+                persistentEpoch["capture"] = try persistentCapture.report(to: output, context: context)
+                if let persistent {
+                    persistentEpoch["install"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(persistent.receipt()))
+                }
+            }
+            do {
+                let document = try await persistentDocumentReceipt(web: web)
+                persistentEpoch["document"] = document
+                persistentEpoch["input"] = try await persistentInput(web: web, window: window, store: store,
+                    experiment: persistent, documentIsCurrent: { store.documentIdentity(for: web) === identity }, token: token)
+                persistentEpoch["sameDocumentAfterInput"] = store.documentIdentity(for: web) === identity
+                if let persistent {
+                    persistentEpoch["installAfterInput"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(persistent.receipt()))
+                }
+            } catch { persistentEpoch["inputError"] = String(describing: error) }
+            persistentEpoch["traceCompletedHostTime"] = SidebarRunLoopTelemetry.hostTime()
+            motionWeb?.observeMotionFrameSize = nil
+            if let persistentSetterTrace {
+                writeAuxiliary("persistent-frame-size.json") {
+                    try persistentSetterTrace.write(to: output, pid: pid, windowID: owned.windowID,
+                                                  name: "persistent-frame-size.json")
+                }
+            }
+            writeAuxiliary("persistent-viewport.json") {
+                try JSONSerialization.data(withJSONObject: persistentEpoch, options: [.prettyPrinted, .sortedKeys])
+                    .write(to: output.appendingPathComponent("persistent-viewport.json"), options: .atomic)
+            }
+        }
+#endif
         if !auxiliaryErrors.isEmpty { record["auxiliaryErrors"] = auxiliaryErrors }
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("motion.json"), options: .atomic)
         print("SIDEBAR_MOTION_METRICS", String(data: try JSONSerialization.data(withJSONObject: metrics), encoding: .utf8)!)
         print("Sidebar compositor checks: \(checks) checked, \(failures) failed")
         exit(failures == 0 ? 0 : 1)
+    }
+
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+    private static let persistentDocumentMarkup = #"""
+    <style>
+    .persistent-anchor{position:fixed;width:14px;height:14px;pointer-events:none;z-index:11}
+    #persistent-nw{top:12px;left:12px;background:#1c7dfb}
+    #persistent-ne{top:12px;right:12px;background:#f3e31b}
+    #persistent-sw{bottom:12px;left:12px;background:#ec242d}
+    #persistent-se{bottom:12px;right:12px;background:#14d6f6}
+    #persistent-action{position:fixed;right:32px;bottom:32px;width:40px;height:28px;z-index:10}
+    </style>
+    <i class="persistent-anchor" id="persistent-nw"></i>
+    <i class="persistent-anchor" id="persistent-ne"></i>
+    <i class="persistent-anchor" id="persistent-sw"></i>
+    <i class="persistent-anchor" id="persistent-se"></i>
+    <button id="persistent-action" type="button">Test</button>
+    <script>
+    (() => {
+        const draft = document.querySelector('#draft');
+        const action = document.querySelector('#persistent-action');
+        const trace = {samples:[], request:0, dropped:0, start:performance.now(),
+                       clicks:0, pointerDowns:0, actions:0, drafts:0, keys:0, inputs:0};
+        window.__alcovePersistentViewport = trace;
+        document.addEventListener('pointerdown', e => { if (e.isTrusted) trace.pointerDowns++; });
+        document.addEventListener('click', e => { if (e.isTrusted) trace.clicks++; });
+        action.addEventListener('click', e => { if (e.isTrusted) trace.actions++; });
+        draft.addEventListener('click', e => { if (e.isTrusted) trace.drafts++; });
+        draft.addEventListener('keydown', e => { if (e.isTrusted) trace.keys++; });
+        draft.addEventListener('input', e => { if (e.isTrusted) trace.inputs++; });
+        const rect = id => {
+            const r = document.getElementById(id).getBoundingClientRect();
+            return [r.x,r.y,r.width,r.height];
+        };
+        function sample(rafTime) {
+            if (trace.samples.length === 900) { trace.dropped++; return; }
+            const v = visualViewport, c = document.documentElement;
+            trace.samples.push({rafTime, readTime:performance.now(), innerWidth, innerHeight,
+                clientWidth:c.clientWidth, clientHeight:c.clientHeight, scrollX, scrollY,
+                viewport:[v.width,v.height,v.offsetLeft,v.offsetTop,v.scale],
+                anchors:['persistent-nw','persistent-ne','persistent-sw','persistent-se'].map(rect),
+                token:motionToken, readCompleted:performance.now()});
+            trace.request = requestAnimationFrame(sample);
+        }
+        trace.request = requestAnimationFrame(sample);
+    })();
+    </script>
+    """#
+
+    @MainActor private static func persistentGeometry(web: WKWebView, window: NSWindow,
+        experiment: SidebarPersistentInsetExperiment?, phase: String) -> [String: Any]? {
+        let readStarted = SidebarRunLoopTelemetry.hostTime()
+        guard web.window === window, let host = web.superview else { return nil }
+        let insets = web.obscuredContentInsets
+        let bounds = web.bounds
+        let insetBounds = CGRect(x: bounds.minX + insets.left,
+            y: bounds.minY + (web.isFlipped ? insets.top : insets.bottom),
+            width: bounds.width - insets.left - insets.right, height: bounds.height - insets.top - insets.bottom)
+        func rect(_ value: CGRect) -> [CGFloat] { [value.minX, value.minY, value.width, value.height] }
+        var record: [String: Any] = ["phase": phase, "readStarted": readStarted, "windowID": window.windowNumber,
+            "webIdentity": String(describing: ObjectIdentifier(web)), "hostIdentity": String(describing: ObjectIdentifier(host)),
+            "hostBounds": rect(host.bounds), "hostVisible": rect(host.visibleRect),
+            "hostWindowRect": rect(host.convert(host.bounds, to: nil)),
+            "hostVisibleWindowRect": rect(host.convert(host.visibleRect, to: nil)),
+            "webFrame": rect(web.frame), "webBounds": rect(bounds), "webWindowRect": rect(web.convert(bounds, to: nil)),
+            "publicViewportWindowRect": rect(web.convert(insetBounds, to: nil)), "webFlipped": web.isFlipped,
+            "publicInsets": [insets.top, insets.left, insets.bottom, insets.right],
+            "installed": experiment?.isInstalled(in: window) ?? false, "hostClipsToBounds": host.clipsToBounds]
+        if let placement = experiment?.viewport(in: window), let data = try? JSONEncoder().encode(placement) {
+            record["placement"] = try? JSONSerialization.jsonObject(with: data)
+        }
+        record["readCompleted"] = SidebarRunLoopTelemetry.hostTime()
+        return record
+    }
+
+    @MainActor private static func persistentDocumentReceipt(web: WKWebView) async throws -> [String: Any] {
+        let started = SidebarRunLoopTelemetry.hostTime()
+        guard var document = try await web.evaluateJavaScript("""
+            (() => {
+                const t = window.__alcovePersistentViewport;
+                cancelAnimationFrame(t.request);
+                return {samples:t.samples,dropped:t.dropped,start:t.start,performanceNow:performance.now(),timeOrigin:performance.timeOrigin};
+            })()
+            """) as? [String: Any] else { throw MotionFailure.oracle("Persistent document telemetry missing") }
+        document["collectHostStarted"] = started
+        document["collectHostCompleted"] = SidebarRunLoopTelemetry.hostTime()
+        return document
+    }
+
+    @MainActor private static func persistentInput(web: WKWebView, window: NSWindow, store: BrowserStore,
+        experiment: SidebarPersistentInsetExperiment?, documentIsCurrent: () -> Bool,
+        token: String?) async throws -> [[String: Any]] {
+        let selected = store.selectedID, presentation = store.presentationIdentity(for: web)
+        var records: [[String: Any]] = []
+        var eventNumber = 0
+        let draft = "Actual unsaved draft"
+        func state() async throws -> [String: Any] {
+            guard let result = try await web.evaluateJavaScript("""
+                (() => {
+                    const t = window.__alcovePersistentViewport, d = document.querySelector('#draft');
+                    return {token:motionToken,draft:d.value,dirty:d.value!==d.defaultValue,focused:document.activeElement===d,
+                            selectionStart:d.selectionStart,selectionEnd:d.selectionEnd,clicks:t.clicks,pointerDowns:t.pointerDowns,
+                            actions:t.actions,drafts:t.drafts,keys:t.keys,inputs:t.inputs};
+                })()
+                """) as? [String: Any] else { throw MotionFailure.oracle("Persistent native input state missing") }
+            return result
+        }
+        func wait(_ condition: ([String: Any]) -> Bool) async throws -> [String: Any] {
+            let deadline = ContinuousClock.now.advanced(by: .milliseconds(650))
+            var observed = try await state()
+            while !condition(observed), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+                observed = try await state()
+            }
+            return observed
+        }
+        func click(_ point: NSPoint) throws {
+            guard window.isKeyWindow, window.isVisible else { throw MotionFailure.oracle("Persistent input window lost focus") }
+            eventNumber += 1
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: eventNumber, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else {
+                    throw MotionFailure.oracle("Could not create owned-window mouse event")
+                }
+                window.sendEvent(event)
+            }
+        }
+        func key(_ text: String, code: UInt16) throws {
+            guard window.isKeyWindow, window.isVisible,
+                  let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                      context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code) else {
+                throw MotionFailure.oracle("Could not create owned-window key event")
+            }
+            window.sendEvent(event)
+        }
+        func hit(_ point: NSPoint) -> NSView? {
+            guard let content = window.contentView else { return nil }
+            return content.hitTest(content.superview?.convert(point, from: nil) ?? point)
+        }
+        func belongsToWeb(_ view: NSView?) -> Bool {
+            guard let view else { return false }
+            return view === web || view.isDescendant(of: web)
+        }
+        func hitPath(_ view: NSView?) -> [String] {
+            var current = view, path: [String] = []
+            while let node = current, path.count < 12 {
+                path.append(String(describing: type(of: node)))
+                current = node.superview
+            }
+            return path
+        }
+        for (phase, pinned) in [("pinned", true), ("expanded", false), ("repinned", true)] {
+            store.sidebarVisible = pinned
+            try await Task.sleep(for: .milliseconds(850))
+            guard let geometry = persistentGeometry(web: web, window: window, experiment: experiment, phase: phase),
+                  let aperture = geometry["hostVisibleWindowRect"] as? [CGFloat], aperture.count == 4 else {
+                throw MotionFailure.oracle("Persistent endpoint aperture missing for " + phase)
+            }
+            let viewport = CGRect(x: aperture[0], y: aperture[1], width: aperture[2], height: aperture[3])
+            let raw = web.convert(web.bounds, to: nil)
+            let draftPoint = NSPoint(x: viewport.minX + 55, y: viewport.maxY - 34)
+            let actionPoint = NSPoint(x: viewport.maxX - 62, y: viewport.minY + 46)
+            let blankPoint = NSPoint(x: viewport.midX, y: viewport.midY)
+            // The gutter lies between the sidebar resize handle and the
+            // pinned aperture. Expansion uses the existing private notice.
+            let blockedPoint = pinned ? NSPoint(x: viewport.minX - 4, y: viewport.maxY - 100)
+                                      : NSPoint(x: viewport.midX, y: viewport.maxY + 5)
+            let blockedHit = hit(blockedPoint)
+            let route = [draftPoint, actionPoint, blankPoint].allSatisfy { belongsToWeb(hit($0)) }
+            var record: [String: Any] = ["phase": phase, "geometry": geometry,
+                "rawContainsBlockedPoint": raw.contains(blockedPoint),
+                "apertureExcludesBlockedPoint": !viewport.contains(blockedPoint),
+                "blockedHitPath": hitPath(blockedHit), "blockedHitWeb": belongsToWeb(blockedHit), "positiveHitWeb": route,
+                "points": [draftPoint, actionPoint, blankPoint, blockedPoint].map { [$0.x, $0.y] }]
+            func count(_ name: String, _ values: [String: Any]) -> Int { values[name] as? Int ?? -1 }
+            let start = try await state()
+            record["start"] = start
+            guard route, !belongsToWeb(blockedHit), !viewport.contains(blockedPoint), blockedHit != nil,
+                  experiment == nil || (raw.contains(blockedPoint) && experiment?.isInstalled(in: window) == true),
+                  documentIsCurrent(), start["token"] as? String == token, start["draft"] as? String == draft else {
+                records.append(record); continue
+            }
+            try click(actionPoint)
+            let action = try await wait { count("actions", $0) == count("actions", start) + 1 }
+            try click(blankPoint)
+            let beforeBlocked = try await wait {
+                $0["focused"] as? Bool == false && count("clicks", $0) >= count("clicks", action) + 1
+            }
+            try click(blockedPoint)
+            try await Task.sleep(for: .milliseconds(250))
+            let afterBlocked = try await state()
+            record["action"] = action
+            record["beforeBlocked"] = beforeBlocked
+            record["afterBlocked"] = afterBlocked
+            record["stableNativeOwnerAfterBlocked"] = documentIsCurrent() && store.selectedID == selected &&
+                web.window === window && store.presentationIdentity(for: web) === presentation &&
+                store.sidebarVisible == pinned && store.presentedPanel == nil && store.splitLayout == nil
+            try click(draftPoint)
+            let focused = try await wait {
+                $0["focused"] as? Bool == true && count("drafts", $0) == count("drafts", afterBlocked) + 1
+            }
+            record["focused"] = focused
+            if focused["focused"] as? Bool == true, let selection = focused["selectionStart"] as? Int,
+               focused["selectionEnd"] as? Int == selection, (0...draft.count).contains(selection) {
+                try key("a", code: 0)
+                var expected = draft
+                expected.insert("a", at: expected.index(expected.startIndex, offsetBy: selection))
+                let typed = try await wait { $0["draft"] as? String == expected }
+                record["typed"] = typed
+                record["expectedTypedDraft"] = expected
+                if typed["draft"] as? String == expected {
+                    try key("\u{7f}", code: 51)
+                    record["restored"] = try await wait { $0["draft"] as? String == draft }
+                }
+            }
+            record["sameDocument"] = documentIsCurrent() && web.window === window &&
+                store.presentationIdentity(for: web) === presentation
+            records.append(record)
+        }
+        return records
+    }
+#endif
+
+    private struct OwnedCapture {
+        let permissionBefore: Bool
+        let pid: Int32
+        let owned: SCWindow
+        let configuration: SCStreamConfiguration
+        let observer: MotionFrames
+        let stream: SCStream
+        let queue: DispatchQueue
+    }
+
+    @available(macOS 15.4, *)
+    @MainActor private static func makeOwnedCapture(window: NSWindow, observer: MotionFrames) async throws -> OwnedCapture {
+        let permissionBefore = CGPreflightScreenCaptureAccess()
+        let content = try await SCShareableContent.currentProcess
+        let pid = ProcessInfo.processInfo.processIdentifier
+        guard let owned = content.windows.first(where: {
+            $0.windowID == CGWindowID(window.windowNumber) && $0.owningApplication?.processID == pid
+        }) else { throw MotionFailure.missingOwnedWindow }
+        let configuration = SCStreamConfiguration()
+        configuration.width = 600; configuration.height = Int(600 * owned.frame.height / owned.frame.width)
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 60)
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA; configuration.queueDepth = 8
+        configuration.showsCursor = false
+        let stream = SCStream(filter: SCContentFilter(desktopIndependentWindow: owned), configuration: configuration, delegate: observer)
+        let queue = DispatchQueue(label: "dev.alcove.owned-sidebar-motion")
+        try stream.addStreamOutput(observer, type: .screen, sampleHandlerQueue: queue)
+        return OwnedCapture(permissionBefore: permissionBefore, pid: pid, owned: owned, configuration: configuration,
+                            observer: observer, stream: stream, queue: queue)
     }
 
 #if ALCOVE_SIDEBAR_INSET_MOTION

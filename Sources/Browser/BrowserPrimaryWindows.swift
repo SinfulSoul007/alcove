@@ -48,6 +48,32 @@ extension AppDelegate {
     }
 
     func makePrimaryWindow(_ store: BrowserStore, owner: BrowserWindowOwner, lease: UUID) throws -> NSWindow {
+        try makePrimaryWindow(store, owner: owner, lease: lease) { makeWebKitPrimaryWindow(store) }
+    }
+
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+    func openPrimary(_ owner: BrowserWindowOwner, activate: Bool, sidebarPersistentInsets: SidebarPersistentInsetExperiment,
+                     contentSize: NSSize) throws -> NSWindow {
+        let store = owner.store
+        guard !activate, pageEngine == .webKit, primaryWindows == nil, preferredPrimary(of: owner) == nil,
+              sidebarPersistentInsets.canCreate(in: store),
+              contentSize.width.isFinite, contentSize.height.isFinite, contentSize.width >= 800, contentSize.height >= 540 else {
+            throw BrowserPrimaryWindowError.unavailable
+        }
+        let lease = try owner.acquirePrimary()
+        return try makePrimaryWindow(store, owner: owner, lease: lease) {
+            makeWebKitPrimaryWindow(store, contentSize: contentSize) { window, browser in
+                sidebarPersistentInsets.bind(window: window, contentSize: contentSize)
+                var configured = browser
+                configured.sidebarPersistentInsets = sidebarPersistentInsets
+                return configured
+            }
+        }
+    }
+#endif
+
+    private func makePrimaryWindow(_ store: BrowserStore, owner: BrowserWindowOwner, lease: UUID,
+                                   webKitWindow: () -> NSWindow) throws -> NSWindow {
         let registration = PrimaryWindowRegistration()
         do {
             guard !terminalCleanupComplete, !owner.isClosed, !store.isShuttingDown,
@@ -100,7 +126,7 @@ extension AppDelegate {
                       primaryWindows.owns(window, store: store) else { throw BrowserPrimaryWindowError.registration }
             } else {
                 guard pageEngine == .webKit else { throw BrowserPrimaryWindowError.wrongEngine }
-                window = makeWebKitPrimaryWindow(store)
+                window = webKitWindow()
                 try register(window)
             }
             window.title = store.isPrivate ? "Alcove — Private" : "Alcove"
@@ -116,9 +142,11 @@ extension AppDelegate {
         }
     }
 
-    private func makeWebKitPrimaryWindow(_ store: BrowserStore) -> NSWindow {
+    private func makeWebKitPrimaryWindow(_ store: BrowserStore, contentSize: NSSize? = nil,
+                                         configure: (NSWindow, BrowserUI) -> BrowserUI = { _, browser in browser }) -> NSWindow {
         let compact = store.extensionPopupProfileID != nil
-        let frame = NSRect(x: 0, y: 0, width: compact ? 760 : 1260, height: compact ? 600 : 820)
+        let size = contentSize ?? NSSize(width: compact ? 760 : 1260, height: compact ? 600 : 820)
+        let frame = NSRect(origin: .zero, size: size)
         let window = ExtensionCommandWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.needsInitialPageFocus = true
         window.extensionStore = store
@@ -126,7 +154,9 @@ extension AppDelegate {
         window.isReleasedWhenClosed = false; window.delegate = self
         let minimum = compact ? NSSize(width: 440, height: 340) : NSSize(width: 800, height: 540)
         window.minSize = minimum
-        let hosting = NSHostingView(rootView: BrowserUI(store: store).environmentObject(updates)
+        if let contentSize { window.setContentSize(contentSize) }
+        let browser = configure(window, BrowserUI(store: store))
+        let hosting = NSHostingView(rootView: browser.environmentObject(updates)
             .frame(minWidth: minimum.width, minHeight: minimum.height))
         hosting.safeAreaRegions = []; hosting.sizingOptions = [.minSize]; window.contentView = hosting
         return window

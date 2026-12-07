@@ -268,7 +268,7 @@ private struct NativeExtensionManagerView:View {
             if let message=model.errorMessage{Label(message,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)}
             if model.isClosed{Label("This profile is no longer available.",systemImage:"person.crop.circle.badge.exclamationmark").frame(maxWidth:.infinity,maxHeight:.infinity)}
             else if model.filteredEntries.isEmpty {
-                VStack(spacing:10){Image(systemName:"puzzlepiece.extension").font(.system(size:32)).foregroundStyle(.secondary);Text(model.busy ? "Loading extensions…" : (model.catalog?.entries.isEmpty==true ? "No extensions installed" : "No matching extensions")).font(.headline)}.frame(maxWidth:.infinity,maxHeight:.infinity)
+                VStack(spacing:10){Image(systemName:"puzzlepiece.extension").font(.system(size:32)).foregroundStyle(.secondary);Text(model.busy ? "Loading extensions…" : (model.catalog == nil ? "Extensions unavailable" : (model.catalog?.entries.isEmpty==true ? "No extensions installed" : "No matching extensions"))).font(.headline)}.frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
                 ScrollView{
                     LazyVStack(spacing:12){ForEach(model.filteredEntries,id:\.id){entry in

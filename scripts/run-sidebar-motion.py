@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -19,8 +20,10 @@ parser = argparse.ArgumentParser(description=__doc__)
 mode_group = parser.add_mutually_exclusive_group()
 mode_group.add_argument('--paired', action='store_true', help='Use one build for separate control and instrumented captures')
 mode_group.add_argument('--inset-pair', action='store_true', help='Use the same macOS 26 build for a control and two inset-motion captures')
+mode_group.add_argument('--persistent-pair', action='store_true', help='Compare one ordinary and two pre-paint persistent viewport captures')
 args = parser.parse_args()
-paired_build = args.paired or args.inset_pair
+paired_build = args.paired or args.inset_pair or args.persistent_pair
+mac26_diagnostic = args.inset_pair or args.persistent_pair
 sdk = subprocess.check_output(['xcrun', '--show-sdk-path'], text=True).strip()
 if paired_build:
     runner = os.environ
@@ -39,14 +42,21 @@ source = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip(
 tracked = subprocess.check_output(['git', 'ls-files', 'Sources', 'Resources', 'scripts', '.github/workflows/ci.yml'], text=True).splitlines()
 helper = 'scripts/SidebarRunLoopTelemetry.swift'
 runtime_guard = Path('diagnostics/sidebar-display-clock/CaptureRuntime.swift')
-if args.inset_pair:
+if mac26_diagnostic:
     tracked += subprocess.check_output(['git', 'ls-files', str(runtime_guard)], text=True).splitlines()
-paired_modes = ('original-control', 'inset', 'inset-traced') if args.inset_pair else ('original-control', 'control', 'traced')
-browser_defines = ['-D', 'ALCOVE_SIDEBAR_INSET_MOTION'] if args.inset_pair else []
+if args.persistent_pair:
+    paired_modes = ('persistent-control', 'persistent', 'persistent-traced')
+    browser_defines = ['-D', 'ALCOVE_SIDEBAR_PERSISTENT_INSETS']
+elif args.inset_pair:
+    paired_modes = ('original-control', 'inset', 'inset-traced')
+    browser_defines = ['-D', 'ALCOVE_SIDEBAR_INSET_MOTION']
+else:
+    paired_modes = ('original-control', 'control', 'traced')
+    browser_defines = []
 core_sources = sorted(Path('Sources/BrowserCore').glob('*.swift'))
 browser_sources = [path for path in sorted(Path('Sources/Browser').glob('*.swift')) if path.name != 'main.swift']
 browser_sources += [Path(helper), Path('scripts/SidebarMotionChecks.swift')]
-if args.inset_pair:
+if mac26_diagnostic:
     browser_sources.append(runtime_guard)
 resource_trees = (Path('Resources/WebsiteProtection'), Path('Sources/Browser/ReaderAssets'))
 
@@ -128,7 +138,8 @@ if paired_build:
         raise SystemExit('Paired sidebar capture inputs differ from the dispatched source')
     resource_files = resource_inputs(resource_trees)
     source_exact_inputs([*core_sources, *browser_sources, *(path for path, _ in resource_files),
-                         Path('scripts/run-sidebar-motion.py'), Path('scripts/sidebar_motion_telemetry.py')], committed)
+                         Path('scripts/run-sidebar-motion.py'), Path('scripts/sidebar_motion_telemetry.py'),
+                         Path('scripts/sidebar_persistent_viewport.py')], committed)
 prepare_output(root, paired_build)
 if paired_build:
     pair = root / 'paired'
@@ -136,7 +147,10 @@ if paired_build:
     for mode in paired_modes:
         (pair / mode).mkdir()
 
-target_version = '26.0' if args.inset_pair else '14.0'
+if args.persistent_pair:
+    summarize_persistent_viewport = runpy.run_path('scripts/sidebar_persistent_viewport.py')['summarize']
+
+target_version = '26.0' if mac26_diagnostic else '14.0'
 flags = ['-sdk', sdk, '-target', os.uname().machine + '-apple-macosx' + target_version,
          '-module-cache-path', str(root / 'cache'), '-warnings-as-errors', '-O']
 
@@ -188,7 +202,7 @@ def build_hashes():
 
 frozen_build = build_hashes()
 
-def run_case(directory, settings, paired):
+def run_case(directory, settings, paired, ordinary_reference=None):
     capture = directory / 'capture'
     env = {**os.environ, **settings, 'ALCOVE_MOTION_OUTPUT': str(capture)}
     runloop_path = capture / 'runloop-telemetry.json'
@@ -266,6 +280,16 @@ def run_case(directory, settings, paired):
         requested = settings.get('ALCOVE_MOTION_OBSCURED_INSETS') == '1'
         proof = inset_motion_evidence(capture, motion, native_pid, requested)
         receipt.update(insetMotion=proof, good=receipt['good'] and proof['valid'])
+    if args.persistent_pair:
+        candidate = settings['ALCOVE_MOTION_PERSISTENT_VIEWPORT'] == 'candidate'
+        proof = summarize_persistent_viewport(capture, motion, native_pid, candidate, ordinary_reference)
+        proof['legacyEvidenceIntact'] = (code in (0, 1) and native_reaped and not timed_out and unchanged and build_unchanged
+            and images_good and marked and motion.get('checks') == expected_checks
+            and motion.get('failures') == len(failed) and passed + len(failed) == expected_checks
+            and code == (1 if failed else 0) and motion.get('ownedProcessID') == native_pid
+            and motion.get('contentScope') == 'currentProcess' and motion.get('permissionsRequested') is False
+            and motion.get('screenRecordingStateUnchanged') is True)
+        receipt['persistentViewport'] = proof
     (directory / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print('SIDEBAR_MOTION_QUALIFICATION', json.dumps({
         key: receipt[key] for key in ['good', 'nativeExit', 'passes', 'failures', 'metrics']
@@ -276,15 +300,24 @@ if not paired_build:
     sys.exit(0 if run_case(root, {}, paired=False)['good'] else 1)
 
 cases = {}
+ordinary_reference = None
 for index, mode in enumerate(paired_modes):
     trace = '1' if index == 2 else '0'
-    dom = trace if args.inset_pair else ('0' if index == 0 else '1')
+    dom = trace if mac26_diagnostic else ('0' if index == 0 else '1')
     settings = {'ALCOVE_MOTION_PAIRED': '1', 'ALCOVE_MOTION_MARKERS': '1', 'ALCOVE_MOTION_GEOMETRY': 'off',
                 'ALCOVE_MOTION_DOCUMENT_GEOMETRY': dom, 'ALCOVE_MOTION_FRAME_SIZE_TRACE': trace,
                 'ALCOVE_MOTION_RUNLOOP_TRACE': trace}
     if args.inset_pair:
         settings['ALCOVE_MOTION_OBSCURED_INSETS'] = '1' if index > 0 else '0'
-    cases[mode] = run_case(pair / mode, settings, paired=True)
+    if args.persistent_pair:
+        settings['ALCOVE_MOTION_PERSISTENT_VIEWPORT'] = 'control' if index == 0 else 'candidate'
+        settings['ALCOVE_MOTION_PERSISTENT_RIGHT_INSET'] = str(ordinary_reference[0]) if ordinary_reference else ''
+        settings['ALCOVE_MOTION_PERSISTENT_BOTTOM_INSET'] = str(ordinary_reference[1]) if ordinary_reference else ''
+    cases[mode] = run_case(pair / mode, settings, paired=True, ordinary_reference=ordinary_reference)
+    if args.persistent_pair and index == 0:
+        proof = cases[mode]['persistentViewport']
+        if proof['legacyEvidenceIntact'] and proof['valid'] and proof['stableReferenceGood']:
+            ordinary_reference = proof['referenceCSSInsets']
 paired_good = all(receipt['good'] for receipt in cases.values())
 paired_receipt = {
     'source': source, 'sdk': sdk, 'build': frozen_build, 'good': paired_good,
@@ -293,11 +326,18 @@ paired_receipt = {
     'cases': {
         mode: {key: receipt[key] for key in ('nativeExit', 'nativeReaped', 'passes', 'failures', 'oracleGood', 'good')}
               | ({'insetMotion': receipt['insetMotion']} if args.inset_pair else {})
+              | ({'persistentViewport': receipt['persistentViewport']} if args.persistent_pair else {})
         for mode, receipt in cases.items()
     },
 }
 if args.inset_pair:
     paired_receipt.update(compilerDefines=browser_defines, deploymentTarget=target_version,
                           insetCasesPassed=all(cases[mode]['good'] for mode in ('inset', 'inset-traced')))
+if args.persistent_pair:
+    paired_receipt.update(compilerDefines=browser_defines, deploymentTarget=target_version,
+        ordinaryStableCalibrationGood=ordinary_reference is not None,
+        persistentViewportComparisonGood=ordinary_reference is not None and all(
+            cases[mode]['persistentViewport']['legacyEvidenceIntact'] and cases[mode]['persistentViewport']['valid']
+            and cases[mode]['persistentViewport']['visibleGood'] for mode in paired_modes[1:]))
 (pair / 'receipt.json').write_text(json.dumps(paired_receipt, indent=2) + '\n')
 sys.exit(0 if paired_good else 1)
