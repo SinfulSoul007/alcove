@@ -1,4 +1,6 @@
 import AppKit
+import ApplicationServices
+import SwiftUI
 import CryptoKit
 import BrowserCore
 
@@ -43,10 +45,13 @@ import BrowserCore
 }
 
 @main struct ChromiumIncomingLinkChecks {
-    @MainActor static func main() async {
+    @MainActor static func main() {
         guard CaptureRuntime.qualified() else { fputs("Refusing native checks outside the qualified disposable runner\n", stderr); exit(78) }
         NSApplication.shared.setActivationPolicy(.prohibited); setbuf(stdout, nil)
-        do { try await run() } catch { print("FAIL: \(error)"); exit(1) }
+        Task { @MainActor in
+            do { try await run() } catch { print("FAIL: \(error)"); exit(1) }
+        }
+        NSApp.run()
     }
     @MainActor static func run() async throws {
         var checks = 0, failures = 0
@@ -161,7 +166,113 @@ import BrowserCore
         store.awaitingInitialMetadata = false; host.metadataDidLoad(owner); await settle()
         check(owner.pendingExternalURLs.isEmpty && store.allQuickPages.isEmpty && store.session.spaces.flatMap(\.tabs).contains(where: { $0.url == queued.absoluteString }),
               "Queued native incoming links drain into normal Spaces after metadata becomes ready")
+        let libraryProfile = store.activeProfileID
+        var compactArchive = BrowserCore.Tab(title: "Archived Quick Browse", url: "https://incoming.example/archive/compact")
+        compactArchive.archiveSource = "quickBrowse"
+        var compactDocument = store.makeDocument(), compactLibrary = compactDocument.library(for: libraryProfile)
+        compactLibrary.archive.insert(compactArchive, at: 0)
+        compactDocument.setLibrary(compactLibrary, for: libraryProfile)
+        try store.commitQuickDocument(compactDocument)
+        await settle()
+
+        let libraryWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 550),
+                                     styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        libraryWindow.isReleasedWhenClosed = false
+        libraryWindow.title = "Alcove Archive Fixture"
+        let panel = NSHostingView(rootView: LibraryPanel(store: store))
+        panel.safeAreaRegions = []; panel.sizingOptions = []
+        store.librarySection = .archive; store.libraryVisible = true
+        libraryWindow.contentView = panel
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+        libraryWindow.makeKeyAndOrderFront(nil)
+        panel.layoutSubtreeIfNeeded()
+        defer { libraryWindow.contentView = nil; libraryWindow.close() }
+
+        // SwiftUI realizes its owned compatibility children when an AX client
+        // queries the application. Read only this process and request no access.
+        let ownWindowStatus = await Task.detached {
+            let ownApplication = AXUIElementCreateApplication(getpid())
+            var windows: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(ownApplication, kAXWindowsAttribute as CFString, &windows)
+            return (status.rawValue, (windows as? [AXUIElement])?.count ?? 0)
+        }.value
+        print("Archive AX window status \(ownWindowStatus.0), windows \(ownWindowStatus.1), visible \(libraryWindow.isVisible)")
+        let actionID = "AlcoveRestoreQuickArchive-\(compactArchive.id.uuidString)"
+        func settleArchive(_ predicate: () -> Bool) async {
+            let deadline = ContinuousClock.now.advanced(by:.seconds(2))
+            while !predicate(), ContinuousClock.now < deadline { try? await Task.sleep(for:.milliseconds(20)) }
+        }
+        func archiveErrorReachedPanel() -> Bool {
+            guard let error = archiveElement("AlcoveArchiveRestoreError", in: panel) else { return false }
+            let labels = [archiveAttribute(error,.value), archiveAttribute(error,.title), error.accessibilityLabel?()]
+            return labels.compactMap { $0 as? String }.contains(LinkRoutingError.nativeQuickUnavailable.errorDescription ?? "")
+        }
+        // Let any earlier main-window autosave finish before comparing exact ciphertext.
+        try await Task.sleep(for:.milliseconds(450))
+        await settleArchive { archiveElement(actionID,in:panel) != nil }
+        let action = archiveElement(actionID,in:panel)
+        let role = action.flatMap { archiveAttribute($0,.role) as? String ?? $0.accessibilityRole?()?.rawValue }
+        check(ownWindowStatus.0 == AXError.success.rawValue && ownWindowStatus.1 > 0 &&
+              libraryWindow.isVisible && role == NSAccessibility.Role.button.rawValue,
+              "The actual Library archive row exposes its Quick Browse button")
+
+        let compactBefore = try documentEncoder.encode(store.makeDocument())
+        let compactDiskBefore = try Data(contentsOf:store.sessionURL)
+        let savedCompactBefore = try documentEncoder.encode(metadata.load(BrowserDocument.self))
+        let archiveIDsBefore = store.library(for:libraryProfile).archive.map(\.id)
+        let compactQuickIDsBefore = store.allQuickPages.map(\.id)
+        let compactRequestsBefore = quickRequests, compactWindowsBefore = provider.creationCount
+        let compactCommandsBefore = sources.map(\.nativeCommandCount)
+        let pressed = action.map(pressArchiveElement) ?? false
+        await settleArchive { archiveErrorReachedPanel() || !store.libraryVisible }
+        check(pressed && archiveErrorReachedPanel() && store.libraryVisible,
+              "Pressing Quick Browse in the Library displays the Chromium refusal and keeps the panel open")
+        check(store.library(for:libraryProfile).archive.map(\.id) == archiveIDsBefore &&
+              store.allQuickPages.map(\.id) == compactQuickIDsBefore,
+              "The Library route preserves the complete Quick Browse archive and live Quick records")
+        let compactAfter = try documentEncoder.encode(store.makeDocument())
+        let compactDiskAfter = try Data(contentsOf:store.sessionURL)
+        let savedCompactAfter = try documentEncoder.encode(metadata.load(BrowserDocument.self))
+        check(compactAfter == compactBefore && compactDiskAfter == compactDiskBefore && savedCompactAfter == savedCompactBefore,
+              "The Library refusal leaves the full document, saved records and ciphertext unchanged")
+        check(quickRequests == compactRequestsBefore && provider.creationCount == compactWindowsBefore &&
+              sources.map(\.nativeCommandCount) == compactCommandsBefore && store.views.isEmpty,
+              "The Library refusal makes no Quick presentation request, engine command or WebKit view")
         print("\(checks) incoming Chromium checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }
+}
+
+@MainActor private func archiveAttribute(_ node: AnyObject, _ name: NSAccessibility.Attribute) -> Any? {
+    let selector = NSSelectorFromString("accessibilityAttributeValue:")
+    guard let object = node as? NSObject, object.responds(to:selector) else { return nil }
+    return object.perform(selector,with:name.rawValue)?.takeUnretainedValue()
+}
+
+@MainActor private func archiveElement(_ id: String, in view: NSView) -> AnyObject? {
+    var visited: Set<ObjectIdentifier> = []
+    func find(_ node: AnyObject) -> AnyObject? {
+        guard visited.count < 1500, visited.insert(ObjectIdentifier(node)).inserted else { return nil }
+        let identifier = archiveAttribute(node,.identifier) as? String ?? node.accessibilityIdentifier?()
+        if identifier == id { return node }
+        let children = (archiveAttribute(node,.children) as? [Any] ?? []) + (node.accessibilityChildren?() ?? [])
+        for child in children {
+            if let found = find(child as AnyObject) { return found }
+        }
+        return nil
+    }
+    return find(view)
+}
+
+@MainActor private func pressArchiveElement(_ node: AnyObject) -> Bool {
+    let names = NSSelectorFromString("accessibilityActionNames")
+    let perform = NSSelectorFromString("accessibilityPerformAction:")
+    if let object = node as? NSObject, object.responds(to:names), object.responds(to:perform),
+       let actions = object.perform(names)?.takeUnretainedValue() as? [String],
+       actions.contains(NSAccessibility.Action.press.rawValue) {
+        _ = object.perform(perform,with:NSAccessibility.Action.press.rawValue)
+        return true
+    }
+    return node.accessibilityPerformPress?() == true
 }

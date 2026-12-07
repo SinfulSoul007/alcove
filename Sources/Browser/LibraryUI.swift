@@ -66,7 +66,10 @@ struct LibraryPanel: View {
                 if section == .history { Button("Clear History and Archive") { store.clearHistory() }.disabled(!store.canModifyLocalMetadata || (!store.isPrivate && store.profileUnavailable(store.activeProfileID))) }
             } else if section == .archive {
                 Picker("Archive source", selection: $archiveFilter) { Text("All Tabs").tag("All"); Text("Quick Browse").tag("Quick Browse") }.pickerStyle(.segmented)
-                if let archiveError { Text(archiveError).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
+                if let archiveError {
+                    Text(archiveError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                        .accessibilityIdentifier("AlcoveArchiveRestoreError")
+                }
                 if archivedTabs.isEmpty { empty(archiveFilter == "All" ? "Archived tabs will appear here." : "Archived Quick Browse pages will appear here.") }
                 else { List(archivedTabs) { tab in archiveRow(tab, profileID: store.activeProfileID) } }
             } else if store.pageEngine == .chromium {
@@ -148,6 +151,7 @@ struct LibraryPanel: View {
                     do { _ = try store.restoreQuickArchive(tab.id, profileID: profileID); store.libraryVisible = false }
                     catch { archiveError = error.localizedDescription }
                 }.help("Restore in a compact window")
+                    .accessibilityIdentifier("AlcoveRestoreQuickArchive-\(tab.id.uuidString)")
                 Button("Open in Space") {
                     do { _ = try store.restoreQuickArchiveInSpace(tab.id, profileID: profileID); store.libraryVisible = false }
                     catch { archiveError = error.localizedDescription }
