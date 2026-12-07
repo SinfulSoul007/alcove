@@ -120,6 +120,26 @@ run_chromium_reader_article_checks() {
     "$MANUAL/chromium-reader-article-checks"
 }
 if [[ "${1:-}" == "chromium-reader-article-test" ]]; then run_chromium_reader_article_checks; exit; fi
+run_published_extension_revision_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/ExtensionZIPChecks.swift scripts/ExtensionPackageChecks.swift scripts/PublishedExtensionRevisionChecks.swift -o "$MANUAL/published-extension-revision-checks"
+    "$MANUAL/published-extension-revision-checks"
+}
+if [[ "${1:-}" == "published-extension-revision-test" ]]; then run_published_extension_revision_checks; exit; fi
+run_private_extension_activation_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EnginePrivateExtensionActivationChecks.swift -o "$MANUAL/private-extension-activation-checks"
+    "$MANUAL/private-extension-activation-checks"
+}
+if [[ "${1:-}" == "private-extension-activation-test" ]]; then run_private_extension_activation_checks; exit; fi
+run_private_extensions_scope_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/EngineWindowFixtures.swift scripts/EnginePrivateExtensionsScopeChecks.swift -o "$MANUAL/private-extensions-scope-checks"
+    "$MANUAL/private-extensions-scope-checks"
+}
+if [[ "${1:-}" == "private-extensions-scope-test" ]]; then run_private_extensions_scope_checks; exit; fi
+if [[ "${1:-}" == "native-original-ublock-review-test" ]]; then
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/ChromiumOriginalUBlockInstallation.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeOriginalUBlockReviewChecks.swift -o "$MANUAL/native-original-ublock-review-checks"
+    if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-original-ublock-review-checks"; fi
+    exit
+fi
 run_original_ublock_installation_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/OriginalUBlockInstallationChecks.swift -o "$MANUAL/original-ublock-installation-checks"
     if [[ -n "${ALCOVE_UBLOCK_RELEASE_ARCHIVE:-}" ]]; then "$MANUAL/original-ublock-installation-checks" "$ALCOVE_UBLOCK_RELEASE_ARCHIVE"; else "$MANUAL/original-ublock-installation-checks"; fi
@@ -219,6 +239,9 @@ if [[ "${1:-}" == "chromium-policy-test" ]]; then
     run_page_capture_payload_checks 2>&1 | tee "$evidence/page-capture-payload.log"
     run_extension_sidepanel_core_checks 2>&1 | tee "$evidence/extension-sidepanel-core.log"
     run_original_ublock_installation_checks 2>&1 | tee "$evidence/original-ublock.log"
+    run_published_extension_revision_checks 2>&1 | tee "$evidence/published-extension-revisions.log"
+    run_private_extension_activation_checks 2>&1 | tee "$evidence/private-extension-activation.log"
+    run_private_extensions_scope_checks 2>&1 | tee "$evidence/private-extensions-scope.log"
     run_page_find_session_checks 2>&1 | tee "$evidence/find-session.log"
     run_native_window_adoption_core_checks 2>&1 | tee "$evidence/window-adoption-core.log"
     run_chromium_extension_installation_core_checks 2>&1 | tee "$evidence/core.log"
@@ -1276,6 +1299,9 @@ if [[ "${1:-}" == "test" ]]; then
     run_page_capture_payload_checks
     run_extension_sidepanel_core_checks
     run_original_ublock_installation_checks
+    run_published_extension_revision_checks
+    run_private_extension_activation_checks
+    run_private_extensions_scope_checks
     run_page_find_session_checks
     run_native_window_adoption_core_checks
     run_connection_information_core_checks

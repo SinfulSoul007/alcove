@@ -31,6 +31,17 @@ public enum EngineTransientProfileError: Error { case unsafeDirectory, exhausted
         guard current() else{return nil}
         return EnginePrivateDownloadsNamespace(storageID:id,directory:directory,ownerCurrent:validating,validate:current)
     }
+    public func privateExtensionsNamespace(_ id: UUID, validating: @escaping @MainActor () -> Bool) -> EnginePrivateExtensionsNamespace? {
+        guard !EngineNativeEvents.isDelivering, contains(id),
+              let directory = try? directories.url(for: EngineProfileKey(storageID: id, isPrivate: false)).path else { return nil }
+        let namespace = EnginePrivateExtensionsNamespace(storageID: id, directory: directory, ownerCurrent: { [weak self] in
+            self?.contains(id) == true && validating()
+        }, validateDirectory: { [weak self] in
+            guard let self else { return false }
+            return (try? self.validate(id)) != nil
+        })
+        return namespace.isCurrent() ? namespace : nil
+    }
     public func claim(excluding: Set<UUID>, makeID: () -> UUID = UUID.init) throws -> UUID {
         let descriptor = try currentRoot()
         for _ in 0..<64 {

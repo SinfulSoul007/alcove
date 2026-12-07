@@ -93,7 +93,10 @@ extension EngineWindowSurface {
     public let pageBackendOwnerID = UUID()
     public let surface: Surface
     public let isPrivate: Bool
-    public private(set) var phase = EngineWindowPhase.open
+    public private(set) var phase = EngineWindowPhase.open {
+        didSet { if phase != oldValue { phaseVersion &+= 1 } }
+    }
+    private var phaseVersion: UInt64 = 0
     public var onChange: (@MainActor () -> Void)?
     private var observers: [UUID: @MainActor () -> Void] = [:]
     public func observe(_ callback: @escaping @MainActor () -> Void) -> UUID {
@@ -277,13 +280,54 @@ extension EngineWindowSurface {
         return EngineExtensionCatalogScope(profile:profile,directory:directory,isCurrent:current)
     }
 
+    /// The extension service accepts the loaded regular parent. Keep it tied
+    /// to this window's exact OTR lease and the transient owner's reservation.
+    public func privateExtensionsScope(profileID: UUID, namespace: EnginePrivateExtensionsNamespace) -> EnginePrivateExtensionsScope<Profile>? {
+        let windowVersion = phaseVersion
+        guard !EngineNativeEvents.isDelivering, isPrivate, phase == .open,
+              let binding = bindings[profileID], binding.value.key.isPrivate,
+              binding.value.key.storageID == namespace.storageID else { return nil }
+        let key = binding.value.key
+        let parentKey = EngineProfileKey(storageID: key.storageID, isPrivate: false)
+        guard let privateVersion = pool.storageAuthorityVersion(for: key),
+              let parentVersion = pool.storageAuthorityVersion(for: parentKey) else { return nil }
+        let authorityMatches: @MainActor () -> Bool = { [weak pool] in
+            pool?.storageAuthorityVersion(for: key) == privateVersion && pool?.storageAuthorityVersion(for: parentKey) == parentVersion
+        }
+        guard namespace.isOwnerCurrent(), phaseVersion == windowVersion, authorityMatches(),
+              let profile = binding.lease.profile, let parent = pool.cachedRegularParent(forPrivate: key, matching: profile) else { return nil }
+        let directory = namespace.directory
+        var revoked = false
+        let identitiesMatch: @MainActor () -> Bool = { [weak self, weak profile, weak parent] in
+            guard let self, let profile, let parent else { return false }
+            return self.phaseVersion == windowVersion && authorityMatches() &&
+                self.bindings[profileID]?.lease === binding.lease && self.pool.cachedRegularParent(forPrivate: key, matching: profile) === parent
+        }
+        let ownerCurrent: @MainActor () -> Bool = {
+            guard !revoked, identitiesMatch(), namespace.isOwnerCurrent(), identitiesMatch() else { revoked = true; return false }
+            return !revoked
+        }
+        let current: @MainActor () -> Bool = { [weak self, weak profile, weak parent] in
+            guard !EngineNativeEvents.isDelivering, let self, let profile, let parent else { return false }
+            guard ownerCurrent(), namespace.isCurrent(), ownerCurrent(),
+                  self.surface.isAvailable, !self.surface.isClosed, ownerCurrent(),
+                  binding.lease.profile === profile, ownerCurrent(),
+                  self.pool.loadedRegularParent(for: key, directory: directory) === parent,
+                  ownerCurrent(), namespace.isCurrent(), ownerCurrent() else { revoked = true; return false }
+            return true
+        }
+        guard current(), let parentScope = EngineExtensionCatalogScope(profile: parent, directory: directory, isCurrent: current) else { return nil }
+        return EnginePrivateExtensionsScope(profile: profile, parent: parent, namespace: namespace, parentScope: parentScope,
+                                           isOwnerCurrent: ownerCurrent, isCurrent: current)
+    }
+
     /// The C download service resolves the loaded regular parent by path and
     /// lists that parent plus its OTR contexts. A private caller must supply the
     /// fresh reserved namespace for this exact held private binding.
     public func downloadsScope(profileID:UUID,privateNamespace:EnginePrivateDownloadsNamespace?=nil)->EngineDownloadsScope<Profile>? {
         guard !EngineNativeEvents.isDelivering,phase == .open,
               let binding=bindings[profileID],binding.value.key.isPrivate==isPrivate,
-              let profile=binding.lease.profile,let parent=pool.downloadsParent(for:binding.value.key) else{return nil}
+              let profile=binding.lease.profile,let parent=pool.loadedRegularParent(for:binding.value.key) else{return nil}
         let storage=binding.value.key.storageID,directory=parent.engineProfileState.storageURL.path
         if isPrivate {
             guard let privateNamespace,privateNamespace.storageID==storage,privateNamespace.directory==directory,
@@ -292,7 +336,7 @@ extension EngineWindowSurface {
         let current:@MainActor()->Bool = {[weak self,weak profile,weak parent] in
             guard let self,let profile,let parent,!EngineNativeEvents.isDelivering,self.phase == .open,
                   let version=self.pool.presentationAuthorityVersion,self.bindings[profileID]?.lease === binding.lease,
-                  binding.lease.profile === profile,self.pool.downloadsParent(for:binding.value.key) === parent else{return false}
+                  binding.lease.profile === profile,self.pool.loadedRegularParent(for:binding.value.key) === parent else{return false}
             let selected=profile.engineProfileState,original=parent.engineProfileState
             guard !selected.isDestroyed,selected.isPrivate==self.isPrivate,selected.storageURL.path==directory,
                   !original.isDestroyed,!original.isPrivate,original.storageURL.path==directory,

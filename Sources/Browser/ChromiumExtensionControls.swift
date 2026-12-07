@@ -32,7 +32,17 @@ import BrowserCore
     init(runtime:ChromiumApplicationRuntime,windows:ChromiumPrimaryWindows){self.runtime=runtime;self.windows=windows}
     func register(anchor:NSView,store:BrowserStore){requests.register(anchor:anchor,store:store)}
     func registerShortcut(anchor:NSView,store:BrowserStore){requests.registerShortcut(anchor:anchor,store:store)}
-    func open(from anchor:NSView,store:BrowserStore){requests.open(from:anchor,store:store)}
+    func open(from anchor:NSView,store:BrowserStore){
+        if store.isPrivate {
+            guard !EngineNativeEvents.isDelivering,store.nativeExtensionControls === self,
+                  let window=anchor.window,!anchor.isHiddenOrHasHiddenAncestor,
+                  !anchor.visibleRect.intersection(anchor.bounds).isEmpty else{return}
+            if !manage(from:window,store:store,profileID:store.activeProfileID){store.message="Private extensions aren’t available for this window right now."}
+            return
+        }
+        requests.open(from:anchor,store:store)
+    }
+    func canManagePrivateExtensions(in store:BrowserStore)->Bool{store.nativeExtensionControls === self && windows?.privateExtensionHostAvailable(in:store)==true}
     func manage(from window:NSWindow,store:BrowserStore,profileID:UUID)->Bool{windows?.manageExtensions(from:window,store:store,profileID:profileID)==true}
     func cancel(from anchor:NSView){requests.cancel(from:anchor)}
     func retire(window:NSWindow){requests.retire(window:window)}

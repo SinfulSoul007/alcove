@@ -56,12 +56,19 @@ public struct EngineProfileDirectories: Sendable {
     var engineIsReady: Bool { get }
     var engineIsAlive: Bool { get }
     var authorityVersion: UInt64 { get }
+    /// A cached command-authority version for this key. A missing version
+    /// means the key is unavailable. Safe to read during native delivery.
+    func storageAuthorityVersion(for key: EngineProfileKey) -> UInt64?
     func isStorageAvailable(_ key: EngineProfileKey) -> Bool
     func isStoragePresentable(_ key: EngineProfileKey) -> Bool
 }
 extension EngineProfileAuthority {
     public var engineIsAlive: Bool { engineIsReady }
     public var authorityVersion: UInt64 { 0 }
+    public func storageAuthorityVersion(for key: EngineProfileKey) -> UInt64? {
+        guard engineIsReady, isStorageAvailable(key) else { return nil }
+        return authorityVersion
+    }
     public func isStoragePresentable(_ key: EngineProfileKey) -> Bool { engineIsAlive && isStorageAvailable(key) }
 }
 @MainActor public protocol EngineProfileProvider: AnyObject {
@@ -294,10 +301,21 @@ extension EngineProfileProvider {
         return true
     }
     var presentationAuthorityVersion: UInt64? { !stopped ? authority?.authorityVersion : nil }
+    func storageAuthorityVersion(for key: EngineProfileKey) -> UInt64? {
+        guard !stopped else { return nil }
+        return authority?.storageAuthorityVersion(for: key)
+    }
+    /// Exact cached identities only. The native service's caller independently
+    /// validates the held lease and fresh profile descriptors before dispatch.
+    func cachedRegularParent(forPrivate key: EngineProfileKey, matching profile: Profile) -> Profile? {
+        guard !stopped, key.isPrivate, ready[key] === profile else { return nil }
+        return ready[EngineProfileKey(storageID: key.storageID, isPrivate: false)]
+    }
     /// Existing identities only. The held private lease prevents eviction of
-    /// this storage while a download scope uses its loaded regular parent.
-    func downloadsParent(for key:EngineProfileKey)->Profile? {
+    /// this storage while a service scope uses its loaded regular parent.
+    func loadedRegularParent(for key:EngineProfileKey, directory:String?=nil)->Profile? {
         let parentKey=EngineProfileKey(storageID:key.storageID,isPrivate:false)
+        if let directory, (try? directories.url(for: parentKey).path) != directory { return nil }
         guard (try? requireAvailable(key)) != nil,(try? requireAvailable(parentKey)) != nil,
               let selected=ready[key],valid(selected,for:key),
               let parent=ready[parentKey],valid(parent,for:parentKey),

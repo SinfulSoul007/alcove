@@ -126,6 +126,13 @@ import BrowserCore
         }
         return directories.privateDownloadsNamespace(storageID, validating: current)
     }
+    func privateExtensionsNamespace(storageID: UUID, validating: @escaping @MainActor () -> Bool) -> EnginePrivateExtensionsNamespace? {
+        guard !stopped, isReady, activeParents.contains(storageID), let directories else { return nil }
+        return directories.privateExtensionsNamespace(storageID, validating: { [weak self] in
+            guard let self, self.isReady, self.activeParents.contains(storageID) else { return false }
+            return validating()
+        })
+    }
     func stop() {
         guard !stopped else { return }; stopped = true
         let previous = Array(families.values); families.removeAll(); owners.removeAll()

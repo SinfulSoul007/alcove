@@ -2,6 +2,7 @@ import Foundation
 import BrowserCore
 
 enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavailable }
+enum BrowserPrivateExtensionsPreparationError: Error { case timedOut }
 
 @MainActor protocol BrowserProfileBindingRuntime: AnyObject {
     var isReady: Bool { get }
@@ -19,11 +20,13 @@ enum BrowserProfileWindowState: Equatable { case open, closing, closed, unavaila
     func reservePrivateStorage(excluding: Set<UUID>) throws -> UUID
     func retirePrivateStorage(_ id: UUID)
     func privateDownloadsNamespace(storageID:UUID,validating:@escaping @MainActor()->Bool)->EnginePrivateDownloadsNamespace?
+    func privateExtensionsNamespace(storageID: UUID, validating: @escaping @MainActor () -> Bool) -> EnginePrivateExtensionsNamespace?
     func stop()
 }
 extension BrowserProfileBindingRuntime {
     var pendingNativeStorage: Set<UUID> { [] }
     func privateDownloadsNamespace(storageID:UUID,validating:@escaping @MainActor()->Bool)->EnginePrivateDownloadsNamespace? {nil}
+    func privateExtensionsNamespace(storageID: UUID, validating: @escaping @MainActor () -> Bool) -> EnginePrivateExtensionsNamespace? { nil }
 }
 
 /// Converts durable metadata authority into exact native-window bindings. It
@@ -41,6 +44,8 @@ extension BrowserProfileBindingRuntime {
         var storeObservation: UUID?, writerObservation: UUID?
         var privateParent: UUID?, generation = UUID()
         var borrowsPrivateParent = false
+        var privateExtensionsTarget: UUID?
+        var privateExtensionsPreparations: [UUID: CheckedContinuation<UUID, Error>] = [:]
         var prepareSource: (@MainActor (any BrowserPageSource) throws -> Void)?
         var snapshot: Snapshot?, completed: Snapshot?, failed: Snapshot?
         var task: Task<Void, Never>?
@@ -49,6 +54,11 @@ extension BrowserProfileBindingRuntime {
             self.store = store; self.ownerID = ownerID; isPrivate = store.isPrivate
             let writer = store.isPrivate ? store : store.metadataWriter
             self.writer = writer; modelID = ObjectIdentifier(writer)
+        }
+        func completePrivateExtensionsPreparations(_ result: Result<UUID, Error>) {
+            let preparations = privateExtensionsPreparations.values
+            privateExtensionsPreparations.removeAll()
+            for preparation in preparations { preparation.resume(with: result) }
         }
     }
     private let runtime: any BrowserProfileBindingRuntime
@@ -114,6 +124,48 @@ extension BrowserProfileBindingRuntime {
     /// Borrowed native children must seed the same privateParent and keep that
     /// reservation active until the group's last owner retires.
     func privateDownloadsNamespace(ownerID:UUID,profileID:UUID)->EnginePrivateDownloadsNamespace? {
+        guard let owner = privateNamespaceOwner(ownerID: ownerID, profileID: profileID) else { return nil }
+        return runtime.privateDownloadsNamespace(storageID: owner.storageID, validating: owner.isCurrent)
+    }
+    func privateExtensionsNamespace(ownerID: UUID, profileID: UUID) -> EnginePrivateExtensionsNamespace? {
+        guard let owner = privateNamespaceOwner(ownerID: ownerID, profileID: profileID) else { return nil }
+        return runtime.privateExtensionsNamespace(storageID: owner.storageID, validating: owner.isCurrent)
+    }
+    /// A private installation can prepare its exact profile before navigation.
+    /// The ordinary binder owns reservation, source attachment, and retirement.
+    func preparePrivateExtensionsNamespace(ownerID: UUID, profileID: UUID,
+                                           timeout: Duration = .seconds(30)) async throws -> EnginePrivateExtensionsNamespace {
+        try Task.checkCancellation()
+        guard !EngineNativeEvents.isDelivering, !stopped, runtime.isReady,
+              let entry = entries[ownerID], entry.isPrivate, let store = entry.store,
+              store.isPrivate, store.activeProfileID == profileID, store.acceptsNewRuntimeWork,
+              runtime.windowState(ownerID: ownerID, isPrivate: true) == .open else { throw BrowserPageSourceError.unavailable }
+        let ticket = UUID()
+        let deadline = Task { @MainActor [weak entry] in
+            do { try await Task.sleep(for: timeout) }
+            catch { return }
+            entry?.privateExtensionsPreparations.removeValue(forKey: ticket)?.resume(throwing: BrowserPrivateExtensionsPreparationError.timedOut)
+        }
+        defer { deadline.cancel() }
+        let generation: UUID = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled { continuation.resume(throwing: CancellationError()); return }
+                entry.privateExtensionsPreparations[ticket] = continuation
+                entry.privateExtensionsTarget = profileID
+                entry.failed = nil
+                reconcile()
+            }
+        } onCancel: {
+            Task { @MainActor [weak entry] in
+                entry?.privateExtensionsPreparations.removeValue(forKey: ticket)?.resume(throwing: CancellationError())
+            }
+        }
+        try Task.checkCancellation()
+        guard entries[ownerID] === entry, entry.generation == generation,
+              let namespace = privateExtensionsNamespace(ownerID: ownerID, profileID: profileID) else { throw BrowserPageSourceError.unavailable }
+        return namespace
+    }
+    private func privateNamespaceOwner(ownerID: UUID, profileID: UUID) -> (storageID: UUID, isCurrent: @MainActor () -> Bool)? {
         guard !EngineNativeEvents.isDelivering,!stopped,let entry=entries[ownerID],entry.isPrivate,
               let store=entry.store,store.isPrivate,store.activeProfileID==profileID,
               let expected=entry.snapshot,entry.completed==expected,expected.ready,
@@ -131,11 +183,12 @@ extension BrowserProfileBindingRuntime {
                 self.snapshot(entry,accounts:[])==expected
         }
         guard current() else{return nil}
-        return runtime.privateDownloadsNamespace(storageID:parent,validating:current)
+        return (parent, current)
     }
     private func dispose(_ entry: Entry) {
         entry.generation = UUID(); entry.task?.cancel(); entry.task = nil
         entry.draining?.cancel(); entry.draining = nil
+        entry.completePrivateExtensionsPreparations(.failure(BrowserPageSourceError.unavailable))
         entry.store?.nativeProfileAuthorityValid = false; entry.store?.nativeProfileBindingReady = false
         if let id = entry.storeObservation { entry.store?.removeProfileStateObserver(id) }
         if let id = entry.writerObservation { entry.writer?.removeProfileStateObserver(id) }
@@ -164,11 +217,12 @@ extension BrowserProfileBindingRuntime {
     }
     private func snapshot(_ entry: Entry, accounts: Set<UUID>) -> Snapshot {
         guard let store = entry.store, let writer = entry.writer else { return Snapshot(authorized: false, ready: false, targets: [], privateParent: entry.privateParent) }
-        let targets = Set(store.visiblePaneIDs.compactMap { id -> UUID? in
+        var targets = Set(store.visiblePaneIDs.compactMap { id -> UUID? in
             guard let tab = store.tab(id), !tab.url.isEmpty, !EaselRoute.isNative(tab.url),
                   store.windowGroup.map({ $0.presentation(tabID: id, in: store) == .owned }) ?? true else { return nil }
             return store.profileID(for: id)
-        }).sorted { $0.uuidString < $1.uuidString }
+        })
+        if let target = entry.privateExtensionsTarget { targets.insert(target) }
         let state = runtime.windowState(ownerID: entry.ownerID, isPrivate: entry.isPrivate)
         let ownerMatches = BrowserNativeWindowHost.currentOwner(for: store).map({ $0 == entry.ownerID }) ?? true
         let modelMatches = ObjectIdentifier(entry.isPrivate ? store : store.metadataWriter) == entry.modelID
@@ -179,14 +233,27 @@ extension BrowserProfileBindingRuntime {
             (state == .open || state == .closing) && accountMatches &&
             (entry.isPrivate || (store.savingEnabled && !store.awaitingInitialMetadata && !store.profileInUse))
         return Snapshot(authorized: authorized, ready: authorized && runtime.isReady && state == .open,
-                        targets: targets, privateParent: entry.privateParent)
+                        targets: targets.sorted { $0.uuidString < $1.uuidString }, privateParent: entry.privateParent)
     }
     private func reconcile() {
         guard !stopped else { return }
-        guard !refreshing else { refreshAgain = true; return }
+        guard !refreshing else {
+            // A synchronous close or quit can cancel before this reconciliation
+            // unwinds. Fail current requests at the observed loss of authority.
+            for entry in entries.values where !entry.privateExtensionsPreparations.isEmpty {
+                if !runtime.isReady || runtime.windowState(ownerID: entry.ownerID, isPrivate: true) != .open {
+                    entry.completePrivateExtensionsPreparations(.failure(BrowserPageSourceError.unavailable))
+                }
+            }
+            refreshAgain = true
+            return
+        }
         guard runtime.isAlive else { stop(); return }
         refreshing = true
-        defer { refreshing = false }
+        defer {
+            refreshing = false
+            for entry in entries.values { resolvePrivateExtensionsPreparation(entry) }
+        }
         repeat {
             refreshAgain = false
             var available: Set<UUID> = []
@@ -223,6 +290,16 @@ extension BrowserProfileBindingRuntime {
                 }
             }
         } while refreshAgain && !stopped
+    }
+    private func resolvePrivateExtensionsPreparation(_ entry: Entry) {
+        guard !entry.privateExtensionsPreparations.isEmpty else { return }
+        guard let expected = entry.snapshot, expected.ready, entry.failed != expected else {
+            entry.completePrivateExtensionsPreparations(.failure(BrowserPageSourceError.unavailable))
+            return
+        }
+        if entry.completed == expected, expected.privateParent != nil {
+            entry.completePrivateExtensionsPreparations(.success(entry.generation))
+        }
     }
     private func current(_ owner: UUID, generation: UUID, expected: Snapshot) -> Bool {
         guard !stopped, !Task.isCancelled, let entry = entries[owner], entry.generation == generation,
@@ -284,11 +361,13 @@ extension BrowserProfileBindingRuntime {
             guard current(owner, generation: generation, expected: expected) else { return }
             entry.completed = expected; entry.task = nil
             store.nativeProfileBindingReady = true; store.resumeNativeInitialClaim(); store.scheduleNativePages()
+            resolvePrivateExtensionsPreparation(entry)
         } catch { failed(owner, generation: generation, expected: expected) }
     }
     private func failed(_ owner: UUID, generation: UUID, expected: Snapshot) {
         guard current(owner, generation: generation, expected: expected), let entry = entries[owner] else { return }
         entry.task = nil; entry.failed = expected; entry.store?.nativeProfileBindingReady = false
         entry.store?.message = "Couldn’t prepare this browser profile. Try another Space or reopen the window."
+        resolvePrivateExtensionsPreparation(entry)
     }
 }

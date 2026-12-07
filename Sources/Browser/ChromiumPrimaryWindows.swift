@@ -15,6 +15,11 @@ import BrowserCore
         var profilesRegistered = false
         var hostRegistered = false
         var retryAttachment: (@MainActor () throws -> Void)?
+        var privateExtensionID: UUID?
+        var privateExtensionTask: Task<Void,Never>?
+        var privateExtensionLifetime: EngineExtensionManagementLifetime?
+        var privateExtensionObservation: (@MainActor()->Void)?
+        var privateExtensionCancellation: (@MainActor()->Void)?
         init(runtime: ChromiumWindowRuntime, store: BrowserStore, callbacks: BrowserPrimaryWindowCallbacks) {
             self.runtime = runtime; self.store = store; self.callbacks = callbacks
         }
@@ -38,6 +43,7 @@ import BrowserCore
         self?.extensionCatalogLocator(for:page)
     })
     private lazy var extensionManagers=ChromiumExtensionManagers(runtime:runtime)
+    private lazy var privateUBlock=ChromiumPrivateUBlockInstallation(runtime:runtime)
     private lazy var extensionControls=ChromiumExtensionControls(runtime:runtime,windows:self)
     private lazy var extensionSidePanels=ChromiumExtensionSidePanels(runtime:runtime,rootAnchor:{[weak self] store in
         self?.entries.values.first(where:{$0.store === store})?.presentation?.host.extensionShortcutAnchor
@@ -124,6 +130,7 @@ import BrowserCore
         extensionManagerAction(from:window,store:store,profileID:profileID)?.invoke()==true
     }
     func extensionManagerAction(from window:NSWindow,store:BrowserStore,profileID:UUID)->BrowserNativeExtensionManagerAction? {
+        if store.isPrivate { return privateExtensionManagerAction(from:window,store:store,profileID:profileID) }
         guard !stopped,!EngineNativeEvents.isDelivering,!store.isPrivate,
               let entry=entries[window],entry.store === store,!entry.confirmedClosed,
               let nativeScope=entry.runtime.session.extensionManagementScope(profileID:profileID),
@@ -174,6 +181,123 @@ import BrowserCore
             return self.extensionManagers.open(source:window,profileID:profileID,profileName:metadata.name,scope:scope,cachedCurrent:cached,
                 browse:{browseURL($0.url)},openOptionsPage:browseURL,observe:observe)
         })
+    }
+    /// UI capability only: no SDK/profile or AppKit getters on this path.
+    func privateExtensionHostAvailable(in store:BrowserStore)->Bool {
+        guard !stopped,store.isPrivate,store.acceptsNewRuntimeWork,store.nativeProfileAuthorityValid,
+              runtime.application.engineIsReady else{return false}
+        return entries.values.contains { entry in
+            entry.store === store && !entry.confirmedClosed && entry.runtime.session.phase == .open &&
+                BrowserNativeWindowHost.currentOwner(for:store)==entry.runtime.session.pageBackendOwnerID
+        }
+    }
+    /// Private installation is explicit work on this window's held transient
+    /// parent. Normal account manager and popup authorities remain separate.
+    private func privateExtensionManagerAction(from window:NSWindow,store:BrowserStore,profileID:UUID)->BrowserNativeExtensionManagerAction? {
+        guard !stopped,!EngineNativeEvents.isDelivering,store.isPrivate,
+              let entry=entries[window],entry.store === store,!entry.confirmedClosed,
+              store.activeProfileID==profileID else{return nil}
+        let owner=entry.runtime.session.pageBackendOwnerID,controls=extensionControls
+        let cached:@MainActor()->Bool = {[weak self,weak entry,weak store,weak controls,weak window] in
+            guard let self,let entry,let store,let controls,let window else{return false}
+            return !self.stopped && self.entries[window] === entry && entry.store === store && !entry.confirmedClosed &&
+                entry.runtime.session.phase == .open && self.runtime.application.engineIsReady &&
+                store.isPrivate && store.activeProfileID==profileID && store.acceptsNewRuntimeWork &&
+                store.nativeProfileAuthorityValid && store.nativeExtensionControls === controls &&
+                BrowserNativeWindowHost.currentOwner(for:store)==owner
+        }
+        guard cached() else{return nil}
+        return BrowserNativeExtensionManagerAction(isCurrent:cached,perform:{[weak self,weak entry,weak store,weak window] in
+            guard let self,let entry,let store,let window,!EngineNativeEvents.isDelivering,cached(),
+                  window.isVisible,!window.isMiniaturized,window.attachedSheet==nil else{return false}
+            if entry.privateExtensionID != nil{return true}
+            let id=UUID();entry.privateExtensionID=id
+            var heldScope:EnginePrivateExtensionsScope<ArdiaCoreProfile>?
+            var heldRevision:InstalledExtensionPackage?
+            let lifetime=EngineExtensionManagementLifetime(cachedCurrent:{cached() && (heldScope?.isOwnerCurrent() ?? true)})
+            entry.privateExtensionLifetime=lifetime
+            let current:@MainActor()->Bool = {[weak entry] in
+                guard let entry,entry.privateExtensionID==id else{return false}
+                return lifetime.isCurrent({cached() && (heldScope?.isOwnerCurrent() ?? true)}) && entry.privateExtensionID==id
+            }
+            let observe:@MainActor(@escaping @MainActor()->Void)->(@MainActor()->Void) = {[weak store,weak session=entry.runtime.session,weak application=self.runtime.application] changed in
+                guard let store,let session,let application else{changed();return {}}
+                let a=store.observeProfileState(changed),b=session.observe(changed),c=application.observe(changed)
+                return{[weak store,weak session,weak application] in
+                    store?.removeProfileStateObserver(a);session?.removeObserver(b);application?.removeObserver(c)
+                }
+            }
+            entry.privateExtensionObservation=observe{[weak self,weak entry] in
+                lifetime.authorityChanged()
+                guard let self,let entry,entry.privateExtensionID==id,!current() else{return}
+                self.cancelPrivateExtensions(in:entry)
+            }
+            guard entry.privateExtensionID==id,current() else{self.cancelPrivateExtensions(in:entry);return false}
+            store.message="Preparing uBlock Origin for this private window…"
+            entry.privateExtensionTask=Task{@MainActor [weak self,weak entry,weak store,weak window] in
+                guard let self,let entry,let store,let window else{return}
+                guard current(),!Task.isCancelled else{
+                    if entry.privateExtensionID==id{self.cancelPrivateExtensions(in:entry)}
+                    return
+                }
+                do {
+                    let namespace=try await self.profiles.preparePrivateExtensionsNamespace(ownerID:owner,profileID:profileID)
+                    guard !Task.isCancelled,current(),
+                          let scope=entry.runtime.session.privateExtensionsScope(profileID:profileID,namespace:namespace) else{
+                        throw EngineExtensionCatalogFailure.cancelled
+                    }
+                    heldScope=scope
+                    guard current(),scope.isCurrent() else{throw EngineExtensionCatalogFailure.cancelled}
+                    let cancel=self.privateUBlock.install(from:window,scope:scope,cachedCurrent:current,observe:observe,published:{revision in
+                        guard current(),heldRevision==nil else{return};heldRevision=revision
+                    }){[weak self,weak entry,weak store] result in
+                        EngineNativeEvents.scheduleAfterDelivery{
+                            guard let self,let entry,let store,entry.privateExtensionID==id else{return}
+                            var notify=current()
+                            if case .success=result{
+                                notify = notify && heldScope?.isCurrent()==true && current()
+                                if notify,let heldRevision {
+                                    do{try heldRevision.validatePublishedRevision()}catch{notify=false}
+                                }else{notify=false}
+                                notify = notify && current()
+                            }
+                            guard entry.privateExtensionID==id else{return}
+                            self.cancelPrivateExtensions(in:entry)
+                            guard notify,entry.privateExtensionID==nil,cached(),heldScope?.isOwnerCurrent()==true else{return}
+                            switch result {
+                            case .success:store.message="uBlock Origin is enabled for this private window group."
+                            case .failure(.cancelled):store.message=nil
+                            case .failure(.engine(let text)):store.message=text
+                            case .failure(.busy):store.message="An extension installation is already running for this private window group."
+                            case .failure(.timedOut):store.message="The browser couldn’t confirm private access in time. Try again in this private window."
+                            case .failure:store.message="Couldn’t install uBlock Origin for this private window. Try again when its profile is ready."
+                            }
+                        }
+                    }
+                    if entry.privateExtensionID==id{entry.privateExtensionCancellation=cancel;entry.privateExtensionTask=nil}
+                    else{cancel()}
+                }catch{
+                    guard entry.privateExtensionID==id else{return}
+                    let notify=current();self.cancelPrivateExtensions(in:entry)
+                    if notify,entry.privateExtensionID==nil,cached(){store.message=error is CancellationError ? nil:"Couldn’t prepare private extensions. Try again when this private window is ready."}
+                }
+            }
+            return true
+        })
+    }
+    /// Revocation is immediate even if native UI cleanup must leave a callback.
+    private func cancelPrivateExtensions(in entry:Entry) {
+        entry.privateExtensionID=nil;entry.privateExtensionLifetime?.invalidate();entry.privateExtensionLifetime=nil
+        let task=entry.privateExtensionTask;entry.privateExtensionTask=nil;task?.cancel()
+        let observation=entry.privateExtensionObservation;entry.privateExtensionObservation=nil;observation?()
+        let cancellation=entry.privateExtensionCancellation;entry.privateExtensionCancellation=nil
+        if let cancellation{EngineNativeEvents.scheduleAfterDelivery(cancellation)}
+        let clearNotice:@MainActor()->Void = {[weak entry] in
+            guard let entry,entry.privateExtensionID==nil,
+                  entry.store.message=="Preparing uBlock Origin for this private window…" else{return}
+            entry.store.message=nil
+        }
+        if EngineNativeEvents.isDelivering{EngineNativeEvents.scheduleAfterDelivery(clearNotice)}else{clearNotice()}
     }
     func receiveExtensionShortcut(_ payload:[String:Any],page:ArdiaCoreTab)->Bool {
         guard !stopped else{return false};return extensionControls.receiveShortcut(payload,page:page)
@@ -408,6 +532,8 @@ import BrowserCore
         extensionSidePanels.retire(window:window)
         extensionControls.retire(window:window)
         extensionManagers.retire(window:window)
+        cancelPrivateExtensions(in:entry)
+        privateUBlock.retire(window:window)
         profiles.retire(store: entry.store, ownerID: entry.runtime.session.pageBackendOwnerID)
         if !entry.profilesRegistered {
             let adapter = profileRuntime, ownerID = entry.runtime.session.pageBackendOwnerID
@@ -427,6 +553,7 @@ import BrowserCore
         extensionSidePanels.stop()
         extensionControls.stop()
         extensionManagers.stop()
+        privateUBlock.stop()
         extensionCatalog.stop()
         profiles.stop()
         reserved.removeAll()

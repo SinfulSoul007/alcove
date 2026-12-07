@@ -6,6 +6,7 @@ import BrowserCore
     typealias Application = EngineApplication<WindowProfiles, WindowSurface>
     private struct Model { weak var store: BrowserStore? }
     let application: Application, provider: WindowProfiles
+    let transientDirectories: EngineTransientProfileDirectories
     var sessions: [UUID: Application.Session] = [:]
     private var models: [UUID: Model] = [:]
     var sources: [UUID: SourceFixture] = [:]
@@ -19,7 +20,9 @@ import BrowserCore
     var isReady: Bool { application.engineIsReady }
     var isAlive: Bool { application.engineIsAlive }
     init(root: URL) throws {
+        let root = root.resolvingSymlinksInPath()
         application = try Application(root: root); provider = WindowProfiles(root)
+        transientDirectories = try EngineTransientProfileDirectories(root: root)
         try application.begin(role: .browser)
         try application.engineDidStart { authority in
             self.provider.authority = authority
@@ -62,9 +65,16 @@ import BrowserCore
         if let id = nextReservation {
             nextReservation = nil; _ = try application.evictStorage(id); retired.remove(id); return id
         }
-        let id = UUID(); precondition(!excluding.contains(id)); reservedPrivateStorage.insert(id); return id
+        let id = try transientDirectories.claim(excluding: excluding.union(reservedPrivateStorage))
+        reservedPrivateStorage.insert(id); return id
     }
     func retirePrivateStorage(_ id: UUID) { retired.insert(id) }
+    func privateExtensionsNamespace(storageID: UUID, validating: @escaping @MainActor () -> Bool) -> EnginePrivateExtensionsNamespace? {
+        transientDirectories.privateExtensionsNamespace(storageID, validating: { [weak self] in
+            guard let self, self.isReady, !self.stopped, !self.retired.contains(storageID) else { return false }
+            return validating()
+        })
+    }
     func stop() { stopped = true }
     func complete(_ index: Int) {
         let pending = provider.pending.remove(at: index)
@@ -78,8 +88,58 @@ import BrowserCore
     return predicate()
 }
 
+@MainActor private func runPrivateExtensionsPreparationChecks(root: URL, key: SymmetricKey,
+                                                              check: (Bool, String) -> Void) async throws {
+    let runtime = try ProfileBindingFixture(root: root.appendingPathComponent("engine/Chromium"))
+    let coordinator = BrowserProfileBindings(runtime: runtime)
+    let blank = BrowserStore(isPrivate: true, pageEngine: .chromium, dataRoot: root.appendingPathComponent("blank"), keyProvider: { _ in key })
+    let waiting = BrowserStore(isPrivate: true, pageEngine: .chromium, dataRoot: root.appendingPathComponent("waiting"), keyProvider: { _ in key })
+    let closing = BrowserStore(isPrivate: true, pageEngine: .chromium, dataRoot: root.appendingPathComponent("closing"), keyProvider: { _ in key })
+    defer { coordinator.stop(); runtime.application.runReturned(); blank.shutdown(); waiting.shutdown(); closing.shutdown() }
+    let profileID = blank.activeProfileID, ownerID = try runtime.add(blank)
+    try coordinator.register(store: blank, ownerID: ownerID)
+    check(try await awaitProfileBinding { blank.nativeProfileBindingReady } && runtime.binds.isEmpty &&
+          coordinator.privateExtensionsNamespace(ownerID: ownerID, profileID: profileID) == nil,
+          "A blank private window does not reserve or load a parent before extension preparation")
+    let namespace = try await coordinator.preparePrivateExtensionsNamespace(ownerID: ownerID, profileID: profileID)
+    let session = runtime.sessions[ownerID]!
+    check(session.privateExtensionsScope(profileID: profileID, namespace: namespace)?.isCurrent() == true &&
+          runtime.binds.count == 1 && runtime.binds.first?.1.key.isPrivate == true &&
+          session.surface.nativePages.isEmpty && blank.session.spaces[0].tabs[0].url.isEmpty,
+          "Explicit private extension preparation reserves and binds before the first website")
+
+    let waitingOwner = try runtime.add(waiting)
+    try coordinator.register(store: waiting, ownerID: waitingOwner)
+    runtime.provider.delayed = true
+    do {
+        _ = try await coordinator.preparePrivateExtensionsNamespace(ownerID: waitingOwner, profileID: profileID, timeout: .seconds(1))
+        check(false, "A withheld parent callback cannot hold private extension preparation indefinitely")
+    } catch BrowserPrivateExtensionsPreparationError.timedOut {
+        check(runtime.provider.pending.count == 1, "Preparation timeout leaves the issued native load under the profile binder's ownership")
+    }
+    let closingOwner = try runtime.add(closing), closingSession = runtime.sessions[closingOwner]!
+    try coordinator.register(store: closing, ownerID: closingOwner)
+    let interrupted = Task { try await coordinator.preparePrivateExtensionsNamespace(ownerID: closingOwner, profileID: profileID, timeout: .seconds(3)) }
+    check(try await awaitProfileBinding { runtime.provider.pending.count == 2 },
+          "Private extension preparation waits for its exact transient parent load")
+    closingSession.surface.cancelsCloseSynchronously = true
+    _ = closingSession.requestClose()
+    do {
+        _ = try await interrupted.value
+        check(false, "A canceled close cannot revive the interrupted preparation")
+    } catch BrowserPageSourceError.unavailable {
+        check(closingSession.phase == .open, "A close request revokes the pending preparation even after immediate cancellation")
+    }
+    runtime.provider.delayed = false
+    while !runtime.provider.pending.isEmpty { runtime.complete(0) }
+    let retried = try await coordinator.preparePrivateExtensionsNamespace(ownerID: closingOwner, profileID: profileID)
+    check(retried.storageID != namespace.storageID && closingSession.privateExtensionsScope(profileID: profileID, namespace: retried)?.isCurrent() == true,
+          "A new request after close cancellation can prepare only the reopened owner's group")
+}
+
 @MainActor func runBrowserProfileBindingChecks(root: URL, key: SymmetricKey,
                                                check: (Bool, String) -> Void) async throws {
+    try await runPrivateExtensionsPreparationChecks(root: root.appendingPathComponent("private-extensions"), key: key, check: check)
     let store = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("normal"), keyProvider: { _ in key })
     let runtime = try ProfileBindingFixture(root: root.appendingPathComponent("engine/Chromium"))
     let coordinator = BrowserProfileBindings(runtime: runtime)

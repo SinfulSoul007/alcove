@@ -7,13 +7,19 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
     public typealias Session = EngineWindowSession<Provider,Surface>
     public let root: URL
     public private(set) var phase = EngineApplicationPhase.idle {
-        didSet { authorityVersion &+= 1 }
+        didSet {
+            let version = authorityVersion &+ 1
+            if phase != oldValue { lifecycleAuthorityVersion = version }
+            authorityVersion = version
+        }
     }
     /// Detect authority changes across a synchronous native ownership query.
     public private(set) var authorityVersion: UInt64 = 0 { didSet { notifyObservers() } }
     public private(set) var role: EngineProcessRole?
     private var registered: Set<UUID> = []
     private var suspended: Set<UUID> = []
+    private var lifecycleAuthorityVersion: UInt64 = 0
+    private var storageAuthorityVersions: [UUID: UInt64] = [:]
     private var pool: EngineProfilePool<Provider>?
     private var ownedWindows: [UUID: Session] = [:]
     private var observations: [UUID: UUID] = [:]
@@ -37,16 +43,31 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
     public func isStorageAvailable(_ key: EngineProfileKey) -> Bool {
         engineIsReady && registered.contains(key.storageID) && !suspended.contains(key.storageID)
     }
+    public func storageAuthorityVersion(for key: EngineProfileKey) -> UInt64? {
+        guard isStorageAvailable(key), let version = storageAuthorityVersions[key.storageID] else { return nil }
+        // Both stamps come from the same serial, so the latest relevant
+        // lifecycle or storage change is sufficient to invalidate old scopes.
+        return max(lifecycleAuthorityVersion, version)
+    }
     public func isStoragePresentable(_ key: EngineProfileKey) -> Bool {
         engineIsAlive && pool != nil && registered.contains(key.storageID) && !suspended.contains(key.storageID)
     }
     public func setRegisteredStorage(_ ids: Set<UUID>) throws {
         guard !ids.contains(UUID(uuidString: "00000000-0000-0000-0000-000000000000")!) else { throw EngineApplicationError.invalidStorage }
-        registered = ids; suspended.formIntersection(ids); authorityVersion &+= 1
+        let version = authorityVersion &+ 1
+        for id in ids.symmetricDifference(registered) {
+            storageAuthorityVersions[id] = ids.contains(id) ? version : nil
+        }
+        registered = ids
+        suspended.formIntersection(ids)
+        authorityVersion = version
     }
     public func setStorageSuspended(_ id: UUID, _ value: Bool) throws {
         guard registered.contains(id) else { throw EngineApplicationError.invalidStorage }
-        if value { suspended.insert(id) } else { suspended.remove(id) }; authorityVersion &+= 1
+        let version = authorityVersion &+ 1
+        if suspended.contains(id) != value { storageAuthorityVersions[id] = version }
+        if value { suspended.insert(id) } else { suspended.remove(id) }
+        authorityVersion = version
     }
     public func begin(role: EngineProcessRole) throws {
         guard phase == .idle else { throw EngineApplicationError.invalidState }
@@ -83,7 +104,7 @@ public enum EngineApplicationError: Error { case invalidState, unavailable, inva
     }
     public func runReturned() {
         guard phase != .stopped else { return }
-        phase = .stopped; cleanup(); registered.removeAll(); suspended.removeAll()
+        phase = .stopped; cleanup(); registered.removeAll(); suspended.removeAll(); storageAuthorityVersions.removeAll()
     }
     /// Reuse requires actual retirement of every private context for this key.
     /// Cache eviction does not delete website data or complete an erasure.

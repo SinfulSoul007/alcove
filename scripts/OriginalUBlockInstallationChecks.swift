@@ -12,16 +12,29 @@ import BrowserCore
         var reviewed:(@MainActor(Bool)->Void)?,published:EngineOriginalUBlockInstallationSession<Profile>.PublicationCompletion?
         var installed:EngineExtensionInstallationSession<Profile>.Completion?,expired:(@MainActor()->Void)?
         var nativeCancels=0,reviewCancels=0,prepareCancels=0,publishCancels=0
+        var cancelNative:(@MainActor()->Void)?
+        var inline=false
+        var usesActivation=false
+        var inlineActivationResult:Result<String,EngineExtensionCatalogFailure>?
+        var activated:EngineExtensionInstallationSession<Profile>.Completion?
+        var activationID:String?,activationURL:URL?,activationCancels=0
+        var cancelActivation:(@MainActor()->Void)?
+        lazy var activation:EngineOriginalUBlockInstallationSession<Profile>.Activation = {[weak self] id,url,answer in
+            self?.events.append("activate")
+            self?.activationID=id;self?.activationURL=url;self?.activated=answer
+            if let result=self?.inlineActivationResult{answer(result)}
+            return{[weak self] in self?.activationCancels+=1;self?.cancelActivation?()}
+        }
         lazy var scope=EngineExtensionCatalogScope(profile:profile,directory:"/original/profile",isCurrent:{[weak self] in self?.valid==true})!
-        lazy var session=EngineOriginalUBlockInstallationSession(scope:scope,isReady:{[weak self] in self?.ready==true},schedule:{[weak self] in self?.queue.append($0)},startTimeout:{[weak self] in self?.expired=$0;return{}},prepare:{[weak self] answer in
+        lazy var session=EngineOriginalUBlockInstallationSession(scope:scope,isReady:{[weak self] in self?.ready==true},schedule:{[weak self] action in if self?.inline==true{action()}else{self?.queue.append(action)}},startTimeout:{[weak self] in self?.expired=$0;return{}},prepare:{[weak self] answer in
             self?.events.append("prepare");self?.prepared=answer;return{[weak self] in self?.prepareCancels+=1}
         },review:{[weak self] package,answer in
             self?.events.append("review");self?.reviewed=answer;return{[weak self] in self?.reviewCancels+=1}
         },publish:{[weak self] package,answer in
             self?.events.append("publish");self?.published=answer;return{[weak self] in self?.publishCancels+=1}
         },install:{[weak self] command,answer in
-            self?.events.append("install");self?.installed=answer;return{[weak self] in self?.nativeCancels+=1}
-        })
+            self?.events.append("install");self?.installed=answer;return{[weak self] in self?.nativeCancels+=1;self?.cancelNative?()}
+        },activate:usesActivation ? activation:nil)
         init(package:PreparedExtensionPackage){self.package=package}
         func begin(){_ = session.begin{[weak self] in self?.completed.append($0)}}
         func flush(){var n=0;while !queue.isEmpty{queue.removeFirst()();n+=1;precondition(n<30)}}
@@ -50,6 +63,89 @@ import BrowserCore
         do{let f=Fixture(package:try package());f.toNative();let answer=f.installed;f.session.cancel();answer?(.success("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));check(f.nativeCancels==1 && f.completed==[.failure(.cancelled)],"Cancellation retires native reply without claiming rollback")}
         do{let f=Fixture(package:try package());f.begin();f.flush();f.expired?();f.prepared?(.success(f.package));f.flush();check(f.prepareCancels==1 && f.completed==[.failure(.timedOut)] && !f.events.contains("review"),"Timeout cancels download and ignores late resources")}
         do{let f=Fixture(package:try package());f.toNative();f.installed?(.failure(.engine("Policy refused")));f.flush();check(f.completed==[.failure(.engine("Policy refused"))],"Native policy error is preserved")}
+        do {
+            let f = Fixture(package: try package())
+            f.toNative()
+            f.cancelNative = { [weak f] in f?.valid = false }
+            f.installed?(.success("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+            f.flush()
+            check(f.completed == [.failure(.cancelled)], "native transport cleanup can revoke authority before success")
+        }
+        do {
+            let f = Fixture(package: try package())
+            f.toNative()
+            f.installed?(.success("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+            f.installed?(.success("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+            check(f.queue.count == 1, "first native reply schedules one completion")
+            f.flush()
+        }
+        let extensionID = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let publishedPath = "/original/profile/AlcoveExtensions/published"
+        do {
+            let f = Fixture(package: try package()); f.usesActivation = true; f.toNative()
+            f.installed?(.success(extensionID)); f.installed?(.success(extensionID)); f.flush()
+            check(f.events.filter { $0 == "activate" }.count == 1 && f.activationID == extensionID && f.activationURL?.path == publishedPath,
+                  "only the acknowledged ID and published URL enter activation once")
+            check(f.completed.isEmpty && f.session.busy, "native installation waits for activation")
+            f.activated?(.success(extensionID)); f.activated?(.failure(.unavailable)); f.flush()
+            check(f.completed == [.success(extensionID)] && f.activationCancels == 1, "activation success completes once")
+        }
+        do {
+            let f = Fixture(package: try package()); f.usesActivation = true; f.toNative()
+            f.installed?(.failure(.engine("Load denied"))); f.flush()
+            check(f.completed == [.failure(.engine("Load denied"))] && f.activated == nil, "failed install never activates")
+        }
+        do {
+            let f = Fixture(package: try package()); f.usesActivation = true; f.toNative()
+            f.installed?(.success(extensionID)); f.valid = false; f.flush()
+            check(f.completed == [.failure(.cancelled)] && f.activated == nil, "scope revoked before installation reply never activates")
+        }
+        do {
+            let f = Fixture(package: try package()); f.usesActivation = true; f.toNative()
+            f.installed?(.success(extensionID)); f.flush()
+            f.activated?(.success(String(repeating: "b", count: 32))); f.flush()
+            check(f.completed == [.failure(.invalidReply)], "activation cannot replace the installed ID")
+        }
+        do {
+            let f = Fixture(package: try package()); f.usesActivation = true; f.toNative()
+            f.installed?(.success(extensionID)); f.flush()
+            f.activated?(.failure(.engine("Private access denied"))); f.flush()
+            check(f.completed == [.failure(.engine("Private access denied"))], "activation error is the install result")
+        }
+        do {
+            let f = Fixture(package: try package()); f.usesActivation = true; f.toNative()
+            f.installed?(.success(extensionID)); f.flush()
+            f.activated?(.success(extensionID)); f.session.cancel(); f.flush()
+            check(f.completed == [.failure(.cancelled)] && f.activationCancels == 1, "cancellation fences queued activation success")
+        }
+        do {
+            let f = Fixture(package: try package()); f.usesActivation = true; f.toNative()
+            f.installed?(.success(extensionID)); f.flush()
+            f.expired?(); f.activated?(.success(extensionID)); f.flush()
+            check(f.completed == [.failure(.timedOut)] && f.activationCancels == 1, "install deadline covers private activation")
+        }
+        do {
+            let f = Fixture(package: try package()); f.usesActivation = true; f.toNative()
+            f.installed?(.success(extensionID)); f.flush()
+            f.cancelActivation = { [weak f] in f?.session.cancel() }
+            f.activated?(.success(extensionID)); f.flush()
+            check(f.completed == [.failure(.cancelled)] && f.activationCancels == 1, "reentrant cancellation during activation cleanup wins before delivery")
+        }
+        do {
+            let f = Fixture(package: try package()); f.usesActivation = true; f.toNative()
+            f.inline = true; f.inlineActivationResult = .success(extensionID)
+            f.installed?(.success(extensionID))
+            check(f.completed == [.success(extensionID)] && f.activationCancels == 1 && f.nativeCancels == 1,
+                  "inline activation keeps completion and cleanup exactly once")
+        }
+        do {
+            let f = Fixture(package: try package()); f.usesActivation = true; f.toNative()
+            f.inline = true; f.inlineActivationResult = .success(extensionID)
+            f.cancelActivation = { [weak f] in f?.valid = false }
+            f.installed?(.success(extensionID))
+            check(f.completed == [.failure(.cancelled)] && f.activationCancels == 1,
+                  "inline activation reply waits for transport cleanup before success")
+        }
         if CommandLine.arguments.count>1 {
             let bytes=try Data(contentsOf:URL(fileURLWithPath:CommandLine.arguments[1])),prepared=try EngineOriginalUBlockRelease.prepare(bytes,stagingRoot:root)
             defer{try? prepared.discard()}

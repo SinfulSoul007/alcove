@@ -100,6 +100,21 @@ import BrowserCore
         privateCoordinator.unbindNativeControls(from:button)
         privateCoordinator.open(button)
         check(privateProvider.opens==1,"Private view teardown revokes the captured native provider")
+        privateCoordinator.bind(store:privateStore,web:nil,profileID:nil,button:button)
+        privateProvider.onPrivateEligibility={_ in window.orderOut(nil)}
+        privateCoordinator.open(button);privateProvider.onPrivateEligibility=nil
+        check(privateProvider.opens==1,"A private capability query cannot dispatch after hiding its source window")
+        window.makeKeyAndOrderFront(nil)
+        privateProvider.onPrivateEligibility={_ in privateStore.isShuttingDown=true}
+        privateCoordinator.open(button);privateProvider.onPrivateEligibility=nil
+        check(privateProvider.opens==1,"Shutdown during private capability validation prevents toolbar dispatch")
+        privateStore.isShuttingDown=false
+        let movedWindow=NSWindow(contentRect:NSRect(x:820,y:100,width:400,height:300),styleMask:[.titled,.closable],backing:.buffered,defer:false)
+        movedWindow.isReleasedWhenClosed=false;defer{movedWindow.close()}
+        privateProvider.onPrivateEligibility={_ in movedWindow.contentView!.addSubview(button)}
+        privateCoordinator.open(button);privateProvider.onPrivateEligibility=nil
+        check(privateProvider.opens==1,"Moving a private toolbar anchor during validation cannot transfer its source authority")
+        window.contentView!.addSubview(button)
         print("Native extension control routing: \(count) checks, \(failures) failures")
         exit(failures==0 ? 0:1)
     }
