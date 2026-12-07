@@ -131,6 +131,11 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     }
     @discardableResult func cancelRemoval()->Bool{guard confirmation != nil else{return false};clearConfirmation();return true}
     func refresh(){guard installation==nil else{return};installationError=nil;session?.refresh()}
+    var canRefreshAfterReturn:Bool{!isClosed && !busy && confirmation==nil && installation==nil}
+    func refreshAfterReturn(){
+        guard canRefreshAfterReturn else{return}
+        session?.refresh()
+    }
     func perform(_ command:EngineExtensionManagementCommand){
         // Destructive and permission actions use their current catalog row routes.
         switch command {
@@ -185,6 +190,8 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     private var sourceObservation:(any NSObjectProtocol)?
     private var didClose=false
     private weak var closingSheet:NSWindow?
+    private enum Foreground:Equatable {case initial,key,away,pending(UUID)}
+    private var foreground:Foreground = .initial
     private final class Weak {weak var value:BrowserNativeExtensionManagerWindow?;init(_ value:BrowserNativeExtensionManagerWindow){self.value=value}}
     private static var registry:[ObjectIdentifier:Weak]=[:]
     static var active:BrowserNativeExtensionManagerWindow? {
@@ -206,8 +213,27 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     required init?(coder:NSCoder){fatalError("init(coder:) has not been implemented")}
     deinit{if let sourceObservation{NotificationCenter.default.removeObserver(sourceObservation)}}
     func surface(){guard !didClose else{return};window?.makeKeyAndOrderFront(nil)}
+    func windowDidBecomeKey(_ notification:Notification){
+        guard !didClose,let window,notification.object as? NSWindow === window,window.delegate === self,window.isKeyWindow else{return}
+        let returning=foreground == .away
+        if foreground == .initial || returning{foreground = .key}
+        guard returning,window.attachedSheet==nil,model.canRefreshAfterReturn else{return}
+        let ticket=UUID();foreground = .pending(ticket)
+        EngineNativeEvents.scheduleAfterDelivery{[weak self,weak window] in
+            guard let self,self.foreground == .pending(ticket) else{return}
+            self.foreground = .key
+            guard !self.didClose,let window,self.window === window,window.delegate === self,
+                  window.isKeyWindow,window.attachedSheet==nil else{return}
+            self.model.refreshAfterReturn()
+        }
+    }
+    func windowDidResignKey(_ notification:Notification){
+        guard !didClose,let window,notification.object as? NSWindow === window,window.delegate === self,
+              foreground != .initial else{return}
+        foreground = .away
+    }
     func windowWillClose(_ notification:Notification){
-        guard !didClose else{return};didClose=true
+        guard !didClose else{return};didClose=true;foreground = .initial
         if let sourceObservation{NotificationCenter.default.removeObserver(sourceObservation)};sourceObservation=nil
         if let window{Self.registry.removeValue(forKey:ObjectIdentifier(window))}
         model.close();closed()

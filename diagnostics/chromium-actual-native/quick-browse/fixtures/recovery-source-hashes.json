@@ -26,16 +26,16 @@
       "beforeSHA256": "19784fb15d74e4caf8498cbcc35f1c07da445b6b008740bff21720ba03e63910"
     },
     "Sources/Browser/LibraryUI.swift": {
-      "afterSHA256": "f4e6c1481ca7b17d086199e2f5ef16d2993cebfd59d48b623370eee32c40c1f4",
-      "beforeSHA256": "9714971352284210487799233bf616afbe67024087c40ae533990b79b19ea2f6"
+      "afterSHA256": "82ca7f94eea814e491719f797c20469f73d4b9fd35f742da23737779b3320630",
+      "beforeSHA256": "be7a95c773ae409a9cc4677c9dfa5839f4d761ed66f7bf7fc03956e9af44eac6"
     },
     "Sources/Browser/QuickBrowseStore.swift": {
       "afterSHA256": "930540ecc5c25f0cfadfc19b3e81b09155b359b183ebdf7611f286e52e3c6c63",
       "beforeSHA256": "19f367ed27b65842b0983b4bdc25b0ba6aacf8c26a45384ab0efb0ddaba4da2e"
     }
   },
-  "gitBase": "330aae2444961fe81f0148b608c4b7bcd9788979",
-  "gitBasePatchSHA256": "daf20c7897b6779317ad68b4b16be4678e3eea28ffbda03bf6ba73c2a96f07a5",
+  "gitBase": "a63d2f2c34383a51a4201be6b53e39bec4791d78",
+  "gitBasePatchSHA256": "6c90645f83a652c913c82577a49f5eff27574ebfdfbbcf2ec73ceaaa284d4f87",
   "originalRecoveryGitBase": "5e1806fca8ec90a5c4443a567d458bf783080cb3",
   "originalRecoveryPatchSHA256": "3d306e87e2947a42066f051c8abb01490ab3c7b4c06cf745b87f5f2f277e7d06",
   "patchSHA256": "5d867f3c4e23fa62d288c1f63d95787a3e7791fd589c1b728450a77701d11298",

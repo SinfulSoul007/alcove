@@ -189,8 +189,11 @@ struct SettingsPanel: View {
             GroupBox("Privacy") {
                 VStack(alignment: .leading, spacing: 12) {
                     if !store.savingEnabled && !store.isPrivate {
-                        Button(store.unlocking ? "Unlocking…" : "Unlock Local Data…") { store.unlockLocalData() }.disabled(store.unlocking)
-                        Text("Saving is paused. Existing data is preserved until Keychain access is restored.").foregroundStyle(.orange)
+                        let canRetry = store.metadataWriter.vault != nil
+                        Button(canRetry ? (store.unlocking ? "Retrying…" : "Retry Saving") : (store.unlocking ? "Unlocking…" : "Unlock Local Data…")) {
+                            store.unlockLocalData()
+                        }.disabled(store.unlocking)
+                        Text("Local saving is paused. Your existing data is preserved.").foregroundStyle(.orange)
                     }
                     Text(store.isPrivate ? "Private window: cookies and website storage stay in memory. Sessions and history are not saved." : "Sessions, profile libraries and preferences are encrypted locally with a key held in macOS Keychain. Website storage is managed separately by \(store.pageEngine == .chromium ? "Chromium" : "WebKit").")
                     if store.isPrivate {
@@ -203,8 +206,14 @@ struct SettingsPanel: View {
                     Text("Camera and microphone requests require your permission. Location and notification features are not supported in this preview.")
                     HStack {
                         Button("Clear History") { store.clearHistory() }.disabled(!store.canModifyLocalMetadata || (!store.isPrivate && store.profileUnavailable(store.activeProfileID)))
-                        Button(!store.isPrivate && store.activeProfile.isPendingClear ? "Retry Website Data Clear…" : "Clear Website Data…") { store.requestClearProfileData(store.activeProfileID) }
-                            .disabled(!store.canModifyLocalMetadata || store.profileDataOperationInProgress || (!store.isPrivate && (store.activeProfile.isPendingDeletion || (!store.activeProfile.isPendingClear && store.profileUnavailable(store.activeProfileID)))))
+                        if store.supportsProfileDataErasure {
+                            Button(!store.isPrivate && store.activeProfile.isPendingClear ? "Retry Website Data Clear…" : "Clear Website Data…") { store.requestClearProfileData(store.activeProfileID) }
+                                .disabled(!store.canModifyLocalMetadata || store.profileDataOperationInProgress || (!store.isPrivate && (store.activeProfile.isPendingDeletion || (!store.activeProfile.isPendingClear && store.profileUnavailable(store.activeProfileID)))))
+                        }
+                    }
+                    if !store.supportsProfileDataErasure {
+                        Text("Clearing website data is unavailable in this build. Clear History removes the history, recently closed tabs, and archive for the current profile.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }.font(.system(size: 12)).padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }

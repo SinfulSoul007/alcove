@@ -47,6 +47,7 @@ extension BrowserStore {
     }
 
     func requestDeleteProfile(_ id: UUID) {
+        guard supportsProfileDataErasure else { message = "Deleting profiles is unavailable in this build."; return }
         guard profileManagementReady(), let profile = profiles.first(where: { $0.id == id }),
               !profile.isDefault, !profile.isPendingClear, profile.isPendingDeletion || !profileUnavailable(id),
               !session.spaces.contains(where: { $0.effectiveProfileID == id }) else { return }
@@ -59,6 +60,7 @@ extension BrowserStore {
     }
 
     func requestClearProfileData(_ id: UUID) {
+        guard supportsProfileDataErasure else { message = "Clearing website data is unavailable in this build."; return }
         guard !isShuttingDown, canModifyLocalMetadata, !profileDataOperationInProgress else { return }
         let pending: Bool
         let name: String

@@ -42,6 +42,8 @@ enum ProfileError: LocalizedError {
 }
 
 extension BrowserStore {
+    var supportsProfileDataErasure: Bool { pageEngine == .webKit }
+
     func deleteProfile(_ id: UUID, removeStore: @escaping @MainActor (UUID) async throws -> Void = { id in
         for attempt in 0..<50 {
             try Task.checkCancellation()
@@ -50,7 +52,7 @@ extension BrowserStore {
             catch {if attempt == 49 {throw error};try await Task.sleep(for:.milliseconds(100))}
         }
     }) async throws {
-        guard pageEngine == .webKit else { throw ProfileError.wrongEngine }
+        guard supportsProfileDataErasure else { throw ProfileError.wrongEngine }
         guard !isPrivate else { throw ProfileError.privateMode }
         guard !isShuttingDown else { throw CancellationError() }
         let writer = metadataWriter
@@ -115,7 +117,7 @@ extension BrowserStore {
     func clearProfileData(_ id: UUID, removeData: @escaping @MainActor (WKWebsiteDataStore) async throws -> Void = { dataStore in
         await withCheckedContinuation { continuation in dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) { continuation.resume() } }
     }) async throws {
-        guard pageEngine == .webKit else { throw ProfileError.wrongEngine }
+        guard supportsProfileDataErasure else { throw ProfileError.wrongEngine }
         guard !isShuttingDown else { throw CancellationError() }
         let writer = metadataWriter
         if writer !== self {

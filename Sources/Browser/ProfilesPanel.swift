@@ -22,9 +22,12 @@ struct ProfilesPanel: View {
                         Text("Manage profiles from a normal window using Alcove → Manage Profiles. This private window’s tabs and website storage stay separate and are not saved.")
                     } else {
                         if !store.savingEnabled {
+                            let canRetry = store.metadataWriter.vault != nil
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("Local data is locked. Unlock it to change profiles or retry a pending operation.").font(.callout)
-                                Button(store.unlocking ? "Unlocking…" : "Unlock Local Data…") { store.unlockLocalData() }.disabled(store.unlocking)
+                                Text("Local saving is paused. Resume saving to change profiles.").font(.callout)
+                                Button(canRetry ? (store.unlocking ? "Retrying…" : "Retry Saving") : (store.unlocking ? "Unlocking…" : "Unlock Local Data…")) {
+                                    store.unlockLocalData()
+                                }.disabled(store.unlocking)
                             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
                         }
                         Text("Spaces using the same profile share website logins, Favorites, bookmarks and history. Different profiles keep these separate. Profiles organize browsing within your macOS account; anyone using the unlocked app can switch between them.").font(.callout).foregroundStyle(.secondary)
@@ -34,7 +37,13 @@ struct ProfilesPanel: View {
                             if store.profileDataOperationInProgress { ProgressView().controlSize(.small); Text("Finishing profile operation…").font(.caption).foregroundStyle(.secondary) }
                         }
                         ForEach(store.profiles) { profile in profileRow(profile) }
-                        Text("Website storage is managed by \(store.pageEngine == .chromium ? "Chromium" : "WebKit"). Clearing a profile keeps its bookmarks and downloaded files. Deleting an unused profile permanently removes its library and website data.").font(.caption).foregroundStyle(.secondary)
+                        if store.supportsProfileDataErasure {
+                            Text("Website storage is managed by WebKit. Clearing a profile keeps its bookmarks and downloaded files. Deleting an unused profile permanently removes its library and website data.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Clearing website data and deleting profiles are unavailable in this build. Your profiles and their website data are kept.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                     }
                 }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -62,24 +71,34 @@ struct ProfilesPanel: View {
             }
             if profile.isPendingDeletion {
                 Text("Deletion is unfinished. This profile is paused until its website data and saved entry can be removed.").font(.caption).foregroundStyle(.orange)
-                Button("Retry Deletion…", role: .destructive) { store.requestDeleteProfile(profile.id) }.disabled(!store.canManageProfiles || count != 0)
+                if store.supportsProfileDataErasure {
+                    Button("Retry Deletion…", role: .destructive) { store.requestDeleteProfile(profile.id) }.disabled(!store.canManageProfiles || count != 0)
+                }
             } else if profile.isPendingClear {
-                Text("Website-data clearing is unfinished. Retry to finish clearing it and resume this profile. Links queued after the initial reset are kept.").font(.caption).foregroundStyle(.orange)
-                Button("Retry Clear…") { store.requestClearProfileData(profile.id) }.disabled(!store.canManageProfiles)
+                if store.supportsProfileDataErasure {
+                    Text("Website-data clearing is unfinished. Retry to finish clearing it and resume this profile. Links queued after the initial reset are kept.").font(.caption).foregroundStyle(.orange)
+                    Button("Retry Clear…") { store.requestClearProfileData(profile.id) }.disabled(!store.canManageProfiles)
+                } else {
+                    Text("Website-data clearing is unfinished. This profile remains paused, and its queued links are kept.").font(.caption).foregroundStyle(.orange)
+                }
             } else {
                 if !available { Text("This profile is temporarily unavailable. Unlock local data or wait for its operation to finish.").font(.caption).foregroundStyle(.orange) }
                 HStack {
                     Button(current ? "Used by This Space" : "Use for This Space…") { store.requestAssignProfile(profile.id, to: store.space.id) }.disabled(!enabled || current || store.profileUnavailable(store.activeProfileID))
                     Button("New Space…") { store.requestNewSpace(profileID: profile.id) }.disabled(!enabled)
                     Spacer(minLength: 0)
-                    Menu {
-                        Button("Clear Website Data…", role: .destructive) { store.requestClearProfileData(profile.id) }.disabled(!enabled)
-                        if !profile.isDefault {
-                            Button("Delete Profile…", role: .destructive) { store.requestDeleteProfile(profile.id) }.disabled(!enabled || count != 0)
-                        }
-                    } label: { Image(systemName: "ellipsis").frame(width: 20) }.menuStyle(.borderlessButton).menuIndicator(.hidden).accessibilityLabel("Actions for \(profile.name)")
+                    if store.supportsProfileDataErasure {
+                        Menu {
+                            Button("Clear Website Data…", role: .destructive) { store.requestClearProfileData(profile.id) }.disabled(!enabled)
+                            if !profile.isDefault {
+                                Button("Delete Profile…", role: .destructive) { store.requestDeleteProfile(profile.id) }.disabled(!enabled || count != 0)
+                            }
+                        } label: { Image(systemName: "ellipsis").frame(width: 20) }.menuStyle(.borderlessButton).menuIndicator(.hidden).accessibilityLabel("Actions for \(profile.name)")
+                    }
                 }.controlSize(.small)
-                if !profile.isDefault && count > 0 { Text("Assign its Spaces to another profile before deleting it.").font(.caption).foregroundStyle(.secondary) }
+                if store.supportsProfileDataErasure && !profile.isDefault && count > 0 {
+                    Text("Assign its Spaces to another profile before deleting it.").font(.caption).foregroundStyle(.secondary)
+                }
             }
         }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
     }

@@ -13,13 +13,21 @@ import BrowserCore
     @MainActor final class Fixture {
         let profile=Profile(),profileID=UUID()
         var valid=true,catalog:EngineExtensionCatalog,interactive=false
+        var reads:[ObjectIdentifier]=[],installationAnswer:BrowserNativeExtensionInstallationActions.Completion?
+        var installationCancellations=0,offersInstallation=false
         var queue:[@MainActor()->Void]=[],mutations:[EngineExtensionManagementCommand]=[]
         var reply:EngineExtensionManagementSession<Profile>.MutationCompletion?
         var lifetime:EngineExtensionManagementLifetime?
         lazy var scope=EngineExtensionCatalogScope(profile:profile,directory:"/profile/one",isCurrent:{[weak self] in guard let self else{return false};return self.lifetime?.isCurrent({self.valid}) ?? self.valid})!
-        lazy var model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:"Personal",makeSession:{[unowned self] changed in
-            EngineExtensionManagementSession(scope:scope,isReady:{true},schedule:{[weak self] work in if self?.interactive==true{Task{@MainActor in work()}}else{self?.queue.append(work)}},startTimeout:{_ in {}},load:{[weak self] _,gate,answer in
-                if let self,gate(){answer(.success(self.catalog))};return {}
+        lazy var actions=BrowserNativeExtensionInstallationActions(isCurrent:{[weak self] in self?.valid==true},
+            browse:{_ in false},loadUnpacked:{[weak self] _,answer in
+            self?.installationAnswer=answer
+            return{[weak self] in self?.installationCancellations+=1}
+        })
+        lazy var model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:"Personal",
+            installationActions:offersInstallation ? actions:nil,makeSession:{[unowned self] changed in
+            EngineExtensionManagementSession(scope:scope,isReady:{true},schedule:{[weak self] work in if self?.interactive==true{Task{@MainActor in work()}}else{self?.queue.append(work)}},startTimeout:{_ in {}},load:{[weak self] scope,gate,answer in
+                if let self,gate(){self.reads.append(ObjectIdentifier(scope.profile));answer(.success(self.catalog))};return {}
             },mutate:{[weak self] _,command,gate,answer in
                 if let self,gate(){self.mutations.append(command);self.reply=answer;if self.interactive{answer(.failure(.unavailable))}};return {}
             },changed:changed)
@@ -87,6 +95,7 @@ import BrowserCore
         transient.valid=false;authority.authorityChanged();transient.valid=true;pendingApproval?(true);transient.flush()
         check(transient.mutations.isEmpty && transient.model.isClosed,"Suspend and restore cannot revive an outstanding removal confirmation")
         try await applicationCommands()
+        try await foregroundCatalog()
         print("Native extension manager: \(count) checks, \(failures) failures")
         if failures==0,CommandLine.arguments.contains("--showcase") {
             let visual=Fixture(try catalog());visual.interactive=true;visual.model.refresh()
@@ -99,6 +108,86 @@ import BrowserCore
             visualSource.close()
         }
         exit(failures==0 ? 0:1)
+    }
+
+    @MainActor static func foregroundCatalog() async throws {
+        let fixture=Fixture(try catalog(empty:true))
+        fixture.offersInstallation=true
+        let authority=EngineExtensionManagementLifetime(cachedCurrent:{[weak fixture] in fixture?.valid==true})
+        fixture.lifetime=authority
+        let source=NSWindow(contentRect:NSRect(x:0,y:0,width:600,height:450),styleMask:[.titled,.closable],
+                            backing:.buffered,defer:false)
+        source.isReleasedWhenClosed=false
+        let controller=BrowserNativeExtensionManagerWindow(model:fixture.model,sourceWindow:source,closed:{})
+        defer{controller.close();source.close()}
+        guard let manager=controller.window else{check(false,"Foreground fixture has its own native manager");return}
+        func focus(_ window:NSWindow) async throws {
+            window.makeKeyAndOrderFront(nil)
+            let deadline=ContinuousClock.now.advanced(by:.seconds(3))
+            while NSApp.keyWindow !== window,ContinuousClock.now < deadline {
+                try await Task.sleep(for:.milliseconds(20))
+            }
+            guard NSApp.keyWindow === window else {throw CocoaError(.featureUnsupported)}
+        }
+        func settle() async throws {
+            try await Task.sleep(for:.milliseconds(40))
+            fixture.flush()
+        }
+
+        NSApp.activate(ignoringOtherApps:true)
+        try await focus(manager)
+        fixture.start()
+        try await settle()
+        check(fixture.reads.count==1 && fixture.model.catalog?.entries.isEmpty==true,
+              "First native key activation leaves the existing initial catalog read in charge")
+
+        try await focus(source)
+        fixture.catalog=try catalog()
+        try await settle()
+        check(fixture.reads.count==1 && fixture.model.catalog?.entries.isEmpty==true,
+              "Another key window does not read or rewrite this manager's catalog")
+        try await focus(manager)
+        let returnDeadline=ContinuousClock.now.advanced(by:.seconds(3))
+        while fixture.reads.count<2,ContinuousClock.now<returnDeadline {try await settle()}
+        check(fixture.reads==[ObjectIdentifier(fixture.profile),ObjectIdentifier(fixture.profile)]
+              && fixture.model.catalog?.entries.map(\.id)==[id] && fixture.mutations.isEmpty,
+              "Returning to the actual manager reads the changed original-profile registry")
+
+        var answer:(@MainActor(Bool)->Void)?,confirmationCancellations=0
+        fixture.model.requestRemoval(id,confirm:{_,complete in answer=complete;return{confirmationCancellations+=1}})
+        try await focus(source)
+        try await focus(manager)
+        try await settle()
+        check(answer != nil && confirmationCancellations==0 && fixture.reads.count==2 && fixture.mutations.isEmpty,
+              "Foreground refresh leaves a pending removal confirmation intact")
+        answer?(false)
+
+        fixture.model.loadUnpacked(from:manager)
+        try await focus(source)
+        try await focus(manager)
+        try await settle()
+        check(fixture.model.busy && fixture.installationAnswer != nil && fixture.installationCancellations==0
+              && fixture.reads.count==2 && fixture.mutations.isEmpty,
+              "Foreground refresh leaves a pending install review intact")
+        fixture.installationAnswer?(.failure(.cancelled))
+
+        fixture.model.refresh()
+        try await focus(source)
+        try await focus(manager)
+        try await settle()
+        try await settle()
+        check(fixture.reads.count==3 && !fixture.model.busy && fixture.mutations.isEmpty,
+              "Returning during an existing catalog read does not enqueue another")
+
+        try await focus(source)
+        try await focus(manager)
+        // The held catalog transport cannot run until settle drains the fixture queue.
+        fixture.valid=false
+        authority.authorityChanged()
+        fixture.valid=true
+        try await settle()
+        check(fixture.reads.count==3 && fixture.model.isClosed && fixture.mutations.isEmpty,
+              "A profile revoked during the return cannot receive a catalog read after authority is restored")
     }
     @MainActor static func applicationCommands() async throws {
         func wait(_ condition:()->Bool) async throws->Bool {let end=ContinuousClock.now.advanced(by:.seconds(3));while !condition(),ContinuousClock.now<end{try await Task.sleep(for:.milliseconds(20))};return condition()}
