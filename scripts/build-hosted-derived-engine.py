@@ -40,9 +40,14 @@ HELIUM = (
 SOURCE_ARCHIVE = 'ArdiaCore-659b17962c65-source.tar.xz'
 ARCHIVE_PREFIX = 'ardia-engine-source-engine-659b17962c65'
 PGO = 'chrome-mac-arm-8127-1794355046-b82a3291b4e601ca7bb3204990dee47813d1054d-a059438ae17f35f9bd8a169ce1d97ef2ed8d5029.profdata'
-PGO_BYTES = 89_985_444
-PGO_MD5 = '771e4d90e4580456898ddf9a03252205'
+# The pinned Chromium hook automatically decodes the publisher's GCS object.
+# The decoded pins were measured from an independently verified response for this generation.
 PGO_GENERATION = '1794357178183958'
+PGO_STORED_BYTES = 89_985_444
+PGO_STORED_MD5 = '771e4d90e4580456898ddf9a03252205'
+PGO_STORED_SHA256 = 'edd6ba4facde2cf6944d7ed4a7f7851d370b0ebaed131f7f1a70816bf7260cf9'
+PGO_DECODED_BYTES = 318_905_408
+PGO_DECODED_SHA256 = '7e57c60838e577ccf1e27993bfc320844892b1f990499342d36a22471b34ce2c'
 PATCHES = ('alcove-safe-storage-namespace.patch', 'extension-grant-eligibility.patch', 'pre-start-engine-identity.patch')
 GIB = 1 << 30
 INITIAL_FREE = 64 * GIB
@@ -64,8 +69,8 @@ def require(condition, reason):
         raise BuildError(reason)
 
 
-def digest(path, algorithm='sha256'):
-    value = hashlib.new(algorithm, usedforsecurity=(algorithm != 'md5'))
+def digest(path):
+    value = hashlib.sha256()
     with path.open('rb') as stream:
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             value.update(chunk)
@@ -438,13 +443,27 @@ class Builder:
             'siso':siso, 'clangVersion':self.quick(str(clang),'--version'),'clangSHA256':digest(clang),
         }
         profile_file = self.src/'chrome/build/mac-arm.pgo.txt'
-        require(profile_file.read_text().strip()==PGO, 'ARM profiling input marker differs from the pinned target')
+        marker = profile_file.read_text().strip() if profile_file.is_file() else None
         profile = self.src/'chrome/build/pgo_profiles'/PGO
-        require(profile.is_file() and profile.stat().st_size==PGO_BYTES and digest(profile,'md5')==PGO_MD5,
-                'ARM PGO profile differs from the pinned object metadata')
-        self.record['armPGO'] = {'filename':PGO,'bytes':PGO_BYTES,'publisherObjectGeneration':PGO_GENERATION,
-                                 'publisherMD5':PGO_MD5,'sha256':digest(profile)}
+        expected = {'bytes': PGO_DECODED_BYTES, 'sha256': PGO_DECODED_SHA256}
+        observed = {'bytes': profile.stat().st_size, 'sha256': digest(profile)} if profile.is_file() else None
+        self.record['armPGO'] = {
+            'filename': PGO,
+            'marker': {'expected': PGO, 'observed': marker},
+            'publisherObjectReference': {
+                'url': f'https://storage.googleapis.com/chromium-optimization-profiles/pgo_profiles/{PGO}?generation={PGO_GENERATION}',
+                'generation': PGO_GENERATION,
+                'storedEncoding': 'gzip',
+                'storedBytes': PGO_STORED_BYTES,
+                'storedMD5': PGO_STORED_MD5,
+                'storedSHA256': PGO_STORED_SHA256,
+                'verifiedInThisRun': False,
+            },
+            'decodedCompilerInput': {'expected': expected, 'observed': observed},
+        }
         self.save()
+        require(marker==PGO, 'ARM profiling input marker differs from the pinned target')
+        require(observed==expected, 'ARM PGO decoded compiler input differs from the pinned size or SHA-256')
 
     def check_chromium_source(self):
         require(self.quick(GIT,'rev-parse','HEAD',cwd=self.src)==CHROMIUM_COMMIT
