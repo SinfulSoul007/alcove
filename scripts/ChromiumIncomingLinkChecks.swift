@@ -11,6 +11,7 @@ import BrowserCore
     private var records: [UUID: (StoredPageBinding, SourceFixturePage, NSObject)] = [:]
     private var initial: Set<UUID> = []
     var loads: [(UUID, String)] = []
+    private(set) var nativeCommandCount = 0
     func hasOwner(_ ownerID: UUID) -> Bool { ownerID == self.ownerID }
     func resolve(tabID: UUID, profileID: UUID, ownerID: UUID) -> BrowserBoundPage? {
         guard ownerID == self.ownerID, let record = records[tabID], record.0.context.profileID == profileID else { return nil }
@@ -19,8 +20,9 @@ import BrowserCore
     func isCurrent(_ binding: StoredPageBinding) -> Bool { records[binding.tabID]?.0 == binding }
     func observe(_ callback: @escaping @MainActor (StoredPageBinding, BrowserPageFields) -> Void) -> UUID { UUID() }
     func removeObserver(_ token: UUID) {}
-    func refresh() {}
+    func refresh() { nativeCommandCount += 1 }
     func preparePage(tabID: UUID, profileID: UUID, ownerID: UUID) throws -> StoredPageBinding {
+        nativeCommandCount += 1
         guard hasOwner(ownerID) else { throw StoredPageError.unavailable }
         if let record = records[tabID] {
             guard record.0.context.profileID == profileID else { throw StoredPageError.wrongScope }
@@ -32,11 +34,12 @@ import BrowserCore
         records[tabID] = (binding, SourceFixturePage(context), page); return binding
     }
     func loadPageURL(_ binding: StoredPageBinding, url: URL, userInitiated: Bool, onlyIfInitial: Bool, validating: @MainActor () -> Bool) -> Bool {
+        nativeCommandCount += 1
         guard isCurrent(binding), validating() else { return false }
         if onlyIfInitial && initial.contains(binding.tabID) { return true }
         initial.insert(binding.tabID); loads.append((binding.context.profileID, url.absoluteString)); return true
     }
-    func selectPage(_ binding: StoredPageBinding) -> Bool { isCurrent(binding) }
+    func selectPage(_ binding: StoredPageBinding) -> Bool { nativeCommandCount += 1; return isCurrent(binding) }
 }
 
 @main struct ChromiumIncomingLinkChecks {
@@ -85,12 +88,72 @@ import BrowserCore
         host.application(NSApp, open: [named]); await settle()
         check(store.session.spaces.first(where: { $0.id == target })?.tabs.contains(where: { $0.url == named.absoluteString }) == true &&
               store.allQuickPages.count == beforeNamedQuick, "Explicit native incoming routes retain their named Space and profile")
-        try store.saveLinkRule(LinkRule(pattern: "/quick", destination: .quickBrowse))
+        let quickRule = LinkRule(pattern: "/quick", destination: .quickBrowse)
+        try store.saveLinkRule(quickRule)
         let previousTabs = store.session.spaces.flatMap(\.tabs).map(\.id)
         let previousQuick = store.allQuickPages.count
         host.application(NSApp, open: [URL(string: "https://incoming.example/quick")!]); await settle()
         check(store.allQuickPages.count == previousQuick && store.session.spaces.flatMap(\.tabs).map(\.id) == previousTabs && store.message != nil,
               "An unsupported saved Quick route reports refusal without persisting an invisible page")
+        let archiveProfile = store.activeProfileID, archiveSpace = store.space.id
+        var archived = BrowserCore.Tab(title: "Archived native page", url: "https://incoming.example/quick/archive")
+        archived.archivedSpaceID = archiveSpace
+        let unrelated = BrowserCore.Tab(title: "Unrelated archived page", url: "https://incoming.example/other/archive")
+        var seededDocument = store.makeDocument(), library = seededDocument.library(for: archiveProfile)
+        library.archive.append(contentsOf: [archived, unrelated])
+        seededDocument.setLibrary(library, for: archiveProfile)
+        try store.commitQuickDocument(seededDocument)
+        await settle()
+
+        let documentEncoder = JSONEncoder()
+        documentEncoder.outputFormatting = .sortedKeys
+        let metadata = MetadataStore(url: store.sessionURL, key: key)
+        guard let savedBefore = try metadata.load(BrowserDocument.self) else { throw BrowserWindowOwnerError.closed }
+        let modelBefore = try documentEncoder.encode(store.makeDocument())
+        let ciphertextBefore = try Data(contentsOf: store.sessionURL)
+        let archiveBefore = store.library(for: archiveProfile).archive.map(\.id)
+        let quickBefore = store.allQuickPages.map(\.id)
+        let commandsBefore = sources.map(\.nativeCommandCount), windowsBefore = provider.creationCount
+        let previousQuickRequest = store.quickPageRequested
+        var quickRequests = 0
+        store.quickPageRequested = { id in
+            quickRequests += 1
+            previousQuickRequest?(id)
+        }
+        defer { store.quickPageRequested = previousQuickRequest }
+
+        var rejectedQuickDestination = false
+        do { _ = try store.restoreArchivedRouted(archived.id, profileID: archiveProfile) }
+        catch LinkRoutingError.nativeQuickUnavailable { rejectedQuickDestination = true }
+        catch { print("Unexpected archive routing error:", error) }
+        check(rejectedQuickDestination, "Routed Chromium archive restore rejects the unsupported Quick Browse destination")
+        store.message = nil
+        store.restoreArchived(archived.id)
+        await settle()
+        check(store.message == LinkRoutingError.nativeQuickUnavailable.errorDescription &&
+              store.library(for: archiveProfile).archive.map(\.id) == archiveBefore &&
+              store.allQuickPages.map(\.id) == quickBefore,
+              "The archive action shows the routing error and keeps both original archives and Quick records")
+        let modelAfter = try documentEncoder.encode(store.makeDocument())
+        let ciphertextAfter = try Data(contentsOf: store.sessionURL)
+        let savedAfter = try metadata.load(BrowserDocument.self)
+        let encodedSavedBefore = try documentEncoder.encode(savedBefore)
+        let encodedSavedAfter = try documentEncoder.encode(savedAfter)
+        check(modelAfter == modelBefore && ciphertextAfter == ciphertextBefore && encodedSavedAfter == encodedSavedBefore,
+              "Rejected Chromium archive routing leaves the full document, saved records and ciphertext unchanged")
+        check(quickRequests == 0 && sources.map(\.nativeCommandCount) == commandsBefore &&
+              provider.creationCount == windowsBefore && store.views.isEmpty,
+              "Rejected Chromium archive routing requests neither Quick presentation nor a native page command or WebKit view")
+
+        try store.saveLinkRule(LinkRule(id: quickRule.id, kind: quickRule.kind, pattern: quickRule.pattern,
+                                        destination: .space(archiveSpace)))
+        store.restoreArchived(archived.id)
+        await settle()
+        check(store.library(for: archiveProfile).archive.map(\.id) == archiveBefore.filter { $0 != archived.id } &&
+              store.session.spaces.first(where: { $0.id == archiveSpace })?.tabs.contains(where: { $0.url == archived.url }) == true &&
+              store.allQuickPages.map(\.id) == quickBefore && quickRequests == 0,
+              "Changing the saved route to a normal Space restores the same protected archive entry")
+
         store.awaitingInitialMetadata = true
         let queued = URL(string: "https://incoming.example/queued")!
         host.application(NSApp, open: [queued])
