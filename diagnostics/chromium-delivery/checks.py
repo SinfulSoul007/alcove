@@ -105,6 +105,59 @@ class PreviewChecks(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.builder.authenticate(path, 8, pinned)
 
+    def test_changed_compiler_or_role_input_is_refused_before_native_build(self):
+        targets = (
+            'references/ArdiaCore.h',
+            'references/launch-policy/gpu.entitlements',
+            'references/launch-policy/renderer.entitlements',
+        )
+        for target in targets:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary).resolve()
+                cache, output, sdk = root / 'cache', root / 'output', root / 'sdk'
+                sdk.mkdir()
+                pins = {}
+                original = b'original fixture bytes'
+                replacement = b'replaced fixture bytes'
+                self.assertEqual(len(original), len(replacement))
+                for name in self.builder.INPUTS:
+                    path = cache / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(original)
+                    pins[name] = (len(original), hashlib.sha256(original).hexdigest())
+
+                entry = root / 'Sources/ChromiumPreview/main.swift'
+                entry.parent.mkdir(parents=True)
+                entry.write_bytes(b'fixture Swift entry')
+                service = root / 'vendor/ardia-engine-services/ac_engine.h'
+                service.parent.mkdir(parents=True)
+                service.write_bytes(b'fixture service header')
+                tool = root / 'scripts/prepare-chromium-preview.py'
+                tool.parent.mkdir()
+                tool.write_bytes(b'fixture script identity')
+
+                authenticate = self.builder.authenticate
+                final_shared_input = cache / next(reversed(pins))
+                def replace_after_preflight(path, size, expected):
+                    authenticate(path, size, expected)
+                    if path == final_shared_input:
+                        changed = (cache / target).with_suffix('.changed')
+                        changed.write_bytes(replacement)
+                        changed.replace(cache / target)
+
+                with (patch.object(self.builder, '__file__', str(tool)),
+                      patch.object(self.builder, 'INPUTS', pins),
+                      patch.object(self.builder, 'SERVICE_HEADER_SHA256', hashlib.sha256(service.read_bytes()).hexdigest()),
+                      patch.object(self.builder, 'authenticate', side_effect=replace_after_preflight),
+                      patch.object(self.builder, 'stage_framework', side_effect=AssertionError('unsafe input reached framework staging')) as stage,
+                      patch.object(self.builder.subprocess, 'run', side_effect=AssertionError('native command reached')),
+                      patch.object(sys, 'argv', [str(tool), '--engine-inputs', str(cache), '--output', str(output),
+                                                 '--sdk', str(sdk)])):
+                    with self.assertRaisesRegex(ValueError, Path(target).name):
+                        self.builder.main()
+                    stage.assert_not_called()
+                self.assertFalse(output.exists())
+
     def test_replacing_shared_archive_after_validation_cannot_escape_destination(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

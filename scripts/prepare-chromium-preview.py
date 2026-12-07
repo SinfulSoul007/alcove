@@ -24,10 +24,12 @@ VERSION = '158.0.8127.88'
 SOURCE = '4a1798f6c0b6fed46834c88ca51e9c8c278074c2'
 IMAGE_SHA256 = '654c69079880c5352f802fb1f854f679eaccf4a027d39366dd8bb730e5d3e4fb'
 SERVICE_HEADER_SHA256 = 'ffd195dce6886f629005ad4c5e23019581b861396de11023e0d2a075d0989b4c'
+HEADER_INPUT = 'references/ArdiaCore.h'
+POLICY_INPUTS = ('gpu.entitlements', 'renderer.entitlements')
 INPUTS = {
     'ArdiaCore-659b17962c65.tar.xz': (104312916, '4cfd922bd97d6857e1ff5ba0c081c4fd6d601c3c55fe9d9d744980bf094ede04'),
     'ArdiaCore-659b17962c65-source.tar.xz': (6787708, 'ee86fbeae4675d8399547df895b152e4e4d90bb755b9d06b256a77b5bc49be45'),
-    'references/ArdiaCore.h': (18868, '230284b6c56fea1c6e687ef591e8e71375291ac6948f583be836b7a8a0bd282d'),
+    HEADER_INPUT: (18868, '230284b6c56fea1c6e687ef591e8e71375291ac6948f583be836b7a8a0bd282d'),
     'references/NOTICE': (4021, '8d4d8a52fb6f278ed8e84e1b2062f368b91a2a777a498b31d1ac54137e869e5d'),
     'references/launch-policy/embed.sh': (3127, 'f933579ce2e669e8cd710354bc0d908de8ab8417cb8fb7f8cd672178afa634c1'),
     'references/launch-policy/Info.plist': (5669, '333c199942935f53fc3fcb70a7dfda02ea0e9d7c11f0818a771bff9ee46760c6'),
@@ -64,6 +66,16 @@ def digest(path):
 def authenticate(path, size, expected):
     require(path.is_file() and path.stat().st_size == size and digest(path) == expected,
             'Input differs from authenticated pin: ' + str(path))
+
+
+def pinned_bytes(engine_inputs, name):
+    path = engine_inputs / name
+    size, expected = INPUTS[name]
+    with path.open('rb') as stream:
+        payload = stream.read(size + 1)
+    require(len(payload) == size and hashlib.sha256(payload).hexdigest() == expected,
+            'Input snapshot differs from authenticated pin: ' + str(path))
+    return payload
 
 
 def archive_inventory(path):
@@ -188,7 +200,7 @@ def inspect(command):
     return {'command': command, 'exit': result.returncode, 'output': result.stdout + result.stderr}
 
 
-def signing_inventory(app, engine_inputs):
+def signing_inventory(app, policy_bytes):
     framework = app / 'Contents/Frameworks' / FRAMEWORK
     version = framework / 'Versions' / VERSION
     helpers = version / 'Helpers'
@@ -198,7 +210,7 @@ def signing_inventory(app, engine_inputs):
     for library in sorted((version / 'Libraries').glob('*.dylib')):
         plan.append({'path': library.relative_to(app).as_posix(), 'role': 'library', 'hardenedRuntime': False, 'entitlements': {}})
     for name, entitlement in HELPERS.items():
-        entitlements = {} if entitlement is None else plistlib.loads((engine_inputs / 'references/launch-policy' / entitlement).read_bytes())
+        entitlements = {} if entitlement is None else plistlib.loads(policy_bytes[entitlement])
         require(entitlements == ({} if entitlement is None else {'com.apple.security.cs.allow-jit': True}), 'Unexpected helper signing policy')
         plan.append({'path': (helpers / name).relative_to(app).as_posix(), 'role': 'helper', 'hardenedRuntime': True, 'entitlements': entitlements})
     for name in sorted(TOOLS):
@@ -241,6 +253,10 @@ def main():
     require(not output.exists() and not output.is_symlink(), 'Require a fresh preview output directory: ' + str(output))
     for name, (size, expected) in INPUTS.items():
         authenticate(engine_inputs / name, size, expected)
+    # Authenticate the actual bytes used by the compiler and role inventory.
+    # The shared cache paths can change after the initial preflight.
+    header_bytes = pinned_bytes(engine_inputs, HEADER_INPUT)
+    policy_bytes = {name: pinned_bytes(engine_inputs, 'references/launch-policy/' + name) for name in POLICY_INPUTS}
     archive = engine_inputs / 'ArdiaCore-659b17962c65.tar.xz'
     sdk = args.sdk.resolve(strict=True) if args.sdk else Path(subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip())
     require(sdk.is_dir(), 'Missing installed macOS SDK')
@@ -261,7 +277,9 @@ def main():
     output.mkdir(parents=True)
     build = output / 'compile'; include = build / 'include'
     include.mkdir(parents=True)
-    shutil.copyfile(engine_inputs / 'references/ArdiaCore.h', include / 'ArdiaCore.h')
+    imported_header = include / 'ArdiaCore.h'
+    imported_header.write_bytes(header_bytes)
+    authenticate(imported_header, *INPUTS[HEADER_INPUT])
     (include / 'module.modulemap').write_text('module ArdiaCore [system] { header "ArdiaCore.h" export * }\n')
     hashes.update({str(path): digest(path) for path in include.iterdir()})
     app = output / 'AlcoveChromiumPreview.app'
@@ -330,7 +348,7 @@ def main():
         'notice': 'Ardia-NOTICE.txt', 'sourceArchive': 'Ardia-engine-corresponding-source.tar.xz',
         'runtimeQualified': False, 'distributionQualified': False,
     }, indent=2) + '\n')
-    plan, native_images = signing_inventory(app, engine_inputs)
+    plan, native_images = signing_inventory(app, policy_bytes)
     signature = inspect(['/usr/bin/codesign', '--verify', '--strict', '--verbose=2', str(app)])
     require(signature['exit'] != 0, 'Unexpected sealed owner; inspect before changing signing assumptions')
     require(inventory(framework_parent / FRAMEWORK) == expected_framework, 'Vendor payload changed during build')
@@ -341,6 +359,11 @@ def main():
     receipt = dict(app=str(app), engineSource=SOURCE, engineVersion=VERSION, sdk=str(sdk), optimization=optimization,
                    performanceQualified=False, releaseQualified=False, compilerExits=exits,
                    commands=commands, inputsSHA256=hashes, inputsUnchanged=True,
+                   consumedVendorMetadataSHA256={
+                       HEADER_INPUT: hashes[str(imported_header)],
+                       **{'references/launch-policy/' + name: hashlib.sha256(data).hexdigest()
+                          for name, data in policy_bytes.items()},
+                   },
                    frameworkInventory=expected_framework, frameworkMembersMatched=531,
                    frameworkSHA256=IMAGE_SHA256, ownerSHA256=digest(binary),
                    consumerSourcesCount=len(consumer), dedicatedEntry=str(entry),
