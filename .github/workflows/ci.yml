@@ -56,6 +56,8 @@ jobs:
           persist-credentials: false
       - name: Verify bounded extraction and atomic input publication
         run: python3 -m unittest discover -s diagnostics/chromium-delivery -p '*checks.py' -v
+      - name: Verify offline Chromium Quick diagnostic inputs
+        run: python3 -B diagnostics/chromium-actual-native/quick-browse/offline_fixture_checks.py
   core:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'browser-completion' || inputs.suite == 'browser-features' || inputs.suite == 'browser-workflows' || inputs.suite == 'private-extensions' }}
     name: BrowserCore XCTest

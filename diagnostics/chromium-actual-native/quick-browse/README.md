@@ -1,0 +1,65 @@
+# Actual-Ardia Quick Browse diagnostic
+
+This diagnostic builds a separate `AlcoveChromiumQuickDiagnostic.app` with bundle identifier `dev.openbrowser.chromium-derived-quick-diagnostic`. Its entry starts the real derived identity gate, runtime, UI and Chromium services. A temporary metadata vault and diagnostic key isolate two test processes from ordinary browsing data. The fixture calls the actual New Quick menu, verifies a committed loopback page and saved record, closes the last primary, then verifies the same compact page can navigate. The second process presses Resume in the actual Library sheet, verifies reuse of the exact saved row and closes the compact window.
+
+The Recovery candidate is fixture data. `fixtures/recovery.patch.b64` decodes to the exact reviewed patch with SHA-256 `3d306e87e2947a42066f051c8abb01490ab3c7b4c06cf745b87f5f2f277e7d06`. The adjacent map pins all eight preimages and postimages. The build applies it only to private scratch copied from an exact Git commit. The ordinary app entry and package remain separate. The uBlock diagnostic is a separate lane.
+
+## Offline checks
+
+Run from the repository root. The first command also runs in the Ubuntu Chromium package-input job. It verifies the real fixture bytes and tests the staging mechanism in synthetic scratch using Python and Git. The second command optionally tests the actual overlay against the selected Git commit.
+
+```sh
+fixture_dir=diagnostics/chromium-actual-native/quick-browse
+app_commit="$(git rev-parse HEAD)"
+python3 -B "$fixture_dir/offline_fixture_checks.py"
+python3 -B "$fixture_dir/offline_fixture_checks.py" --repo . --app-source-commit "$app_commit"
+```
+
+## SDK-only typecheck
+
+On macOS ARM64 with SDK 26.5, `ardia_header` must identify the authenticated public `ArdiaCore.h`. The script checks its SHA-256 before staging it and emits a BrowserCore Swift module for the fixture typecheck. No runtime verdict follows from this step.
+
+```sh
+fixture_sha=94516a53497f8cd951bcbee9260c70d158fdfdc6e4242879d91063143390f605
+guard_sha=ce979f58f51248865f326adbefe7e00d5d905d20d6a500213da8b9536f1e94e0
+sdk="$(xcrun --sdk macosx --show-sdk-path)"
+mkdir -p .build
+python3 -B "$fixture_dir/typecheck_fixture.py" --repo . --app-source-commit "$app_commit" \
+  --sdk "$sdk" --ardia-header "$ardia_header" --fixture-sha256 "$fixture_sha" \
+  --output .build/chromium-quick-diagnostic-typecheck
+```
+
+The browser and helper entries derive the same engine root from the inherited configuration pathname inside the runner's private scratch directory. Helpers validate that scope before entering the ordinary derived startup gate and use their original argv. The isolated Swift regression exercises the actual launch plan and gate without importing AppKit or Ardia. Run it on macOS ARM64 with SDK 26.5.
+
+```sh
+/usr/bin/swiftc -sdk "$sdk" -target arm64-apple-macosx14.0 -parse-as-library -warnings-as-errors \
+  Sources/BrowserCore/EngineProfiles.swift Sources/BrowserCore/EngineLaunch.swift \
+  Sources/BrowserCore/EngineDerivedIdentity.swift "$fixture_dir/QuickFixtureLaunchLocation.swift" \
+  "$fixture_dir/fixtures/QuickFixtureHelperLaunchChecks.swift" -o .build/chromium-quick-helper-checks
+.build/chromium-quick-helper-checks
+```
+
+## Linked diagnostic on the qualified hosted runner
+
+Use a fresh GitHub-hosted macOS 26 ARM64 job with Xcode and SDK 26.5. Select an independently authenticated successful derived engine output, its approved input manifest and that manifest's reviewed digest. Use the exact app commit containing the checked packager. The diagnostic packager reuses the approved reader, checks framework linkage before publishing a separate fixture bundle, and records the owner and helper bytes.
+
+```sh
+python3 -B "$fixture_dir/prepare-quick-fixture.py" \
+  --repo . --app-source-commit "$app_commit" \
+  --derived-inputs "$approved_engine_bundle" --approval-manifest "$approved_manifest" \
+  --approval-sha256 "$reviewed_manifest_sha256" --sdk "$sdk" \
+  --fixture-sha256 "$fixture_sha" --runtime-guard-sha256 "$guard_sha" \
+  --output "$RUNNER_TEMP/alcove-quick-diagnostic-build"
+```
+
+Retrieve `diagnostic_build_receipt_sha256` from the successful diagnostic build. Run with the same fixture input and reviewed loopback digest. The runner checks the bundle before, between and after the two processes, manages process-group deadlines, and retains bounded logs and assertions. Upload the package receipt and evidence directory. The private scratch vault and its key live elsewhere.
+
+```sh
+loopback_sha=83ed97ddfec5ed6638d9a8f54853f058a8112f4767751712a911fb00d432d71a
+python3 -B "$fixture_dir/run-quick-fixture.py" \
+  --receipt "$RUNNER_TEMP/alcove-quick-diagnostic-build/package/receipt.json" \
+  --receipt-sha256 "$diagnostic_build_receipt_sha256" --loopback-sha256 "$loopback_sha" \
+  --evidence "$RUNNER_TEMP/alcove-quick-diagnostic-evidence"
+```
+
+`basicDiagnosticPassed` covers observed startup, the committed pages and metadata, normal-profile ownership after the last primary closes, actual Library Resume, and physical window close. The diagnostic supplies its own data and key and skips onboarding. Ordinary Finder launch, Keychain access, signing and release are separate. The close check records the native commit and the pre-close model state. Public inputs do not expose exact callback and merge revisions at physical closure, so `rapidUnmergedAtPhysicalCloseQualified` stays false. Beforeunload cancellation, duplicate Resume during pending preparation and failed vault writes require separate native checks. This packet has SDK and offline verification. Linked and runtime results require the approved derived engine.

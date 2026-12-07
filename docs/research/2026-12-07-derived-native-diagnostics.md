@@ -1,0 +1,13 @@
+# Derived Chromium native diagnostics
+
+The repository now contains separate diagnostic owners for [Quick Browse recovery](../../diagnostics/chromium-actual-native/quick-browse/README.md) and [original uBlock Origin](../../diagnostics/original-ublock-native/README.md). They use the production derived-engine identity gate, verified framework inputs, native UI and services. They do not change the ordinary browser entry, retained engine pins or public download.
+
+The Quick diagnostic keeps the reviewed recovery candidate as data and applies its eight exact source changes only in private build scratch. Two actual engine processes must demonstrate a committed compact page surviving its last primary window, followed by Library Resume using the same saved record. The close report distinguishes committed model state from a rapid update that has not merged. That rapid-close case remains unqualified.
+
+The uBlock diagnostic uses the unchanged official Chromium extension archive pinned by the installer. It checks normal enable/disable/removal and private-group opt-in against an owned HTTP server. A native rendered nonce and independently recorded script requests must agree. An extension merely appearing installed is insufficient evidence of filtering.
+
+Both diagnostic entries derive the same engine profile path for browser and helper processes from their private inherited scratch location. Helpers retain their original arguments and pass through the unchanged production startup gate before any configuration, key or UI initialization. A Foundation/Darwin-only test reproduces the previous mismatched-root refusal and verifies the corrected root and foreign-root refusal.
+
+Verification at integration: all 46 portable package/input tests passed; the Quick staging checks applied all eight reviewed recovery outputs to source `8ac2709d0a8fc17a3d68150bc0fc7cacac19d080`; SDK 26.5 typechecking passed for both actual public-header diagnostic graphs; the isolated Quick helper regression passed 11 checks, and the independent uBlock helper checks accepted the inherited root and refused the foreign and previously mismatched roots. These checks did not link or execute Chromium.
+
+The full derived source build [47821775825](https://github.com/SinfulSoul007/alcove/actions/runs/47821775825), on source `60f99e30bc6e58d126a7117d17b7a059a6b968df`, was still running when this tooling was integrated. A separately authenticated successful framework is required before either native diagnostic can run. Actual helper inheritance, filtering, ordinary installed launch, Keychain behavior, signing, updates and public distribution remain separate checks. No Chromium DMG is published by this change.

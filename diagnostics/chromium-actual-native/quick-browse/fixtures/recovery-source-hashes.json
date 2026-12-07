@@ -1,0 +1,41 @@
+{
+  "binderStorageTypecheckSHA256": "069ef5a1b93104c3d2881bb77b32568218416e9a42f835f58e12c17f466e64a1",
+  "changes": {
+    "Sources/Browser/BrowserAppDelegate.swift": {
+      "afterSHA256": "e824c64a04ec43a48bbef9238996e4ca6ea2ce0be840b8c17709eb092762bb38",
+      "beforeSHA256": "e196122d42588758b0ec8bd4621e16367763f710eeb33800921edac9d99fc3e3"
+    },
+    "Sources/Browser/BrowserStore.swift": {
+      "afterSHA256": "37d01cd5426b17990bc286050836bbe60199b6640a593fd2fb4d27d6315f3c1e",
+      "beforeSHA256": "9e31441cf283f05cbbc538057f61a6625aa67746f993a55f5b1ecbad982cbdf5"
+    },
+    "Sources/Browser/ChromiumPrimaryWindows.swift": {
+      "afterSHA256": "cc92349954ddb84fb32bf764fd47a3efb8b72ef401377384c8b0b3ea8386846a",
+      "beforeSHA256": "f56ce8acac0178f8cb4421bb83a410a0edaeb9930635e4c727c858d3cea07d8c"
+    },
+    "Sources/Browser/ChromiumQuickBrowse.swift": {
+      "afterSHA256": "9f8b68940de2e0c864cab9c83087da099070eb096309dc9616cd801c7e96eba9",
+      "beforeSHA256": null
+    },
+    "Sources/Browser/ChromiumQuickWindow.swift": {
+      "afterSHA256": "81e04907a07e8358a6653b46e0e324851b2950ee3fda3e4fa7658b7b819c554e",
+      "beforeSHA256": "0e8f46bab003fd13a6c3ab204559ecd661ce2c62546da126164c368c7a60764a"
+    },
+    "Sources/Browser/ChromiumStoredPages.swift": {
+      "afterSHA256": "fd0bcf14c64ede9ca22c651075f01de28188a149e0711b2df62d06ffbca692b5",
+      "beforeSHA256": "19784fb15d74e4caf8498cbcc35f1c07da445b6b008740bff21720ba03e63910"
+    },
+    "Sources/Browser/LibraryUI.swift": {
+      "afterSHA256": "3f262862c7b4be97ab95f4fbd815a89124d65815243689eb820f89f92811aec0",
+      "beforeSHA256": "c2372f62be4952e6c4ba08809d7649f3e94ee0d9a0d858e46b1e6ce02f93ce92"
+    },
+    "Sources/Browser/QuickBrowseStore.swift": {
+      "afterSHA256": "930540ecc5c25f0cfadfc19b3e81b09155b359b183ebdf7611f286e52e3c6c63",
+      "beforeSHA256": "19f367ed27b65842b0983b4bdc25b0ba6aacf8c26a45384ab0efb0ddaba4da2e"
+    }
+  },
+  "gitBase": "5e1806fca8ec90a5c4443a567d458bf783080cb3",
+  "patchSHA256": "3d306e87e2947a42066f051c8abb01490ab3c7b4c06cf745b87f5f2f277e7d06",
+  "qualifiedNativeRun": null,
+  "sdkTypecheckSHA256": "b80e32103bb1e5e8983ae03bc3ba955839e4bd3b7b1a690a694b6993589a23fc"
+}
