@@ -13,6 +13,8 @@ enum BrowserPrivateExtensionsPreparationError: Error { case timedOut }
     func removeObserver(_ id: UUID)
     /// Cache-only, including when called during native event delivery.
     func publishStorage(_ ids: Set<UUID>) throws
+    /// Cache-only, including when called during native event delivery.
+    func normalStorageIsPresentable(_ profileID: UUID) -> Bool
     func windowState(ownerID: UUID, isPrivate: Bool) -> BrowserProfileWindowState
     func bind(_ binding: EngineWindowBinding, ownerID: UUID) async throws
     func source(ownerID: UUID, modelID: ObjectIdentifier, isPrivate: Bool) throws -> any BrowserPageSource
@@ -61,7 +63,14 @@ extension BrowserProfileBindingRuntime {
             for preparation in preparations { preparation.resume(with: result) }
         }
     }
+    private struct NormalCompact {
+        weak var writer: BrowserStore?
+        weak var windowOwner: BrowserWindowOwner?
+        let leaseID: UUID, profileID: UUID, observation: UUID
+    }
     private let runtime: any BrowserProfileBindingRuntime
+    private var normalCompacts: [UUID: NormalCompact] = [:]
+    private var validatedCompactOwnership: [UUID: ObjectIdentifier] = [:]
     private var entries: [UUID: Entry] = [:]
     private var normalDomain: URL?
     private var runtimeObservation: UUID?, operationObservation: UUID?
@@ -77,7 +86,8 @@ extension BrowserProfileBindingRuntime {
     func register(store: BrowserStore, ownerID: UUID, nativePrivateBinding: EngineWindowBinding? = nil,
                   prepareSource: (@MainActor (any BrowserPageSource) throws -> Void)? = nil) throws {
         guard !stopped, runtime.isAlive, store.pageEngine == .chromium, store.acceptsNewRuntimeWork,
-              entries[ownerID] == nil, !entries.values.contains(where: { $0.store === store }),
+              entries[ownerID] == nil, normalCompacts[ownerID] == nil,
+              !entries.values.contains(where: { $0.store === store }),
               runtime.windowState(ownerID: ownerID, isPrivate: store.isPrivate) == .open,
               BrowserNativeWindowHost.currentOwner(for: store).map({ $0 == ownerID }) ?? true else { throw BrowserPageSourceError.wrongScope }
         if !store.isPrivate {
@@ -100,6 +110,74 @@ extension BrowserProfileBindingRuntime {
         }
         reconcile()
     }
+    /// Publishes one durable account for an exact auxiliary window. Its caller
+    /// owns the native window, page source and auxiliary lease through retirement.
+    func retainNormalCompact(writer: BrowserStore, windowOwner: BrowserWindowOwner, leaseID: UUID,
+                             ownerID: UUID, profileID: UUID) throws {
+        let domain = writer.sessionURL.standardizedFileURL.resolvingSymlinksInPath()
+        guard !stopped, !refreshing, !EngineNativeEvents.isDelivering, runtime.isReady,
+              writer === windowOwner.store, writer.metadataWriter === writer, writer.pageEngine == .chromium,
+              windowOwner.isHoldingAuxiliaryLease(leaseID), entries[ownerID] == nil, normalCompacts[ownerID] == nil,
+              !normalCompacts.values.contains(where: { $0.windowOwner === windowOwner && $0.leaseID == leaseID }),
+              runtime.windowState(ownerID: ownerID, isPrivate: false) == .open,
+              normalDomain == nil || normalDomain == domain,
+              validatedNormalWriterLease(writer) != nil, normalAccountAvailable(profileID, writer: writer) else {
+            throw BrowserPageSourceError.wrongScope
+        }
+        normalDomain = domain
+        let observation = writer.observeProfileState { [weak self] in self?.reconcile() }
+        normalCompacts[ownerID] = NormalCompact(writer: writer, windowOwner: windowOwner, leaseID: leaseID,
+                                               profileID: profileID, observation: observation)
+        reconcile()
+        guard isCurrentNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: leaseID,
+                                     ownerID: ownerID, profileID: profileID) else {
+            retireNormalCompact(ownerID: ownerID)
+            throw BrowserPageSourceError.unavailable
+        }
+    }
+    /// Read-only view resolution can run during layout or a cancellable
+    /// close. Use the ownership attested by reconciliation and cached state.
+    func isPresentableNormalCompact(writer: BrowserStore, windowOwner: BrowserWindowOwner, leaseID: UUID,
+                                   ownerID: UUID, profileID: UUID) -> Bool {
+        guard !stopped, runtime.isAlive, let compact = normalCompacts[ownerID], compact.windowOwner === windowOwner,
+              compact.writer === writer, compact.leaseID == leaseID, compact.profileID == profileID,
+              windowOwner.store === writer, writer.metadataWriter === writer, let ownership = normalWriterLease(writer),
+              validatedCompactOwnership[ownerID] == ObjectIdentifier(ownership),
+              published?.contains(profileID) == true, normalAccountAvailable(profileID, writer: writer),
+              runtime.normalStorageIsPresentable(profileID) else { return false }
+        return compactWindowIsLive(compact, ownerID: ownerID)
+    }
+    /// Commands and durable transitions revalidate the current filesystem
+    /// lease, even if the last reconciled state still permits presentation.
+    func isCurrentNormalCompact(writer: BrowserStore, windowOwner: BrowserWindowOwner, leaseID: UUID,
+                                ownerID: UUID, profileID: UUID) -> Bool {
+        guard !EngineNativeEvents.isDelivering, runtime.isReady,
+              runtime.windowState(ownerID: ownerID, isPrivate: false) == .open,
+              isPresentableNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: leaseID,
+                                         ownerID: ownerID, profileID: profileID),
+              let compact = normalCompacts[ownerID] else { return false }
+        return compactProfileOwnership(compact) != nil
+    }
+    func retireNormalCompact(ownerID: UUID) {
+        guard removeNormalCompact(ownerID) else { return }
+        reconcile()
+    }
+    private func removeNormalCompact(_ ownerID: UUID) -> Bool {
+        guard let compact = normalCompacts.removeValue(forKey: ownerID) else { return false }
+        validatedCompactOwnership.removeValue(forKey: ownerID)
+        compact.writer?.removeProfileStateObserver(compact.observation)
+        return true
+    }
+    private func compactWindowIsLive(_ compact: NormalCompact, ownerID: UUID) -> Bool {
+        let state = runtime.windowState(ownerID: ownerID, isPrivate: false)
+        return (state == .open || state == .closing) && compact.windowOwner?.isHoldingAuxiliaryLease(compact.leaseID) == true
+    }
+    private func compactProfileOwnership(_ compact: NormalCompact) -> MetadataOwnershipLease? {
+        guard let writer = compact.writer, compact.windowOwner?.store === writer, writer.metadataWriter === writer,
+              writer.sessionURL.standardizedFileURL.resolvingSymlinksInPath() == normalDomain,
+              normalAccountAvailable(compact.profileID, writer: writer) else { return nil }
+        return validatedNormalWriterLease(writer)
+    }
     func retire(store: BrowserStore, ownerID: UUID) {
         guard let entry = entries[ownerID], entry.store === store else { return }
         entries.removeValue(forKey: ownerID); dispose(entry); reconcile()
@@ -115,6 +193,7 @@ extension BrowserProfileBindingRuntime {
         if let operationObservation { ProfileDataOperations.shared.removeObserver(operationObservation) }; operationObservation = nil
         let old = Array(entries.values); entries.removeAll()
         old.forEach(dispose)
+        for ownerID in Array(normalCompacts.keys) { _ = removeNormalCompact(ownerID) }
         if runtime.isAlive { try? runtime.publishStorage([]) }
         let runtime = runtime
         if EngineNativeEvents.isDelivering { EngineNativeEvents.scheduleAfterDelivery { runtime.stop() } }
@@ -201,19 +280,30 @@ extension BrowserProfileBindingRuntime {
         if EngineNativeEvents.isDelivering { EngineNativeEvents.scheduleAfterDelivery(cleanup) } else { cleanup() }
     }
     private var knownNormalIDs: Set<UUID> {
-        Set(entries.values.filter { !$0.isPrivate }.flatMap { $0.writer?.profiles.map(\.id) ?? [] })
+        let primary = entries.values.filter { !$0.isPrivate }.flatMap { $0.writer?.profiles.map(\.id) ?? [] }
+        let compact = normalCompacts.values.flatMap { $0.writer?.profiles.map(\.id) ?? [] }
+        return Set(primary).union(compact)
+    }
+    private func normalWriterLease(_ writer: BrowserStore) -> MetadataOwnershipLease? {
+        guard !writer.isPrivate, writer.acceptsNewRuntimeWork, writer.savingEnabled,
+              !writer.awaitingInitialMetadata, !writer.profileInUse, writer.vault != nil else { return nil }
+        return writer.metadataOwnership
+    }
+    private func validatedNormalWriterLease(_ writer: BrowserStore) -> MetadataOwnershipLease? {
+        guard let ownership = normalWriterLease(writer) else { return nil }
+        do { try ownership.validate(); return ownership }
+        catch { return nil }
+    }
+    private func normalAccountAvailable(_ id: UUID, writer: BrowserStore) -> Bool {
+        id != zero && !writer.profileUnavailable(id) && writer.deletingProfileID != id &&
+            !runtime.reservedPrivateStorage.contains(id)
     }
     private func normalAccounts(_ entry: Entry) -> Set<UUID> {
         guard !entry.isPrivate, let writer = entry.writer, let store = entry.store,
               store.metadataWriter === writer, ObjectIdentifier(writer) == entry.modelID,
               writer.sessionURL.standardizedFileURL.resolvingSymlinksInPath() == normalDomain,
-              writer.acceptsNewRuntimeWork, writer.savingEnabled, !writer.awaitingInitialMetadata, !writer.profileInUse,
-              writer.vault != nil, let ownership = writer.metadataOwnership else { return [] }
-        do { try ownership.validate() } catch { return [] }
-        return Set(writer.profiles.filter {
-            $0.id != zero && writer.persistedProfileIDs.contains($0.id) && !writer.profileUnavailable($0.id) &&
-            writer.deletingProfileID != $0.id && !runtime.reservedPrivateStorage.contains($0.id)
-        }.map(\.id))
+              validatedNormalWriterLease(writer) != nil else { return [] }
+        return Set(writer.profiles.map(\.id).filter { normalAccountAvailable($0, writer: writer) })
     }
     private func snapshot(_ entry: Entry, accounts: Set<UUID>) -> Snapshot {
         guard let store = entry.store, let writer = entry.writer else { return Snapshot(authorized: false, ready: false, targets: [], privateParent: entry.privateParent) }
@@ -257,6 +347,15 @@ extension BrowserProfileBindingRuntime {
         repeat {
             refreshAgain = false
             var available: Set<UUID> = []
+            var validatedOwnership: [UUID: ObjectIdentifier] = [:]
+            for (ownerID, compact) in normalCompacts {
+                guard compactWindowIsLive(compact, ownerID: ownerID) else { _ = removeNormalCompact(ownerID); continue }
+                if let ownership = compactProfileOwnership(compact) {
+                    validatedOwnership[ownerID] = ObjectIdentifier(ownership)
+                    available.insert(compact.profileID)
+                }
+            }
+            validatedCompactOwnership = validatedOwnership
             for entry in Array(entries.values) {
                 let state = runtime.windowState(ownerID: entry.ownerID, isPrivate: entry.isPrivate)
                 if entry.store == nil || state == .closed || state == .unavailable {
@@ -277,9 +376,12 @@ extension BrowserProfileBindingRuntime {
             }
             available.formUnion(runtime.pendingNativeStorage)
             if published != available {
-                published = available
-                do { try runtime.publishStorage(available) }
-                catch {
+                do {
+                    try runtime.publishStorage(available)
+                    published = available
+                } catch {
+                    published = nil
+                    validatedCompactOwnership.removeAll()
                     for entry in entries.values {
                         entry.store?.nativeProfileAuthorityValid = false; entry.store?.nativeProfileBindingReady = false
                         entry.failed = entry.snapshot; pause(entry)

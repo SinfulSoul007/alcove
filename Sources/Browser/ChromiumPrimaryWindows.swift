@@ -61,47 +61,65 @@ import BrowserCore
         profiles = BrowserProfileBindings(runtime: profileRuntime)
     }
     func canPrepareQuickWindow(store:BrowserStore,profileID:UUID) -> Bool {
-        let key = EngineProfileKey(storageID:profileID,isPrivate:false)
-        return !stopped && runtime.application.engineIsReady && store.pageEngine == .chromium &&
+        !stopped && runtime.application.engineIsReady && store.pageEngine == .chromium &&
             store.metadataWriter === store && !store.isPrivate && store.acceptsNewRuntimeWork &&
             !store.awaitingInitialMetadata && store.savingEnabled && store.vault != nil &&
-            !store.profileUnavailable(profileID) && runtime.application.isStorageAvailable(key)
+            !store.profileUnavailable(profileID)
     }
 
-    func prepareQuickWindow(store:BrowserStore,pageID:UUID,profileID:UUID) async throws -> ChromiumQuickWindow {
+    func prepareQuickWindow(windowOwner:BrowserWindowOwner,pageID:UUID,profileID:UUID) async throws -> ChromiumQuickWindow {
         try Task.checkCancellation()
-        guard !EngineNativeEvents.isDelivering,canPrepareQuickWindow(store:store,profileID:profileID),
-              quickWindows[pageID] == nil,preparingQuickPages.insert(pageID).inserted else { throw BrowserPrimaryWindowError.unavailable }
+        let writer = windowOwner.store
+        guard !EngineNativeEvents.isDelivering,canPrepareQuickWindow(store:writer,profileID:profileID),
+              quickWindows[pageID] == nil,preparingQuickPages.insert(pageID).inserted else {
+            throw BrowserPrimaryWindowError.unavailable
+        }
         defer { preparingQuickPages.remove(pageID) }
-        let binding = EngineWindowBinding(profileID:profileID,key:EngineProfileKey(storageID:profileID,isPrivate:false))
-        let native = try await runtime.createWindow(binding:binding,contentRect:NSRect(x:0,y:0,width:760,height:600))
+
+        // The provider owns this writer lease through native retirement. The
+        // empty physical owner exists before its compact profile is published.
+        let leaseID = try windowOwner.acquireAuxiliary()
+        let native: ChromiumWindowRuntime
+        do {
+            native = try runtime.createStartupWindow(isPrivate:false,contentRect:NSRect(x:0,y:0,width:760,height:600))
+        } catch {
+            windowOwner.release(leaseID)
+            throw error
+        }
         let ownerID = native.session.pageBackendOwnerID
+        let binding = EngineWindowBinding(profileID:profileID,key:EngineProfileKey(storageID:profileID,isPrivate:false))
         let source: ChromiumStoredPages
         do {
+            try profiles.retainNormalCompact(writer:writer,windowOwner:windowOwner,leaseID:leaseID,ownerID:ownerID,profileID:profileID)
+            try await profileRuntime.bind(binding,ownerID:ownerID)
             try Task.checkCancellation()
-            guard canPrepareQuickWindow(store:store,profileID:profileID),native.session.phase == .open,
-                  let family = try profileRuntime.source(ownerID:ownerID,modelID:ObjectIdentifier(store),isPrivate:false) as? ChromiumStoredPages else {
+            guard canPrepareQuickWindow(store:writer,profileID:profileID),native.session.phase == .open,
+                  profiles.isCurrentNormalCompact(writer:writer,windowOwner:windowOwner,leaseID:leaseID,ownerID:ownerID,profileID:profileID),
+                  let family = try profileRuntime.source(ownerID:ownerID,modelID:ObjectIdentifier(writer),isPrivate:false) as? ChromiumStoredPages else {
                 throw BrowserPrimaryWindowError.unavailable
             }
             source = family
         } catch {
-            let adapter = profileRuntime, session = native.session
-            EngineNativeEvents.scheduleAfterDelivery {
-                adapter.releaseSource(ownerID:ownerID)
-                if session.phase == .open { _ = session.requestClose() }
-            }
+            retireUnpreparedCompact(native,windowOwner:windowOwner,leaseID:leaseID)
             throw error
         }
 
         let compact = ChromiumQuickWindow(runtime:native,source:source,profileID:profileID,pageID:pageID,
-            profileIsCurrent:{ [weak self,weak store] in
-                guard let self,let store else { return false }
-                return self.quickWindows[pageID]?.ownerID == ownerID &&
-                    self.canPrepareQuickWindow(store:store,profileID:profileID)
-            },didRetire:{ [weak self] compact in
-                guard let self,self.quickWindows[pageID] === compact else { return }
-                self.quickWindows.removeValue(forKey:pageID)
-                self.profileRuntime.releaseSource(ownerID:ownerID)
+            profileIsPresentable:{ [weak self,weak windowOwner] in
+                guard let self,let windowOwner else { return false }
+                return !self.stopped && self.quickWindows[pageID]?.ownerID == ownerID &&
+                    self.profiles.isPresentableNormalCompact(writer:windowOwner.store,windowOwner:windowOwner,
+                        leaseID:leaseID,ownerID:ownerID,profileID:profileID)
+            },profileIsCurrent:{ [weak self,weak windowOwner] in
+                guard let self,let windowOwner else { return false }
+                return !self.stopped && self.quickWindows[pageID]?.ownerID == ownerID &&
+                    self.profiles.isCurrentNormalCompact(writer:windowOwner.store,windowOwner:windowOwner,
+                        leaseID:leaseID,ownerID:ownerID,profileID:profileID)
+            },didRetire:{ [weak self,adapter=profileRuntime,binder=profiles] compact in
+                if self?.quickWindows[pageID] === compact { self?.quickWindows.removeValue(forKey:pageID) }
+                adapter.releaseSource(ownerID:ownerID)
+                binder.retireNormalCompact(ownerID:ownerID)
+                windowOwner.release(leaseID)
             })
         quickWindows[pageID] = compact
         do {
@@ -110,6 +128,28 @@ import BrowserCore
         } catch {
             compact.abandon()
             throw error
+        }
+    }
+
+    private func retireUnpreparedCompact(_ native:ChromiumWindowRuntime,windowOwner:BrowserWindowOwner,leaseID:UUID) {
+        let adapter = profileRuntime, binder = profiles, session = native.session
+        let ownerID = session.pageBackendOwnerID
+        EngineNativeEvents.scheduleAfterDelivery {
+            var observation: UUID?
+            @MainActor func finishRetirement() {
+                guard let token = observation,
+                      session.phase == .stopped || (session.phase == .closed && session.surface.isClosed) else { return }
+                observation = nil
+                session.removeObserver(token)
+                adapter.releaseSource(ownerID:ownerID)
+                binder.retireNormalCompact(ownerID:ownerID)
+                windowOwner.release(leaseID)
+            }
+            observation = session.observe {
+                EngineNativeEvents.scheduleAfterDelivery { finishRetirement() }
+            }
+            if session.phase == .open { _ = session.requestClose() }
+            finishRetirement()
         }
     }
 

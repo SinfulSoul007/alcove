@@ -39,8 +39,7 @@ struct BrowserPagePresentationIdentity: Equatable {
         let isCurrent: @MainActor (UInt64) -> Bool = { [weak source,weak window] version in
             guard window != nil,let source,!EngineNativeEvents.isDelivering,source.engine == .chromium,
                   !source.isPrivate,!binding.context.isPrivate,ownerIsCurrent(),
-                  source.presentationVersion == version,source.hasOwner(binding.context.ownerID),
-                  ownerIsCurrent(),source.isPresentable(binding) else { return false }
+                  source.presentationVersion == version,source.isPresentable(binding) else { return false }
             return source.presentationVersion == version && ownerIsCurrent()
         }
         current = isCurrent

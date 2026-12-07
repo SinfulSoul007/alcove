@@ -12,6 +12,7 @@ import BrowserCore
     let profileID: UUID
     let pageID: UUID
     private let source: ChromiumStoredPages
+    private let profileIsPresentable: @MainActor () -> Bool
     private let profileIsCurrent: @MainActor () -> Bool
     private let didRetire: @MainActor (ChromiumQuickWindow) -> Void
     private let attachmentID = UUID()
@@ -33,12 +34,14 @@ import BrowserCore
     var ownerID: UUID { runtime.session.pageBackendOwnerID }
 
     init(runtime:ChromiumWindowRuntime,source:ChromiumStoredPages,profileID:UUID,pageID:UUID,
+         profileIsPresentable:@escaping @MainActor () -> Bool,
          profileIsCurrent:@escaping @MainActor () -> Bool,
          didRetire:@escaping @MainActor (ChromiumQuickWindow) -> Void) {
         self.runtime = runtime
         self.source = source
         self.profileID = profileID
         self.pageID = pageID
+        self.profileIsPresentable = profileIsPresentable
         self.profileIsCurrent = profileIsCurrent
         self.didRetire = didRetire
         super.init()
@@ -48,10 +51,13 @@ import BrowserCore
         guard phase == .preparing || phase == .publishing || phase == .visible else { return false }
         let native = runtime.session
         return (native.phase == .open || (phase == .visible && native.phase == .closing)) &&
-            !native.isPrivate && !native.surface.isClosed && profileIsCurrent()
+            !native.isPrivate && !native.surface.isClosed && profileIsPresentable()
     }
 
-    private var ownerIsCurrent: Bool { runtime.session.phase == .open && mayPresentPage }
+    private var ownerIsCurrent: Bool {
+        !EngineNativeEvents.isDelivering && runtime.session.phase == .open && mayPresentPage &&
+            profileIsCurrent() && source.hasOwner(ownerID) && runtime.session.phase == .open && mayPresentPage
+    }
 
     func prepare() throws {
         guard !EngineNativeEvents.isDelivering,sessionObservation == nil else { throw BrowserPrimaryWindowError.unavailable }
@@ -77,8 +83,9 @@ import BrowserCore
         presentation = ticket
         guard pageHost.bind(ticket,ownerID:ownerID),hasPreparedPage() else { throw BrowserPrimaryWindowError.unavailable }
         sourceObservation = source.observe { [weak self] observed,fields in
-            guard observed == pageBinding else { return }
-            EngineNativeEvents.scheduleAfterDelivery { [weak self] in self?.pageChanged(fields) }
+            let updates = observed == pageBinding ? fields : fields.intersection(.presentation)
+            guard !updates.isEmpty else { return }
+            EngineNativeEvents.scheduleAfterDelivery { [weak self] in self?.pageChanged(updates) }
         }
         guard !window.isVisible,hasPreparedPage() else { throw BrowserPrimaryWindowError.unavailable }
     }
@@ -114,12 +121,12 @@ import BrowserCore
     }
 
     func focusAddress() {
-        guard published,ownerIsCurrent,window.isKeyWindow,window.attachedSheet == nil else { return }
+        guard !EngineNativeEvents.isDelivering,published,ownerIsCurrent,window.isKeyWindow,window.attachedSheet == nil else { return }
         window.makeFirstResponder(address)
     }
 
     func requestClose() {
-        guard published,runtime.session.phase == .open,window.attachedSheet == nil else { return }
+        guard published,ownerIsCurrent,window.attachedSheet == nil else { return }
         window.performClose(nil)
     }
 
@@ -230,9 +237,8 @@ import BrowserCore
     }
 
     private func pageChanged(_ fields:BrowserPageFields) {
-        guard ownerIsCurrent else { return }
         if fields.contains(.presentation) { pageHost.needsLayout = true }
-        guard published,let binding,
+        guard !fields.intersection([.title,.address]).isEmpty,ownerIsCurrent,published,let binding,
               let page = source.resolve(tabID:pageID,profileID:profileID,ownerID:ownerID),page.binding == binding,
               ownerIsCurrent else { return }
         if !page.metadata.title.isEmpty { window.title = page.metadata.title + " — Quick Browse" }

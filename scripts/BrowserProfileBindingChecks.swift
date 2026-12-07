@@ -39,6 +39,9 @@ import BrowserCore
     func publishStorage(_ ids: Set<UUID>) throws {
         published = ids; publications += 1; try application.setRegisteredStorage(ids)
     }
+    func normalStorageIsPresentable(_ profileID: UUID) -> Bool {
+        application.isStoragePresentable(EngineProfileKey(storageID: profileID, isPrivate: false))
+    }
     func windowState(ownerID: UUID, isPrivate: Bool) -> BrowserProfileWindowState {
         guard let session = sessions[ownerID], session.isPrivate == isPrivate else { return .unavailable }
         switch session.phase { case .open: return .open; case .closing: return .closing; case .closed: return .closed; case .stopped: return .unavailable }
@@ -137,9 +140,129 @@ import BrowserCore
           "A new request after close cancellation can prepare only the reopened owner's group")
 }
 
+@MainActor private func runNormalCompactProfileChecks(root: URL, key: SymmetricKey,
+                                                        check: (Bool, String) -> Void) async throws {
+    let writer = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("normal"), keyProvider: { _ in key })
+    let runtime = try ProfileBindingFixture(root: root.appendingPathComponent("engine/Chromium"))
+    let coordinator = BrowserProfileBindings(runtime: runtime), windowOwner = BrowserWindowOwner(store: writer)
+    let primaryLease = try windowOwner.acquirePrimary()
+    let primary = try runtime.add(writer), compact = try runtime.add(writer), sibling = try runtime.add(writer)
+    let lease = try windowOwner.acquireAuxiliary(), siblingLease = try windowOwner.acquireAuxiliary()
+    defer { coordinator.stop(); runtime.application.runReturned(); windowOwner.shutdown() }
+    let profile = try writer.createProfile(name: "Compact account")
+    try coordinator.register(store: writer, ownerID: primary)
+    check(try await awaitProfileBinding { writer.nativeProfileBindingReady },
+          "Primary is ready before the compact acquires its independent profile authority")
+
+    do {
+        try coordinator.retainNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: primaryLease,
+                                            ownerID: compact, profileID: profile)
+        check(false, "A primary lease cannot attest a normal compact registration")
+    } catch BrowserPageSourceError.wrongScope {
+        check(true, "A primary lease cannot attest a normal compact registration")
+    }
+    try coordinator.retainNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: lease,
+                                        ownerID: compact, profileID: profile)
+    do {
+        try coordinator.retainNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: lease,
+                                            ownerID: sibling, profileID: profile)
+        check(false, "One auxiliary lease cannot attest two physical compact owners")
+    } catch BrowserPageSourceError.wrongScope {
+        check(true, "One auxiliary lease cannot attest two physical compact owners")
+    }
+    try coordinator.retainNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: siblingLease,
+                                        ownerID: sibling, profileID: profile)
+    coordinator.retire(store: writer, ownerID: primary)
+    windowOwner.release(primaryLease)
+    let current = { coordinator.isCurrentNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: lease,
+                                                        ownerID: compact, profileID: profile) }
+    let presentable = {
+        coordinator.isPresentableNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: lease,
+                                               ownerID: compact, profileID: profile)
+    }
+    let key = EngineProfileKey(storageID: profile, isPrivate: false)
+    check(current() && presentable() && !windowOwner.isClosed && runtime.published == [profile] && runtime.application.isStorageAvailable(key) &&
+          !writer.nativeProfileAuthorityValid && !writer.nativeProfileBindingReady && runtime.binds.isEmpty,
+          "After the last primary retires only the exact compact profile is published, without primary flags or eager loads")
+    check(!coordinator.isCurrentNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: siblingLease,
+                                              ownerID: compact, profileID: profile) &&
+          !coordinator.isPresentableNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: lease,
+                                                  ownerID: compact, profileID: BrowserProfile.defaultID),
+          "Compact presentation cannot claim a sibling lease or another profile")
+
+    let operations = ProfileDataOperations.shared
+    _ = operations.begin(profile)
+    check(!current() && !presentable() && !runtime.application.isStoragePresentable(key) && runtime.published.isEmpty,
+          "An active profile data operation revokes compact storage publication synchronously")
+    operations.finish(profile)
+    check(current() && runtime.published == [profile],
+          "Finishing the operation republishes the same compact profile")
+    writer.savingEnabled = false
+    check(!current() && !presentable() && runtime.published.isEmpty,
+          "Writer authority invalidation revokes a compact with no surviving primary")
+    writer.savingEnabled = true
+    check(current() && runtime.published == [profile],
+          "Independent writer observation restores the still-leased compact authority")
+
+    guard let compactSession = runtime.sessions[compact], let siblingSession = runtime.sessions[sibling] else {
+        throw BrowserPageSourceError.unavailable
+    }
+    EngineNativeEvents.perform {
+        check(!current() && presentable(), "Native callbacks can use cached compact presentation without strict command validation")
+    }
+    try runtime.application.setStorageSuspended(profile, true)
+    check(!current() && !presentable() && runtime.published == [profile],
+          "A native cache suspension blocks compact presentation despite a published profile")
+    try runtime.application.setStorageSuspended(profile, false)
+    _ = runtime.application.requestQuit()
+    check(!current() && presentable(), "Cancellable engine quit pauses commands while preserving compact presentation")
+    _ = runtime.application.quitCancelled()
+    _ = compactSession.requestClose()
+    check(!current() && presentable() && runtime.published == [profile],
+          "Cancellable native close preserves compact presentation and refuses strict commands")
+    compactSession.surface.eventHandler?(.closeCancelled)
+    check(current() && presentable() && compactSession.phase == .open, "Close cancellation keeps the exact compact registration")
+    compactSession.surface.confirmClose()
+    check(!current() && !presentable() && runtime.published == [profile],
+          "Confirmed close revokes only that compact and keeps its sibling's profile")
+    coordinator.retireNormalCompact(ownerID: compact)
+    windowOwner.release(lease)
+    let proofOwner = try runtime.add(writer), proofLease = try windowOwner.acquireAuxiliary()
+    siblingSession.surface.confirmClose()
+    check(runtime.published.isEmpty && !runtime.application.isStoragePresentable(key),
+          "Closing the last compact owner withdraws the profile from the native cache")
+    coordinator.retireNormalCompact(ownerID: sibling)
+    windowOwner.release(siblingLease)
+
+    try coordinator.retainNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: proofLease,
+                                        ownerID: proofOwner, profileID: profile)
+    let proofPresentable = {
+        coordinator.isPresentableNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: proofLease,
+                                               ownerID: proofOwner, profileID: profile)
+    }
+    guard let ownership = writer.metadataOwnership else { throw BrowserPageSourceError.unavailable }
+    check(proofPresentable(), "A fresh compact reuses the approved metadata lease after the other compacts close")
+    // Release the owned filesystem lease without changing the writer property.
+    // The cache has no notification yet, while a strict transaction must stop.
+    ownership.release()
+    check(writer.metadataOwnership === ownership && proofPresentable() &&
+          !coordinator.isCurrentNormalCompact(writer: writer, windowOwner: windowOwner, leaseID: proofLease,
+                                              ownerID: proofOwner, profileID: profile),
+          "Compact read-only presentation uses its validated cache and strict commands verify current filesystem ownership")
+    coordinator.refresh()
+    check(!proofPresentable() && runtime.published.isEmpty && !runtime.application.isStoragePresentable(key),
+          "The next reconciliation detects the released metadata lease and withdraws compact presentation")
+    writer.savingEnabled = false
+    runtime.sessions[proofOwner]?.surface.confirmClose()
+    coordinator.retireNormalCompact(ownerID: proofOwner)
+    windowOwner.release(proofLease)
+    check(windowOwner.isClosed, "Retiring compact profile authority never replaces the writer lease shutdown")
+}
+
 @MainActor func runBrowserProfileBindingChecks(root: URL, key: SymmetricKey,
                                                check: (Bool, String) -> Void) async throws {
     try await runPrivateExtensionsPreparationChecks(root: root.appendingPathComponent("private-extensions"), key: key, check: check)
+    try await runNormalCompactProfileChecks(root: root.appendingPathComponent("normal-compact"), key: key, check: check)
     let store = BrowserStore(pageEngine: .chromium, dataRoot: root.appendingPathComponent("normal"), keyProvider: { _ in key })
     let runtime = try ProfileBindingFixture(root: root.appendingPathComponent("engine/Chromium"))
     let coordinator = BrowserProfileBindings(runtime: runtime)

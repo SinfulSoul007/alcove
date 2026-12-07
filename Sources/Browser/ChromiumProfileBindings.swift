@@ -49,6 +49,9 @@ import BrowserCore
         guard isAlive else { throw BrowserPageSourceError.unavailable }
         try runtime.application.setRegisteredStorage(ids)
     }
+    func normalStorageIsPresentable(_ profileID: UUID) -> Bool {
+        runtime.application.isStoragePresentable(EngineProfileKey(storageID: profileID, isPrivate: false))
+    }
     func windowState(ownerID: UUID, isPrivate: Bool) -> BrowserProfileWindowState {
         guard isAlive, let window = runtime.application.windows.first(where: { $0.pageBackendOwnerID == ownerID && $0.isPrivate == isPrivate }) else { return .unavailable }
         switch window.phase { case .open: return .open; case .closing: return .closing; case .closed: return .closed; case .stopped: return .unavailable }

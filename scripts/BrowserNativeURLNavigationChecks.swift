@@ -95,6 +95,7 @@ import Combine
     }
     func removeObserver(_ id:UUID) { observers.removeValue(forKey:id) }
     func publishStorage(_ ids:Set<UUID>) throws {}
+    func normalStorageIsPresentable(_ profileID: UUID) -> Bool { false }
     func windowState(ownerID:UUID,isPrivate:Bool) -> BrowserProfileWindowState {
         ownerID == source.ownerID && isPrivate == source.isPrivate && isAlive ? .open : .unavailable
     }
