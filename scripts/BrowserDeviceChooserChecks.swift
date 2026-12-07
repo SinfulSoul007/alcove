@@ -67,6 +67,7 @@ import BrowserCore
         receive(payload(2, unauthorized: true))
         try await wait("unauthorized adapter sheet") { window.attachedSheet != nil }
         guard let settings = control(NSButton.self, "device-chooser-settings"), let cancel = control(NSButton.self, "device-chooser-cancel") else { throw CocoaError(.coderInvalidValue) }
+        check([confirm,refresh,settings,cancel].allSatisfy { $0.accessibilityRole() == .button }, "All chooser actions expose native push-button accessibility")
         check(!settings.isHidden && settings.isEnabled && control(NSButton.self, "device-chooser-confirm")?.isEnabled == false, "Unauthorized adapter permits settings and prevents selection")
         settings.performClick(nil)
         try await wait("explicit settings boundary action") { calls.count == 3 }
@@ -89,14 +90,18 @@ import BrowserCore
         try await wait("revoked page cancels native chooser") { window.attachedSheet == nil && calls.count == 5 }
         check(calls[4].0 == 4 && calls[4].1 == .cancel, "Mount, profile, document or window revocation cannot grant through an old control")
         current = true; receive(payload(5))
-        try await wait("sheet close fixture") { window.attachedSheet != nil }
+        try await wait("external sheet dismissal fixture") { window.attachedSheet != nil }
         if let sheet = window.attachedSheet {
             let close = sheet.standardWindowButton(.closeButton)
             print("DIAGNOSTIC: sheet close", "style", sheet.styleMask.rawValue, "button", close != nil, "enabled", close?.isEnabled ?? false, "hidden", close?.isHidden ?? true, "delegate", String(describing:sheet.delegate))
         }
-        window.attachedSheet?.performClose(nil)
-        try await wait("sheet close resolves cancellation") { window.attachedSheet == nil && calls.count == 6 }
-        check(calls[5].0 == 5 && calls[5].1 == .cancel, "Closing the chooser window cancels its original request once")
+        // AppKit removes the close button from an attached sheet (observed in
+        // qualified macOS 26). Exercise real external sheet dismissal rather
+        // than simulating a click on a nonexistent window control.
+        guard let sheet = window.attachedSheet else { throw CocoaError(.coderInvalidValue) }
+        window.endSheet(sheet, returnCode: .cancel)
+        try await wait("external sheet dismissal resolves cancellation") { window.attachedSheet == nil && calls.count == 6 }
+        check(calls[5].0 == 5 && calls[5].1 == .cancel, "External native sheet dismissal cancels its original request once")
         print("\(count) native device chooser checks, \(failures) failures")
         return failures == 0 ? 0 : 1
     }

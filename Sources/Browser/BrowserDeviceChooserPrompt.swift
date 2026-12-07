@@ -57,7 +57,9 @@ import BrowserCore
         panel.setContentSize(NSSize(width: 520, height: max(400, content.fittingSize.height + 40)))
     }
     private func configure(_ button: NSButton, title: String, selector: Selector, identifier: String) {
-        button.title = title; button.bezelStyle = .rounded; button.target = self; button.action = selector
+        button.title = title; button.setButtonType(.momentaryPushIn); button.bezelStyle = .rounded
+        button.target = self; button.action = selector
+        button.setAccessibilityRole(.button)
         button.setAccessibilityIdentifier(identifier)
     }
     func update(_ state: EngineDeviceChooserSnapshot, revision: UInt64) {
