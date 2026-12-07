@@ -43,7 +43,7 @@ def main():
     assert sha(image) == FRAMEWORK_SHA256, 'Framework differs from authenticated pinned engine'
     assert Path(args.sdk).is_dir()
     service_include = root/'vendor/ardia-engine-services'
-    service_inputs = [service_include/name for name in ['ac_engine.h', 'extension_catalog.h', 'module.modulemap']]
+    service_inputs = [service_include/name for name in ['ac_engine.h', 'extension_catalog.h', 'downloads.h', 'module.modulemap']]
     assert sha(service_inputs[0]) == SERVICE_HEADER_SHA256, 'Public C ABI header differs from authenticated pin'
     exports = set(subprocess.check_output(['nm', '-gjU', str(image)], text=True).splitlines())
     assert '_ac_extensions_list' in exports, 'Pinned native catalog service is absent'
@@ -56,7 +56,14 @@ def main():
     (include/'module.modulemap').write_text('module ArdiaCore [system] { header "ArdiaCore.h" export * }\n')
     cache = root/'.build/cache'; cache.mkdir(exist_ok=True)
     core = sorted((root/'Sources/BrowserCore').glob('*.swift'))
-    adapter = [root/'Sources/Browser'/name for name in ['BrowserPageBackend.swift', 'ChromiumPageBackend.swift', 'ChromiumProfiles.swift', 'ChromiumWindows.swift', 'ChromiumApplicationRuntime.swift', 'ChromiumStoredPages.swift']]
+    # The standalone adapter shares declarations with the production consumer.
+    adapter = [root/'Sources/Browser'/name for name in [
+        'BrowserPageBackend.swift', 'ChromiumPageBackend.swift', 'ChromiumProfiles.swift',
+        'ChromiumWindows.swift', 'ChromiumApplicationRuntime.swift', 'ChromiumStoredPages.swift',
+        'BrowserLocalFileURLPolicy.swift', 'BrowserNativeDeveloperToolsPresentation.swift', 'BrowserPageCapturePayload.swift',
+        'ChromiumDerivedEngineIdentity.swift', 'ChromiumProfileControl.swift',
+        'PagePDF.swift', 'ReaderArticle.swift', 'ReaderResources.swift',
+    ]]
     consumer = sorted((root/'Sources/Browser').glob('*.swift'))
     profile_binding_probe = root/'scripts/ChromiumProfileBindingCompileChecks.swift'
     inputs = freeze_compiler_inputs([header, image, *service_inputs, *core, *consumer, profile_binding_probe, Path(__file__).resolve()], include)

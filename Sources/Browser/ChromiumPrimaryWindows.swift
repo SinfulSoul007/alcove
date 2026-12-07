@@ -36,6 +36,7 @@ import BrowserCore
         let binding: EngineWindowBinding
         let prepareSource: @MainActor (any BrowserPageSource) throws -> Void
     }
+    private let nativeProfileControls = ChromiumNativeProfileControls()
     private var reserved: [ObjectIdentifier: Reserved] = [:]
     private var entries: [NSWindow: Entry] = [:]
     private var quickWindows: [UUID: ChromiumQuickWindow] = [:]
@@ -618,6 +619,17 @@ import BrowserCore
     }
     func canPresent(_ window: NSWindow, store: BrowserStore) -> Bool {
         owns(window, store: store) && entries[window]?.presentation?.host.isMounted == true
+    }
+    func requestProfileControl(_ control: ChromiumProfileControl, from panel: BrowserPanel, sheet: NSWindow,
+                               window: NSWindow, store: BrowserStore, host: AppDelegate) -> Bool {
+        guard !stopped, let entry = entries[window], entry.store === store, !entry.confirmedClosed,
+              entry.presentation?.host.isMounted == true else { return false }
+        return nativeProfileControls.open(control, from: panel, sheet: sheet, window: window, store: store,
+                                          host: host, runtime: runtime, native: entry.runtime) { [weak self, weak entry, weak window] in
+            guard let self, let entry, let window else { return false }
+            return !self.stopped && self.entries[window] === entry && !entry.confirmedClosed &&
+                entry.presentation?.host.isMounted == true
+        }
     }
     func hasConfirmedClose(_ window: NSWindow) -> Bool { entries[window]?.confirmedClosed == true }
     func retireWindow(_ window: NSWindow) {

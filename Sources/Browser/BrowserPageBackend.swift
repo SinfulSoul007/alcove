@@ -181,6 +181,8 @@ struct BrowserPageFields: OptionSet, Sendable {
     /// before loading. A repeated initial request succeeds without reloading.
     func loadPageURL(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,onlyIfInitial:Bool,
                      validating:@MainActor () -> Bool) -> Bool
+    func restoreChromiumProfileControl(_ binding: StoredPageBinding, destination: ChromiumProfileControlRestore,
+                                       validating: @MainActor () -> Bool) -> Bool
     /// Separate explicit native file-choice route; generic URL loads stay web-only.
     func loadUserSelectedLocalFile(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,
                                   validating:@MainActor () -> Bool) -> Bool
@@ -197,6 +199,8 @@ extension BrowserPageSource {
     func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }
     func loadPageURL(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,onlyIfInitial:Bool,
                      validating:@MainActor () -> Bool) -> Bool { false }
+    func restoreChromiumProfileControl(_ binding: StoredPageBinding, destination: ChromiumProfileControlRestore,
+                                       validating: @MainActor () -> Bool) -> Bool { false }
     func loadUserSelectedLocalFile(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,
                                   validating:@MainActor () -> Bool) -> Bool { false }
     func selectPage(_ binding:StoredPageBinding) -> Bool { false }

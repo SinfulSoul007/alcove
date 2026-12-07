@@ -54,6 +54,7 @@ import BrowserCore
 extension BrowserStore {
     @discardableResult func importNativeWindowPage(_ value: BrowserCore.Tab, profileID: UUID,
         source: any BrowserPageSource, ownerID: UUID, selected: Bool,
+        destinationSpaceID: UUID? = nil, validating: @MainActor () -> Bool = { true },
         bind: @MainActor (UUID) throws -> StoredPageBinding) throws -> StoredPageBinding {
         let writer = metadataWriter, attachment = pageSourceAttachmentID
         func current() -> Bool {
@@ -64,7 +65,7 @@ extension BrowserStore {
                 source.engine == .chromium && metadataWriter === writer &&
                 (isPrivate ? profileID == BrowserProfile.defaultID : writer.persistedProfileIDs.contains(profileID)) &&
                 !profileUnavailable(profileID) &&
-                (BrowserNativeWindowHost.currentOwner(for: self).map { $0 == ownerID } ?? true)
+                (BrowserNativeWindowHost.currentOwner(for: self).map { $0 == ownerID } ?? true) && validating()
         }
         guard current(), source.hasOwner(ownerID), current() else { throw BrowserPageSourceError.wrongScope }
         // Bind the live object first. A failed save retains this exact native
@@ -79,7 +80,9 @@ extension BrowserStore {
             return binding
         }
         var candidate = makeDocument()
-        guard let index = candidate.session.spaces.firstIndex(where: { isPrivate || $0.effectiveProfileID == profileID }) else { throw ProfileError.missing }
+        guard let index = candidate.session.spaces.firstIndex(where: {
+            (destinationSpaceID == nil || $0.id == destinationSpaceID) && (isPrivate || $0.effectiveProfileID == profileID)
+        }) else { throw ProfileError.missing }
         var imported = value
         if imported.url.isEmpty { imported.url = "about:blank" }
         candidate.session.spaces[index].tabs.append(imported)

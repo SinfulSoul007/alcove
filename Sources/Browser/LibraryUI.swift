@@ -68,7 +68,8 @@ struct LibraryPanel: View {
                         store.clearHistory()
                     }.disabled(!store.canModifyLocalMetadata || (!store.isPrivate && store.profileUnavailable(store.activeProfileID)))
                     if store.usesSeparateChromiumHistory {
-                        Text("Chromium’s stored history and visited-link records remain in this preview.")
+                        ChromiumProfileControlButton(store: store, control: .history, panel: .library)
+                        Text("Chromium keeps its own history and visited-link records.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -170,6 +171,27 @@ struct LibraryPanel: View {
     private func empty(_ text: String) -> some View { VStack { Spacer(); Text(text).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
 }
 
+private struct ChromiumProfileControlButton: View {
+    @ObservedObject var store: BrowserStore
+    let control: ChromiumProfileControl
+    let panel: BrowserPanel
+    @State private var unavailable = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button("Open \(control.title)…") {
+                unavailable = !store.requestChromiumProfileControl(control, from: panel)
+            }
+            .accessibilityIdentifier(control == .history ? "open-chromium-history" : "open-chromium-browsing-data")
+            .disabled(!store.canModifyLocalMetadata || store.profileUnavailable(store.activeProfileID))
+            if unavailable {
+                Text("Couldn’t open \(control.title). Select a live tab in this profile and try again.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 struct SettingsPanel: View {
     @ObservedObject var store: BrowserStore
     let updates: UpdateController
@@ -221,10 +243,12 @@ struct SettingsPanel: View {
                                 .disabled(!store.canModifyLocalMetadata || store.profileDataOperationInProgress || (!store.isPrivate && (store.activeProfile.isPendingDeletion || (!store.activeProfile.isPendingClear && store.profileUnavailable(store.activeProfileID)))))
                         }
                     }
-                    if !store.supportsProfileDataErasure {
-                        Text(store.usesSeparateChromiumHistory
-                            ? "Clear Alcove History removes Alcove history, recently closed tabs, and archive for this profile. Chromium’s stored history and visited-link records remain in this preview. Clearing website data is unavailable in this build."
-                            : "Clearing website data is unavailable in this build. Clear History removes the history, recently closed tabs, and archive for the current profile.")
+                    if store.usesSeparateChromiumHistory {
+                        ChromiumProfileControlButton(store: store, control: .clearBrowsingData, panel: .settings)
+                        Text("Clear Alcove History removes Alcove history, recently closed tabs, and archive for this profile. Use Chromium Browsing Data to review Chromium’s own history and website data.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if !store.supportsProfileDataErasure {
+                        Text("Clearing website data is unavailable in this build. Clear History removes the history, recently closed tabs, and archive for the current profile.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }.font(.system(size: 12)).padding(8).frame(maxWidth: .infinity, alignment: .leading)

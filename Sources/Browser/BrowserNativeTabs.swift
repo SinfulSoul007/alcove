@@ -326,10 +326,18 @@ extension BrowserStore {
             guard nativePageWorkGeneration == generation,matchesNativeNavigationSource(source,ownerID:ownerID,attachmentID:attachmentID) else { return }
             guard nativeTabCloseRequests[id] == nil, let value = tab(id), !value.url.isEmpty,
                   !EaselRoute.isNative(value.url), let profile = profileID(for:id),ownsNativeTab(id,profileID:profile) else { continue }
+            func mayRestoreProfileControl() -> Bool {
+                !isPrivate && !source.isPrivate && extensionPopupProfileID == nil && profile == activeProfileID &&
+                    windowGroup?.containsPrimary(self) == true && BrowserNativeWindowHost.currentOwner(for: self) == ownerID &&
+                    metadataWriter.persistedProfileIDs.contains(profile)
+            }
+            let profileControl: ChromiumProfileControlRestore? = ChromiumProfileControlRestore(value.url).flatMap {
+                mayRestoreProfileControl() ? $0 : nil
+            }
             // A native-created document already owns its navigation, including
             // script-written about:blank and internal engine pages. Selecting
             // an exact prepared page does not load its address through this UI.
-            if case .prepared(let existing) = source.pageLocation(tabID: id, profileID: profile),
+            if profileControl == nil, case .prepared(let existing) = source.pageLocation(tabID: id, profileID: profile),
                existing.context.ownerID == ownerID, existing.context.profileID == profile,
                existing.context.isPrivate == isPrivate, source.isCurrent(existing),
                matchesNativeNavigationSource(source,ownerID:ownerID,attachmentID:attachmentID),
@@ -340,7 +348,7 @@ extension BrowserStore {
                       nativePageWorkGeneration == generation else { return }
                 prepared = true; continue
             }
-            guard let url = URL(string:value.url),BrowserNativeURLPolicy.permits(url) else {
+            guard let url = URL(string:value.url), BrowserNativeURLPolicy.permits(url) || profileControl != nil else {
                 message = BrowserNativeURLNavigationError.invalidAddress.localizedDescription; continue
             }
             do {
@@ -356,7 +364,14 @@ extension BrowserStore {
                     self.matchesNativeNavigationSource(source,ownerID:ownerID,attachmentID:attachmentID) &&
                     self.ownsNativeTab(id,profileID:profile) && self.nativeTabCloseRequests[id] == nil && self.tab(id)?.url == value.url
                 }
-                let loaded = source.loadPageURL(binding,url:url,userInitiated:false,onlyIfInitial:true,validating:current)
+                let loaded: Bool
+                if let profileControl {
+                    loaded = source.restoreChromiumProfileControl(binding, destination: profileControl) {
+                        current() && mayRestoreProfileControl()
+                    }
+                } else {
+                    loaded = source.loadPageURL(binding,url:url,userInitiated:false,onlyIfInitial:true,validating:current)
+                }
                 guard current(),source.isCurrent(binding),current() else { return }
                 if !loaded { message = "Couldn’t open this address." }
                 if id == focused {

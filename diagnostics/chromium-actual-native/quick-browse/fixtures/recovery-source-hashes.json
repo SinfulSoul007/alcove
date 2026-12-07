@@ -10,8 +10,8 @@
       "beforeSHA256": "9e31441cf283f05cbbc538057f61a6625aa67746f993a55f5b1ecbad982cbdf5"
     },
     "Sources/Browser/ChromiumPrimaryWindows.swift": {
-      "afterSHA256": "cc92349954ddb84fb32bf764fd47a3efb8b72ef401377384c8b0b3ea8386846a",
-      "beforeSHA256": "f56ce8acac0178f8cb4421bb83a410a0edaeb9930635e4c727c858d3cea07d8c"
+      "afterSHA256": "8539ae4a93da13c6c8008eac70453e956dc410190518c90ea5d911acc6a96d9a",
+      "beforeSHA256": "49d9afc09a8a50b64ed0b3dc972a27f0d3162da13301fdc3565d6aa8fb87648d"
     },
     "Sources/Browser/ChromiumQuickBrowse.swift": {
       "afterSHA256": "9f8b68940de2e0c864cab9c83087da099070eb096309dc9616cd801c7e96eba9",
@@ -22,20 +22,20 @@
       "beforeSHA256": "0e8f46bab003fd13a6c3ab204559ecd661ce2c62546da126164c368c7a60764a"
     },
     "Sources/Browser/ChromiumStoredPages.swift": {
-      "afterSHA256": "96ae5917d3f1367faef2540543b6c98f0dd87ea13901ef3f36f160198816bad9",
-      "beforeSHA256": "1656a59f079bc82a3de6b7c5228d6b0406098205261334b1ba5cdaaf36ab2afd"
+      "afterSHA256": "bb04c63009f1c17f908f67cda8d6f961aabf14bf7c83f82cc7122b55803e3436",
+      "beforeSHA256": "0e3d800f0bcca3f4d715dc2c9351661f1f554d55b9ed4db62e7d6dea1add0396"
     },
     "Sources/Browser/LibraryUI.swift": {
-      "afterSHA256": "0430264dead0129f483688261f45a32b036402ea5ebf7009586693d2027e1983",
-      "beforeSHA256": "8ff565901d6a7658f05641f0c05f09fd077ff57c8ad7b26cca7d285ad0b13290"
+      "afterSHA256": "66dd5d66a7ba0b09369ac79a05810da4a25c67f77da84b8f4569b38fe9ed1e56",
+      "beforeSHA256": "d72eeeb8270c4483055442ae5166cd53f58ef2652909d1f1e3c318b09eb6461b"
     },
     "Sources/Browser/QuickBrowseStore.swift": {
       "afterSHA256": "930540ecc5c25f0cfadfc19b3e81b09155b359b183ebdf7611f286e52e3c6c63",
       "beforeSHA256": "19f367ed27b65842b0983b4bdc25b0ba6aacf8c26a45384ab0efb0ddaba4da2e"
     }
   },
-  "gitBase": "39f2c612d4bbaa2a73640789830eec17a0bdb6e7",
-  "gitBasePatchSHA256": "d63150e29bfb3fc0606690995b1a408b5ac7bb5780d8cfc57feb3e85b11ef9ae",
+  "gitBase": "618ee62fb4eb3a4c91c89e92bd7b0c469c677958",
+  "gitBasePatchSHA256": "2befa87c43c053b42c3c2bc4804eed87df822d10c6577e6a508050df1c72bec9",
   "originalRecoveryGitBase": "5e1806fca8ec90a5c4443a567d458bf783080cb3",
   "originalRecoveryPatchSHA256": "3d306e87e2947a42066f051c8abb01490ab3c7b4c06cf745b87f5f2f277e7d06",
   "patchSHA256": "5d867f3c4e23fa62d288c1f63d95787a3e7791fd589c1b728450a77701d11298",

@@ -293,6 +293,11 @@ struct ChromiumPermissionPageTicket {
         guard BrowserNativeURLPolicy.permits(url) else { return false }
         return loadBoundPageURL(binding,url:url,userInitiated:userInitiated,onlyIfInitial:onlyIfInitial,validating:validating)
     }
+    func restoreChromiumProfileControl(_ binding: StoredPageBinding, destination: ChromiumProfileControlRestore,
+                                       validating: @MainActor () -> Bool) -> Bool {
+        guard !isPrivate, !binding.context.isPrivate else { return false }
+        return loadBoundPageURL(binding, url: destination.url, userInitiated: false, onlyIfInitial: true, validating: validating)
+    }
     func loadUserSelectedLocalFile(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,
                                   validating:@MainActor () -> Bool) -> Bool {
         guard userInitiated,BrowserLocalFileURLPolicy.permits(url) else { return false }
