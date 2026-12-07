@@ -1,8 +1,13 @@
 """Check the loopback response contract without starting a listener."""
 import importlib.util
+from contextlib import redirect_stdout
+import io
 import json
 from pathlib import Path
+import sys
+import tempfile
 import unittest
+from unittest.mock import MagicMock, patch
 
 STIMULUS = Path(__file__).resolve().parents[1] / 'original-ublock-native/loopback_ublock.py'
 SPEC = importlib.util.spec_from_file_location('original_ublock_stimulus', STIMULUS)
@@ -39,6 +44,34 @@ class LoopbackChecks(unittest.TestCase):
         self.assertIn(self.token.encode(), ad)
         self.assertNotEqual(ad, control)
         self.assertEqual(json.loads(self.traffic.route(LOOPBACK.PROOF + self.query)[2])['ad'], 1)
+
+    def test_exported_counts_are_detached_from_later_requests(self):
+        self.traffic.route(LOOPBACK.PAGE + self.query)
+        partial = self.traffic.snapshot()
+        self.traffic.route(LOOPBACK.CONTROL_SCRIPT + self.query)
+        self.assertEqual(partial, {self.token: {'page': 1, 'control': 0, 'ad': 0}})
+        self.assertEqual(self.traffic.snapshot(), {self.token: {'page': 1, 'control': 1, 'ad': 0}})
+
+    def test_interrupted_server_exports_partial_counts_and_announced_origin(self):
+        self.traffic.route(LOOPBACK.PAGE + self.query)
+        listener = MagicMock()
+        listener.__enter__.return_value = listener
+        listener.server_port = 41231
+        listener.handle_request.side_effect = KeyboardInterrupt
+        stdout = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            records = Path(directory) / 'loopback-requests.json'
+            with patch.object(LOOPBACK, 'ThreadingHTTPServer', return_value=listener) as open_listener, \
+                 patch.object(LOOPBACK, 'Traffic', return_value=self.traffic), redirect_stdout(stdout), \
+                 patch.object(sys, 'argv', ['loopback_ublock.py', '--records', str(records)]):
+                LOOPBACK.main()
+            open_listener.assert_called_once()
+            self.assertEqual(open_listener.call_args.args[0], ('127.0.0.1', 0))
+            self.assertEqual(json.loads(stdout.getvalue()), {'origin': 'http://127.0.0.1:41231'})
+            self.assertEqual(json.loads(records.read_bytes()), {
+                'origin': 'http://127.0.0.1:41231',
+                'requests': {self.token: {'page': 1, 'control': 0, 'ad': 0}},
+            })
 
     def test_unowned_tokens_and_invalid_queries_do_not_contaminate_counts(self):
         other = '?token=' + 'cd' * 16

@@ -2,6 +2,7 @@
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import re
 from threading import Lock
 from time import monotonic
@@ -51,6 +52,10 @@ class Traffic:
         self.lock = Lock()
         self.counts = {}
 
+    def snapshot(self):
+        with self.lock:
+            return {token: dict(counts) for token, counts in self.counts.items()}
+
     def route(self, target):
         if len(target) > 160 or not target.startswith('/') or target.startswith('//'):
             return 404, TEXT, b''
@@ -83,6 +88,7 @@ class Traffic:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--seconds', type=int, default=900)
+    parser.add_argument('--records', type=Path)
     args = parser.parse_args()
     if not 1 <= args.seconds <= 1800:
         parser.error('--seconds must be within 1 to 1800')
@@ -106,10 +112,19 @@ def main():
 
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
         server.timeout = 0.25
-        print(json.dumps({'origin': f'http://127.0.0.1:{server.server_port}'}), flush=True)
+        origin = f'http://127.0.0.1:{server.server_port}'
         deadline = monotonic() + args.seconds
-        while monotonic() < deadline:
-            server.handle_request()
+        try:
+            print(json.dumps({'origin': origin}), flush=True)
+            while monotonic() < deadline:
+                server.handle_request()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if args.records is not None:
+                with args.records.open('x') as output:
+                    json.dump({'origin': origin, 'requests': traffic.snapshot()}, output, sort_keys=True)
+                    output.write('\n')
 
 
 if __name__ == '__main__':

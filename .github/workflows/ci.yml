@@ -9,13 +9,21 @@ on:
       suite:
         description: Verification group; all preserves every release gate
         type: choice
-        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics, engine-source-readiness, engine-source-build]
+        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics, engine-source-readiness, engine-source-build, engine-derived-quick-diagnostic, engine-derived-ublock-diagnostic]
         default: all
       engine_build_phase:
         description: Derived engine source-build phase
         type: choice
         options: [full, prepare]
         default: full
+      derived_quick_approval_b64:
+        description: Exact separately reviewed derived engine approval JSON in base64 for either hosted diagnostic
+        type: string
+        required: false
+      derived_quick_approval_sha256:
+        description: Independently reviewed SHA-256 of the decoded approval JSON
+        type: string
+        required: false
       page_command:
         description: Focus one native page command; all runs every page-command fixture
         type: choice
@@ -58,6 +66,8 @@ jobs:
         run: python3 -m unittest discover -s diagnostics/chromium-delivery -p '*checks.py' -v
       - name: Verify offline Chromium Quick diagnostic inputs
         run: python3 -B diagnostics/chromium-actual-native/quick-browse/offline_fixture_checks.py
+      - name: Verify offline hosted Chromium diagnostic routing and inputs
+        run: python3 -B diagnostics/chromium-actual-native/quick-browse/offline_hosted_quick_checks.py
   core:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'browser-completion' || inputs.suite == 'browser-features' || inputs.suite == 'browser-workflows' || inputs.suite == 'private-extensions' }}
     name: BrowserCore XCTest
@@ -891,5 +901,90 @@ jobs:
         with:
           name: derived-engine-framework-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/alcove-engine-source-build-bundle/
+          if-no-files-found: error
+          retention-days: 7
+
+  engine-derived-native-diagnostic:
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.suite == 'engine-derived-quick-diagnostic' || inputs.suite == 'engine-derived-ublock-diagnostic') }}
+    name: Derived Chromium native diagnostic (${{ inputs.suite }})
+    runs-on: macos-26
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+      ALCOVE_DERIVED_DIAGNOSTIC_SUITE: ${{ inputs.suite }}
+    steps:
+      - name: Start diagnostic evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          evidence="$RUNNER_TEMP/alcove-hosted-quick-evidence"
+          mkdir "$evidence"
+          printf '%s\n' "$GITHUB_SHA" > "$evidence/dispatched-source.txt"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Freeze app source and qualify hosted runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          evidence="$RUNNER_TEMP/alcove-hosted-quick-evidence"
+          git rev-parse HEAD > "$evidence/source.txt"
+          cmp "$evidence/dispatched-source.txt" "$evidence/source.txt"
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git ls-files -z | xargs -0 shasum -a 256 > "$evidence/source-before.sha256"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = arm64
+          sw_vers -productVersion > "$evidence/macos.txt"
+          xcodebuild -version > "$evidence/xcode.txt"
+          xcrun --sdk macosx --show-sdk-version > "$evidence/sdk.txt"
+          test "$(cut -d. -f1 "$evidence/macos.txt")" = 26
+          test "$(head -n1 "$evidence/xcode.txt")" = 'Xcode 26.5'
+          test "$(cat "$evidence/sdk.txt")" = 26.5
+      - name: Authenticate the approved original engine artifact
+        timeout-minutes: 6
+        shell: bash
+        env:
+          ALCOVE_QUICK_APPROVAL_B64: ${{ inputs.derived_quick_approval_b64 }}
+          ALCOVE_QUICK_APPROVAL_SHA256: ${{ inputs.derived_quick_approval_sha256 }}
+          ALCOVE_QUICK_ARTIFACT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -B diagnostics/chromium-actual-native/quick-browse/hosted_quick_diagnostic.py fetch 2>&1 |
+            tee "$RUNNER_TEMP/alcove-hosted-quick-evidence/fetch-driver.log"
+      - name: Compile and run the selected native diagnostic
+        timeout-minutes: 31
+        shell: bash
+        env:
+          ALCOVE_QUICK_APPROVAL_SHA256: ${{ inputs.derived_quick_approval_sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -B diagnostics/chromium-actual-native/quick-browse/hosted_quick_diagnostic.py run 2>&1 |
+            tee "$RUNNER_TEMP/alcove-hosted-quick-evidence/run-driver.log"
+      - name: Verify app checkout and tracked bytes after the diagnostic
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          evidence="$RUNNER_TEMP/alcove-hosted-quick-evidence"
+          test -s "$evidence/source-before.sha256"
+          test "$(git rev-parse HEAD)" = "$(cat "$evidence/source.txt")"
+          git ls-files -z | xargs -0 shasum -a 256 > "$evidence/source-after.sha256"
+          cmp "$evidence/source-before.sha256" "$evidence/source-after.sha256"
+          git diff --exit-code HEAD --
+          test -z "$(git status --porcelain --untracked-files=all)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: derived-chromium-${{ inputs.suite == 'engine-derived-quick-diagnostic' && 'quick' || 'original-ublock' }}-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alcove-hosted-quick-evidence/
           if-no-files-found: error
           retention-days: 7

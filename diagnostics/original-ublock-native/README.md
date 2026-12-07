@@ -22,27 +22,29 @@ The package and receipt are under `$fresh_output/package`. The receipt records t
 
 ## Run the diagnostic on the qualified hosted runner
 
-Keep the companion server running until the app exits. Copy the printed origin into `UBLOCK_LOOPBACK_ORIGIN`.
+Use the reviewed SHA-256 of the linked diagnostic build receipt and the reviewed SHA-256 of `loopback_ublock.py`. Run from the same diagnostic source as the built fixture.
 
 ```sh
-python3 -B diagnostics/original-ublock-native/loopback_ublock.py --seconds 900
+python3 -B diagnostics/original-ublock-native/run-ublock-fixture.py \
+  --receipt "$fresh_output/package/receipt.json" \
+  --receipt-sha256 "$diagnostic_build_receipt_sha256" \
+  --loopback-sha256 "$reviewed_loopback_sha256" \
+  --evidence "$RUNNER_TEMP/alcove-ublock-diagnostic-evidence"
 ```
 
-Create a fresh mode-0700 directory named `alcove-ublock-fixture-*` directly under canonical `RUNNER_TEMP`. Write `input.json` there with `root` set to its canonical file URL and `origin` set to the printed HTTP origin. Pass the canonical JSON path in `ALCOVE_UBLOCK_DIAGNOSTIC_INPUT`. The browser process requires qualified hosted ARM64 macOS 26 with Xcode and SDK 26.5. The diagnostic creates its own profile and metadata paths inside that directory.
+The supervisor requires GitHub-hosted ARM64 macOS 26 with Xcode and SDK 26.5. It verifies the bundle, launches the exact diagnostic owner under the runner's ordinary launch policy, and supervises the owner and loopback server in separate process groups. It passes canonical `RUNNER_TEMP` and `ALCOVE_UBLOCK_DIAGNOSTIC_INPUT` for Chromium helpers to inherit. The launcher writes that input to a fresh mode-0700 child of `RUNNER_TEMP`. Only the owner reads the JSON and creates its test profile and metadata.
 
-Keep `RUNNER_TEMP` and `ALCOVE_UBLOCK_DIAGNOSTIC_INPUT` in the owner launch environment for Chromium to inherit. The owner and helpers derive the same engine profile root from the validated scratch location. Only the owner reads the JSON and creates fixture state.
-
-Start the diagnostic bundle's exact owner executable under the qualified runner's ordinary launch policy and an owned process supervisor with a deadline. The native installer needs the normal public GitHub release route. Retain actual launch status, stderr and the fresh `native-original-ublock.json`; leave the test data roots in runner scratch. Success requires a zero exit, the retained report with no failure, and the full set of native and HTTP observations. Missing evidence or a launch refusal leaves filtering unqualified.
+The native installer needs the normal public GitHub release route. Retain the build receipt and the evidence directory, which contains bounded logs, the launch verdict, and any available native report and separate HTTP request counts. The profile and metadata live in temporary scratch and are excluded from evidence. `diagnosticPassed` requires clean exits, a reverified bundle and agreement between the native report and the loopback server's own records for every probe. `productQualified` remains false.
 
 Each probe compares the exact mounted Chromium tab's nonce-specific rendered title with request counts independently recorded by the loopback server. The normal control cycles through absent, enabled, disabled, enabled again, and removed. The private test distinguishes an ordinary private group, the explicitly opted-in group, and a genuinely fresh group opened after all earlier private native owners retire. A mismatch or timeout retains partial evidence and fails the lane.
 
 ## Offline coverage
 
 ```sh
-python3 -B -m unittest discover -s diagnostics/chromium-delivery -p 'original_ublock_loopback_checks.py' -v
+python3 -B -m unittest discover -s diagnostics/chromium-delivery -p 'original_ublock_*checks.py' -v
 ```
 
-The same test is discovered by the existing Ubuntu package-input checks. It exercises only response generation and request accounting. Native filtering and installer behavior require the separately launched fixture.
+The existing Ubuntu package-input job discovers these checks. They cover response generation, request accounting, evidence validation, bounded process logs and timeout cleanup using an owned Python process. Native filtering and installer behavior require the separately launched fixture.
 
 On ARM64 macOS, the fixture location check uses the production launch plan and startup gate with Foundation and Darwin only. Set `macos_26_5_sdk` to the explicit SDK path and run from the repository root.
 

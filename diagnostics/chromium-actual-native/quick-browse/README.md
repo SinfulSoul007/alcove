@@ -41,6 +41,29 @@ The browser and helper entries derive the same engine root from the inherited co
 
 ## Linked diagnostic on the qualified hosted runner
 
+Select `engine-derived-quick-diagnostic` for Quick Browse or `engine-derived-ublock-diagnostic` for the [original-uBlock diagnostic](../../original-ublock-native/README.md). Both use the same authenticated fetch. Each selects its own fixed app build, loopback source, runner, evidence files and verdict. The dispatch inputs keep the names `derived_quick_approval_b64` and `derived_quick_approval_sha256` for both suites.
+
+Use the existing verifier's approval format. Its provenance names the exact successful engine source commit, derived commit, key, GitHub run, attempt, artifact ID and original ZIP digest. The app checkout is recorded separately. Wait for independently authenticated full engine output before dispatch. The lane verifies the same repository, exact producer attempt and full build job, original archive digest, and every expected file pin. It uses the hosted Actions read token only to resolve the download. [GitHub run attempts](https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt) · [GitHub artifact download](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact)
+
+Prepare the dispatch input with the actual reviewed manifest file and trusted detached digest. Run the manual workflow only after verifying the selected app ref and engine artifact.
+
+```sh
+python3 - "$approved_manifest" "$reviewed_manifest_sha256" "$diagnostic_suite" > "$dispatch_input" <<'PY'
+import base64, json, sys
+from pathlib import Path
+manifest = Path(sys.argv[1]).read_bytes()
+assert sys.argv[3] in {"engine-derived-quick-diagnostic", "engine-derived-ublock-diagnostic"}
+print(json.dumps({"suite": sys.argv[3],
+                  "derived_quick_approval_b64": base64.b64encode(manifest).decode("ascii"),
+                  "derived_quick_approval_sha256": sys.argv[2]}))
+PY
+gh workflow run ci.yml --ref "$reviewed_app_ref" --json < "$dispatch_input"
+```
+
+The run uploads bounded fetch, compile and runtime evidence, source byte manifests and the approval. Recheck the GitHub run head against the reviewed app commit and keep the original framework artifact separately. The Ubuntu package-input job runs the transport, manifest and recipe checks. The direct offline command is `python3 -B "$fixture_dir/offline_hosted_quick_checks.py"`.
+
+### Direct driver commands
+
 Use a fresh GitHub-hosted macOS 26 ARM64 job with Xcode and SDK 26.5. Select an independently authenticated successful derived engine output, its approved input manifest and that manifest's reviewed digest. Use the exact app commit containing the checked packager. The diagnostic packager reuses the approved reader, checks framework linkage before publishing a separate fixture bundle, and records the owner and helper bytes.
 
 ```sh

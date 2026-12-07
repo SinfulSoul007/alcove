@@ -20,6 +20,7 @@ HERE = Path(__file__).resolve().parent
 EXECUTABLE = 'AlcoveChromiumQuickDiagnostic'
 BUNDLE_ID = 'dev.openbrowser.chromium-derived-quick-diagnostic'
 RECOVERY_SHA = '3d306e87e2947a42066f051c8abb01490ab3c7b4c06cf745b87f5f2f277e7d06'
+PHASE_TIMEOUT = 135
 
 
 def require(condition, message):
@@ -89,21 +90,69 @@ def checked_bundle(receipt_path, receipt_sha):
     return executable, receipt
 
 
-def terminate_group(process):
-    # A helper may outlive its browser parent and retain the output pipe.
+def child_exited(process):
+    # Keep the group leader's PID reserved until the final group signal.
+    return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
+def remaining(deadline):
+    return max(0, deadline - time.monotonic())
+
+
+def wait_for_exit(process, deadline):
+    while not child_exited(process):
+        delay = remaining(deadline)
+        if delay == 0:
+            return False
+        time.sleep(min(0.05, delay))
+    return True
+
+
+def terminate_group(process, reader):
+    def send(sig, deadline):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            return 'group-absent'
+        except PermissionError:
+            # Darwin may refuse a signal to an already-exited leader.
+            if not child_exited(process):
+                raise
+            reader.join(timeout=remaining(deadline))
+            if reader.is_alive():
+                raise
+            return 'refused-after-leader-exit-and-log-eof'
+        return 'sent'
+
+    dispositions = {}
+    grace = time.monotonic() + 3
     try:
-        os.killpg(process.pid, signal.SIGTERM)
+        dispositions['SIGTERM'] = send(signal.SIGTERM, grace)
+        wait_for_exit(process, grace)
+        # A helper can still be draining after its browser owner exits.
+        reader.join(timeout=remaining(grace))
+    finally:
+        try:
+            dispositions['SIGKILL'] = send(signal.SIGKILL, time.monotonic() + 3)
+        finally:
+            process.wait(timeout=5)
+    return dispositions
+
+
+def stop_loopback(server):
+    # The owned Python HTTP server uses threads in its single child process.
+    try:
+        if not child_exited(server):
+            os.kill(server.pid, signal.SIGINT)
+            if not wait_for_exit(server, time.monotonic() + 3):
+                os.kill(server.pid, signal.SIGKILL)
     except ProcessLookupError:
         pass
-    try:
-        process.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        pass
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    process.wait(timeout=5)
+    except PermissionError:
+        if not child_exited(server):
+            raise
+    finally:
+        server.wait(timeout=5)
 
 
 def phase_result(phase, config, executable, output, env):
@@ -129,18 +178,18 @@ def phase_result(phase, config, executable, output, env):
 
     reader = Thread(target=receive, daemon=True)
     reader.start()
-    timed_out = False
     try:
-        process.wait(timeout=135)
-    except subprocess.TimeoutExpired:
-        timed_out = True
+        timed_out = not wait_for_exit(process, time.monotonic() + PHASE_TIMEOUT)
     finally:
-        terminate_group(process)
-        reader.join(timeout=3)
-    (output / (phase + '-start.log')).write_bytes(prefix)
-    (output / (phase + '-tail.log')).write_bytes(tail)
+        try:
+            group_signals = terminate_group(process, reader)
+        finally:
+            reader.join(timeout=3)
+            (output / (phase + '-start.log')).write_bytes(prefix)
+            (output / (phase + '-tail.log')).write_bytes(tail)
     require(not reader.is_alive(), 'Diagnostic process log did not drain after its process group exited')
-    result = {'pid': process.pid, 'childExit': process.returncode, 'timedOut': timed_out, 'logBytes': total}
+    result = {'pid': process.pid, 'childExit': process.returncode, 'timedOut': timed_out, 'logBytes': total,
+              'groupSignals': group_signals}
     report = root / (phase + '.json')
     if report.is_file() and not report.is_symlink() and report.stat().st_size <= 32000:
         data = report.read_bytes()
@@ -163,7 +212,7 @@ def phase_accepted(result, phase, urls):
 def observed_urls(server, server_log):
     deadline = time.monotonic() + 7
     while time.monotonic() < deadline:
-        require(server.poll() is None, 'Owned test HTTP server exited before giving its URLs')
+        require(not child_exited(server), 'Owned test HTTP server exited before giving its URLs')
         line = server_log.read_bytes().partition(b'\n')
         if line[1]:
             return json.loads(line[0])['urls']
@@ -217,16 +266,7 @@ def run(options):
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                 result['failure'] = str(error)
             finally:
-                if server.poll() is None:
-                    try:
-                        os.killpg(server.pid, signal.SIGINT)
-                    except ProcessLookupError:
-                        pass
-                    try:
-                        server.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        pass
-                terminate_group(server)
+                stop_loopback(server)
     try:
         checked_bundle(receipt_path, options.receipt_sha256)
         require(digest(loopback) == options.loopback_sha256, 'Loopback stimulus changed during native checks')
