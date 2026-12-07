@@ -44,6 +44,20 @@ For a future build, apply these deltas in an isolated derived checkout, reproduc
 
 Use a fresh Alcove-only engine profile root and verify the engine product and storage namespace before opening that root. The new Keychain item cannot decrypt older Ardia data. Preserve older engine roots and the separate Alcove metadata store. The [pre-profile identity plan](identity-plan.md) covers old-framework rejection, the new storage boundary and rollback. A real framework build and export verification, matching host integration, and native qualification are prerequisites for a new shipping pin.
 
+## Verify a derived artifact
+
+The separate `scripts/verify-derived-chromium-inputs.py` checks a reviewed full-build bundle without changing the retained preview inputs. Supply a manifest and its independently recorded SHA-256 after authenticating the original hosted artifact and source inputs:
+
+```sh
+python3 scripts/verify-derived-chromium-inputs.py \
+  --derived-inputs /path/to/authenticated/bundle \
+  --approval-manifest /path/to/reviewed-inputs.json \
+  --approval-sha256 REVIEWED_MANIFEST_SHA256 \
+  --inspect-macho
+```
+
+The verifier copies bounded authenticated files into an owned temporary directory, joins the successful build receipt to its source lock, headers and corresponding source, and checks the framework inventory and helper layout. The optional macOS inspection checks ARM64 images, the framework install name and concrete host service exports. It runs no engine, signing command or app build. Without `--inspect-macho`, its report explicitly leaves native image inspection open. No derived input manifest or shipping pin is published before a successful full build is authenticated.
+
 ## Source and support
 
 Alcove maintains this verifier and these derived changes. The verifier and this documentation are covered by the repository’s [MIT license](../../LICENSE). The patch contexts retain upstream attribution. Keep Ardia’s license and notices, Chromium’s license and component notices, and the matching Helium source and notices in any derived engine distribution. [Ardia license](https://github.com/ardia-browser/ardia/blob/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/LICENSE) · [Ardia notice](https://github.com/ardia-browser/ardia/blob/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/NOTICE) · [Chromium license](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.88/LICENSE)
