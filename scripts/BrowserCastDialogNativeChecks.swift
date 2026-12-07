@@ -64,6 +64,10 @@ import BrowserCore
         guard let table=f.view("alcove.cast.devices",as:NSTableView.self),let source=f.view("alcove.cast.source",as:NSPopUpButton.self),
               let start=f.view("alcove.cast.start",as:NSButton.self),let stop=f.view("alcove.cast.stop",as:NSButton.self),
               let done=f.view("alcove.cast.done",as:NSButton.self) else{throw CocoaError(.coderValueNotFound)}
+        print("DIAGNOSTIC: Cast accessibility", "table", String(describing:table.accessibilityRole()), "source", String(describing:source.accessibilityRole()), "actions", [start,stop,done].map { String(describing:$0.accessibilityRole()) })
+        check(table.accessibilityRole() == .table && source.accessibilityRole() == .popUpButton &&
+              [start,stop,done].allSatisfy { $0.accessibilityRole() == .button },
+              "Cast table, source picker and actions expose their native accessibility roles")
         check(table.numberOfRows==2 && source.numberOfItems==4 && start.isEnabled && !stop.isEnabled,"Actual native table and source controls expose the current engine snapshot")
         f.receive(payload(sinks:[sink("office"),sink("living-room")]));f.flush()
         check(table.selectedRow==1,"Native selection follows stable sink ID through a full row reorder")
