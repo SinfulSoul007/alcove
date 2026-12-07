@@ -503,7 +503,7 @@ if [[ "${1:-}" == "native-extension-request-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "native-extension-control-test" ]]; then
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionControlRoutingChecks.swift -o "$MANUAL/native-extension-control-routing-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionControlRoutingChecks.swift -o "$MANUAL/native-extension-control-routing-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-control-routing-checks"; fi
     exit
 fi

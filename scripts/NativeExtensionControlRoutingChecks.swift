@@ -5,7 +5,9 @@ import BrowserCore
 @MainActor final class RoutingProvider:NSObject,BrowserNativeExtensionControlling {
     var registrations=0,opens=0,cancels=0
     var onRegister:(@MainActor()->Void)?,onCancel:(@MainActor()->Void)?
-    weak var lastAnchor:NSView?,lastStore:BrowserStore?
+    weak var lastAnchor:NSView?,lastStore:BrowserStore?,privateOwner:BrowserStore?
+    var onPrivateEligibility:(@MainActor(BrowserStore)->Void)?
+    func canManagePrivateExtensions(in store:BrowserStore)->Bool {onPrivateEligibility?(store);return privateOwner === store}
     func register(anchor:NSView,store:BrowserStore){registrations+=1;lastAnchor=anchor;lastStore=store;onRegister?()}
     func open(from anchor:NSView,store:BrowserStore){opens+=1;lastAnchor=anchor;lastStore=store}
     func cancel(from anchor:NSView){cancels+=1;lastAnchor=anchor;onCancel?()}
@@ -14,6 +16,9 @@ import BrowserCore
     @MainActor static var count=0,failures=0
     @MainActor static func check(_ value:Bool,_ label:String){count+=1;if !value{failures+=1};print("\(value ? "PASS":"FAIL"): \(label)")}
     @MainActor static func main(){
+        guard CaptureRuntime.qualified() else{fputs("Requires qualified disposable macOS26 ARM/Xcode26.5 runner\n",stderr);exit(78)}
+        setbuf(stdout,nil)
+        DispatchQueue.global().asyncAfter(deadline:.now()+60){fputs("FAIL: native extension routing watchdog\n",stderr);_exit(124)}
         _ = NSApplication.shared;NSApp.setActivationPolicy(.regular)
         let root=FileManager.default.temporaryDirectory.appendingPathComponent("AlcoveNativeControlRouting-"+UUID().uuidString)
         let key=SymmetricKey(data:Data(repeating:71,count:32))
@@ -60,6 +65,41 @@ import BrowserCore
         second.onRegister={coordinator.unbindNativeControls(from:button)}
         coordinator.bind(store:native,web:nil,profileID:nil,button:button);second.onRegister=nil
         coordinator.open(button);check(second.opens==2,"Cancellation inside provider registration revokes the published binding")
+        let privateProvider=RoutingProvider(),foreignProvider=RoutingProvider(),normalProbe=RoutingProvider()
+        let privateCoordinator=ExtensionControls.Coordinator()
+        privateProvider.privateOwner=privateStore;privateStore.nativeExtensionControls=privateProvider
+        privateCoordinator.bind(store:privateStore,web:nil,profileID:nil,button:button)
+        privateCoordinator.open(button)
+        check(privateProvider.registrations==1 && privateProvider.opens==1 && privateProvider.lastStore === privateStore,
+              "An explicit exact-owner private provider receives its own toolbar action before a website exists")
+        privateProvider.privateOwner=nil;privateCoordinator.open(button)
+        check(privateProvider.opens==1,"Revoking private eligibility blocks a still-bound toolbar before SwiftUI rebinding")
+        privateProvider.privateOwner=privateStore
+        EngineNativeEvents.perform{privateCoordinator.open(button)}
+        check(privateProvider.opens==1,"Private toolbar UI never dispatches on the engine delivery stack")
+        privateCoordinator.open(replacement)
+        check(privateProvider.opens==1,"A foreign private toolbar sender cannot use the current owner's capability")
+        privateProvider.onPrivateEligibility={_ in
+            privateProvider.onPrivateEligibility=nil
+            native.nativeExtensionControls=normalProbe
+            privateCoordinator.bind(store:native,web:nil,profileID:nil,button:replacement)
+        }
+        privateCoordinator.bind(store:privateStore,web:nil,profileID:nil,button:button)
+        privateCoordinator.open(replacement)
+        check(normalProbe.registrations==1 && normalProbe.opens==1 && privateProvider.opens==1,
+              "A reentrant eligibility query preserves the newer original normal binding")
+        privateCoordinator.open(button)
+        check(privateProvider.opens==1 && normalProbe.opens==1,"A private outgoing sender cannot revive after a reentrant capability query")
+        privateCoordinator.bind(store:privateStore,web:nil,profileID:nil,button:button)
+        privateProvider.onPrivateEligibility={_ in privateStore.nativeExtensionControls=foreignProvider}
+        privateCoordinator.open(button);privateProvider.onPrivateEligibility=nil
+        check(privateProvider.opens==1 && foreignProvider.opens==0,
+              "Provider replacement during private capability validation authorizes neither old nor foreign provider")
+        privateStore.nativeExtensionControls=privateProvider
+        privateCoordinator.bind(store:privateStore,web:nil,profileID:nil,button:button)
+        privateCoordinator.unbindNativeControls(from:button)
+        privateCoordinator.open(button)
+        check(privateProvider.opens==1,"Private view teardown revokes the captured native provider")
         print("Native extension control routing: \(count) checks, \(failures) failures")
         exit(failures==0 ? 0:1)
     }
