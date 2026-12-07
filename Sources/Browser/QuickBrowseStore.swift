@@ -332,6 +332,7 @@ extension BrowserStore {
         }
     }
     @discardableResult func restoreQuickArchive(_ id: UUID, profileID: UUID) throws -> UUID {
+        guard pageEngine != .chromium else { throw LinkRoutingError.nativeQuickUnavailable }
         let owner = isPrivate ? BrowserProfile.defaultID : profileID; try requireQuickProfile(owner)
         var candidate = makeDocument(); var records = candidate.library(for: owner)
         guard var tab = records.archive.first(where: { $0.id == id }), let url = URL(string: tab.url), QuickBrowseRouting.host(for: url) != nil else { throw QuickBrowseError.invalidAddress }
