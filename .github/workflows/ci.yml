@@ -9,7 +9,7 @@ on:
       suite:
         description: Verification group; all preserves every release gate
         type: choice
-        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics]
+        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics, engine-source-readiness]
         default: all
       page_command:
         description: Focus one native page command; all runs every page-command fixture
@@ -787,3 +787,48 @@ jobs:
             .build/sidebar-motion/Alcove Sidebar Motion QA.app/Contents/Info.plist
             .build/sidebar-motion/Alcove Sidebar Motion QA.app/Contents/MacOS/SidebarMotion
             .build/sidebar-motion/libBrowserCore.dylib
+
+  engine-source-readiness:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.suite == 'engine-source-readiness' }}
+    name: Inspect hosted Chromium build environment
+    runs-on: macos-26
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Record checkout and inspect existing tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          evidence="$RUNNER_TEMP/alcove-engine-source-readiness"
+          mkdir "$evidence"
+          git rev-parse HEAD > "$evidence/source.txt"
+          test "$(cat "$evidence/source.txt")" = "$GITHUB_SHA"
+          git diff --exit-code HEAD --
+          git ls-files -z | xargs -0 shasum -a 256 > "$evidence/source-before.sha256"
+          python3 -B diagnostics/chromium-delivery/hosted_engine_environment.py "$evidence"
+      - name: Verify checkout hash and tracked bytes after inspection
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          evidence="$RUNNER_TEMP/alcove-engine-source-readiness"
+          test -s "$evidence/source-before.sha256"
+          test "$(git rev-parse HEAD)" = "$(cat "$evidence/source.txt")"
+          git ls-files -z | xargs -0 shasum -a 256 > "$evidence/source-after.sha256"
+          cmp "$evidence/source-before.sha256" "$evidence/source-after.sha256"
+          git diff --exit-code HEAD --
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: engine-source-readiness-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alcove-engine-source-readiness/
+          if-no-files-found: error
+          retention-days: 7
