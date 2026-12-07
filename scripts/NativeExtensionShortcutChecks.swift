@@ -76,7 +76,21 @@ import BrowserCore
         run{f in let a=f.addWindow();let accepted=f.shortcut(a);finish(f);f.foreground=false;f.instant=f.instant.advanced(by:.seconds(30));check(accepted && f.executes==1 && f.shows==1 && f.lifetimes.first?()==true,"Shown shortcut popup keeps its independent lifetime when it takes key focus")}
         run{f in let a=f.addWindow();_ = f.popup(a);f.flush();let accepted=f.shortcut(a,id:"invalid");f.reply(0);f.flush();check(!accepted && f.shows==1,"Declined shortcut does not supersede a programmatic native promise")}
         run{f in let a=f.addWindow();var accepted=0;for _ in 0..<65{if f.shortcut(a){accepted+=1}};finish(f);check(accepted==64 && f.executes==1 && f.waits.count==1,"Queue bound declines overflow without revoking its latest accepted shortcut")}
-        run{f in let a=f.addWindow();f.outcome="sidePanel";f.popup="";let accepted=f.shortcut(a);finish(f);check(accepted && f.executes==1 && f.creates==0 && f.stores[a].message != nil,"Side-panel outcome gives original-window feedback after one action")}
+        run { f in
+            let a=f.addWindow();f.outcome="sidePanel";f.popup=""
+            let accepted=f.shortcut(a);finish(f)
+            check(accepted && f.executes==1 && f.creates==0 && f.sidePanels.count==1 &&
+                  f.sidePanels[0].0==f.id && f.sidePanels[0].1==nil && f.stores[a].message==nil,
+                  "Successful side-panel shortcut delivers one exact request without a failure message")
+        }
+        run { f in
+            let a=f.addWindow(),b=f.addWindow();f.outcome="sidePanel";f.popup="";f.sidePanelResult=false
+            let accepted=f.shortcut(a);finish(f)
+            check(accepted && f.executes==1 && f.creates==0 && f.sidePanels.count==1 &&
+                  f.sidePanels[0].0==f.id && f.sidePanels[0].1==nil &&
+                  f.stores[a].message=="The extension side panel could not open on this page." && f.stores[b].message==nil,
+                  "Refused side-panel shortcut gives feedback only in its original window")
+        }
         run{f in let a=f.addWindow();let accepted=f.shortcut(a);f.flush();if let done=f.waits.first?.1{done(.failure(.unavailable))};f.flush();check(accepted && f.executes==0 && f.creates==0,"Catalog failure retires accepted shortcut without native execution")}
         run{f in let a=f.addWindow();let rejected:[Any]=["",String(repeating:"a",count:31),String(repeating:"a",count:33),String(repeating:"A",count:32),String(repeating:"😀",count:8),NSNumber(value:1),NSNull()];let answers=rejected.map{f.requests.receiveShortcut(["extensionId":$0],page:f.pages[a])};f.flush();check(answers.allSatisfy{!$0} && f.waits.isEmpty,"Shortcut receipt rejects malformed native ID types and exact grammar boundaries")}
         // These catch lost foreground history, not merely a false foreground at delivery.
