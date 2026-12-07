@@ -36,6 +36,12 @@ import CryptoKit
         records[tabID] = Record(tabID:tabID,profileID:profileID,ownerID:ownerID,isPrivate:isPrivate)
     }
     func hasOwner(_ ownerID: UUID) -> Bool { alive && ownerID == self.ownerID }
+    func pageLocation(tabID: UUID, profileID: UUID) -> BrowserPageLocation {
+        guard alive, retirements[tabID] == nil else { return .unavailable }
+        guard let record = records[tabID] else { return .unprepared }
+        guard record.binding.context.profileID == profileID else { return .unavailable }
+        return .prepared(record.binding)
+    }
     func resolve(tabID: UUID, profileID: UUID, ownerID: UUID) -> BrowserBoundPage? {
         guard hasOwner(ownerID), let record = records[tabID], record.binding.context.profileID == profileID else { return nil }
         return BrowserBoundPage(binding:record.binding,backend:record.page,
