@@ -9,8 +9,13 @@ on:
       suite:
         description: Verification group; all preserves every release gate
         type: choice
-        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics, engine-source-readiness]
+        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics, engine-source-readiness, engine-source-build]
         default: all
+      engine_build_phase:
+        description: Derived engine source-build phase
+        type: choice
+        options: [full, prepare]
+        default: full
       page_command:
         description: Focus one native page command; all runs every page-command fixture
         type: choice
@@ -830,5 +835,59 @@ jobs:
         with:
           name: engine-source-readiness-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/alcove-engine-source-readiness/
+          if-no-files-found: error
+          retention-days: 7
+
+  engine-source-build:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.suite == 'engine-source-build' }}
+    name: Derived Chromium source build (${{ inputs.engine_build_phase }})
+    runs-on: macos-26
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify checkout and build the isolated source tree
+        shell: bash
+        env:
+          ALCOVE_ENGINE_BUILD_PHASE: ${{ inputs.engine_build_phase }}
+        run: |
+          set -euo pipefail
+          umask 077
+          evidence="$RUNNER_TEMP/alcove-engine-source-build-evidence"
+          mkdir "$evidence"
+          git rev-parse HEAD > "$evidence/source.txt"
+          test "$(cat "$evidence/source.txt")" = "$GITHUB_SHA"
+          git diff --exit-code HEAD --
+          git ls-files -z | xargs -0 shasum -a 256 > "$evidence/source-before.sha256"
+          python3 -B scripts/build-hosted-derived-engine.py "$evidence" --phase "$ALCOVE_ENGINE_BUILD_PHASE"
+      - name: Verify exact checkout and tracked bytes after the build
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          evidence="$RUNNER_TEMP/alcove-engine-source-build-evidence"
+          test -s "$evidence/source-before.sha256"
+          test "$(git rev-parse HEAD)" = "$(cat "$evidence/source.txt")"
+          git ls-files -z | xargs -0 shasum -a 256 > "$evidence/source-after.sha256"
+          cmp "$evidence/source-before.sha256" "$evidence/source-after.sha256"
+          git diff --exit-code HEAD --
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: engine-source-build-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alcove-engine-source-build-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ success() && inputs.engine_build_phase == 'full' }}
+        with:
+          name: derived-engine-framework-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alcove-engine-source-build-bundle/
           if-no-files-found: error
           retention-days: 7
