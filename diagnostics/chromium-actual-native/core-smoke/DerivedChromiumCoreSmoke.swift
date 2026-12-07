@@ -219,6 +219,7 @@ private struct SmokeReport: Encodable {
         try check("reload-network", normal.store.focusedID == firstTab && normal.session.activePage === firstPage &&
                   reload.serial > forward.serial && reload.serial > second.serial)
 
+        let backgroundAdoption = await exerciseNativeBackgroundTab(in: normal, selectedID: firstTab, selectedPage: firstPage)
         try await menu(host, "new-tab", key: "t", code: 17, in: normal.window)
         try await waitFor("Cmd-T opened the native new-tab command") {
             normal.store.commandVisible && normal.store.commandOpensNewTab
@@ -228,7 +229,7 @@ private struct SmokeReport: Encodable {
         guard let extraTab = normal.store.focusedID, let extraPage = normal.session.activePage else {
             throw SmokeFailure("Second native tab lost selection")
         }
-        try check("second-tab", extraTab != firstTab && extra.tab != first.tab && extraPage !== firstPage &&
+        try check("second-tab", backgroundAdoption && extraTab != firstTab && extra.tab != first.tab && extraPage !== firstPage &&
                   normal.store.tab(firstTab) != nil && normal.session.context(for: firstPage) != nil)
         try await menu(host, "close-tab", key: "w", code: 13, in: normal.window)
         try await waitFor("selected native tab closed and the first tab remained") {
@@ -316,6 +317,69 @@ private struct SmokeReport: Encodable {
     private func retired(_ browser: Browser, _ host: AppDelegate, _ runtime: ChromiumApplicationRuntime) -> Bool {
         browser.session.phase == .closed && browser.session.surface.isClosed && !browser.window.isVisible &&
             host.windows[browser.window] == nil && !runtime.application.windows.contains { $0 === browser.session }
+    }
+
+    private func exerciseNativeBackgroundTab(in browser: Browser, selectedID: UUID, selectedPage: ArdiaCoreTab) async -> Bool {
+        let store = browser.store, session = browser.session, owner = session.surface.owner
+        let ownerID = session.pageBackendOwnerID
+        guard !EngineNativeEvents.isDelivering, !store.isPrivate,
+              let source = store.pageSource as? ChromiumStoredPages, let attachment = store.pageSourceAttachmentID,
+              let profile = selectedPage.profile, !profile.offTheRecord, !profile.destroyed,
+              session.context(for: selectedPage)?.profileID == browser.profile else {
+            print("Native background tab: exact normal window or profile unavailable")
+            return false
+        }
+        let spaceID = store.space.id, document = selectedPage.committedDocumentCount
+        func ownsWindow() -> Bool {
+            !EngineNativeEvents.isDelivering && session.phase == .open && session.surface.isAvailable &&
+                session.surface.nativeWindow === browser.window && !profile.destroyed
+        }
+        func selectionPreserved() -> Bool {
+            ownsWindow() && session.activePage === selectedPage && selectedPage.committedDocumentCount == document &&
+                store.pageSource === source && store.pageSourceAttachmentID == attachment && store.pageSourceOwnerID == ownerID &&
+                store.activeProfileID == browser.profile && store.space.id == spaceID &&
+                store.selectedID == selectedID && store.focusedID == selectedID
+        }
+        guard selectionPreserved() else {
+            print("Native background tab: original selection unavailable")
+            return false
+        }
+        let originalRows = Set(store.session.spaces.flatMap(\.tabs).map(\.id))
+        let originalPages = Set(owner.tabs(for: profile).map(ObjectIdentifier.init))
+        // Enter through the actual engine surface so this insertion starts without an Alcove model row.
+        let opened: ArdiaCoreTab? = owner.openTab("", profile: profile, foreground: false)
+        guard let blank = opened,
+              !originalPages.contains(ObjectIdentifier(blank)), blank !== selectedPage else {
+            print("Native background tab: no new native page")
+            return false
+        }
+        let binding: StoredPageBinding? = try? await wait("adopted native background blank", seconds: 5) {
+            guard selectionPreserved(),
+                  !blank.closed, blank.profile === profile, blank.url.isEmpty || blank.url == "about:blank",
+                  let id = source.knownTabID(for: blank), !originalRows.contains(id),
+                  let binding = source.cachedNativeTabBinding(for: blank, ownerID: ownerID), binding.tabID == id,
+                  binding.context.pageID == ObjectIdentifier(blank), binding.context.profileID == browser.profile,
+                  !binding.context.isPrivate, session.context(for: blank) == binding.context,
+                  store.space.tabs.contains(where: { $0.id == id && $0.url == "about:blank" }),
+                  source.resolve(tabID: id, profileID: browser.profile, ownerID: ownerID)?.binding == binding,
+                  selectionPreserved() else { return nil }
+            return binding
+        }
+        if ownsWindow(), !blank.closed, blank.profile === profile,
+           owner.tabs(for: profile).contains(where: { $0 === blank }) {
+            blank.close()
+        }
+        let removed = (try? await wait("native background blank and exact model removal", seconds: 5) {
+            guard selectionPreserved(), blank.closed, session.context(for: blank) == nil,
+                  source.knownTabID(for: blank) == nil,
+                  binding.map({ store.tab($0.tabID) == nil }) ?? true,
+                  Set(store.session.spaces.flatMap(\.tabs).map(\.id)) == originalRows,
+                  Set(owner.tabs(for: profile).map(ObjectIdentifier.init)) == originalPages,
+                  selectionPreserved() else { return nil }
+            return true
+        }) == true
+        print("Native background tab: adopted=\(binding != nil) removed=\(removed)")
+        return binding != nil && removed
     }
 
     private func page(_ step: String, in browser: Browser, cookie: String? = nil, local: String,

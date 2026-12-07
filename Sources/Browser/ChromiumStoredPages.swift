@@ -257,7 +257,25 @@ struct ChromiumPermissionPageTicket {
         return binding
     }
     func knownTabID(for page:ArdiaCoreTab) -> UUID? { table.knownTabID(for:page) }
+    /// Keep identity available after native removal without querying membership.
+    func cachedNativeTabBinding(for page: ArdiaCoreTab, ownerID: UUID) -> StoredPageBinding? {
+        guard !invalidated, let id = table.knownTabID(for: page), let record = records[id],
+              record.page === page, record.binding.context.ownerID == ownerID,
+              !preparations.contains(id), !moves.contains(id), pendingMoves[id] == nil,
+              retirements[id] == nil else { return nil }
+        return record.binding
+    }
+    func hasCachedNativeTab(_ tabID: UUID) -> Bool { records[tabID] != nil }
     func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding {
+        try preparePage(tabID: tabID, profileID: profileID, ownerID: ownerID, origin: .hostPlaceholder)
+    }
+    func prepareBlankPage(tabID: UUID, profileID: UUID, ownerID: UUID) throws -> StoredPageBinding {
+        // A restored blank already has its intended page. Its next native
+        // navigation must never be replayed as placeholder restoration.
+        try preparePage(tabID: tabID, profileID: profileID, ownerID: ownerID, origin: .existingPage)
+    }
+    private func preparePage(tabID: UUID, profileID: UUID, ownerID: UUID,
+                             origin: ChromiumInitialNavigation.Origin) throws -> StoredPageBinding {
         guard !invalidated,!EngineNativeEvents.isDelivering,application?.engineIsReady == true,
               let owner = application?.windows.first(where: { $0.pageBackendOwnerID == ownerID && $0.isPrivate == isPrivate }),
               owner.phase == .open,owner.surface.isAvailable,retirements[tabID] == nil,
@@ -271,7 +289,7 @@ struct ChromiumPermissionPageTicket {
         // a private window's parent. Never derive that storage key here.
         preparations.insert(tabID); defer { preparations.remove(tabID) }
         guard let page = owner.createBlank(profileID:profileID,foreground:false) else { throw StoredPageError.unavailable }
-        do { return try bind(tabID:tabID,page:page,in:ChromiumWindowRuntime(owner),origin:.hostPlaceholder) }
+        do { return try bind(tabID:tabID,page:page,in:ChromiumWindowRuntime(owner),origin:origin) }
         catch {
             if !invalidated,application?.engineIsReady == true,owner.phase == .open,
                table.knownTabID(for:page) == nil,owner.context(for:page)?.profileID == profileID {

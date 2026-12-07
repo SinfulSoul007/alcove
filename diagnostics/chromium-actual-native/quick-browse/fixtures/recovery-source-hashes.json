@@ -10,8 +10,8 @@
       "beforeSHA256": "9e31441cf283f05cbbc538057f61a6625aa67746f993a55f5b1ecbad982cbdf5"
     },
     "Sources/Browser/ChromiumPrimaryWindows.swift": {
-      "afterSHA256": "8539ae4a93da13c6c8008eac70453e956dc410190518c90ea5d911acc6a96d9a",
-      "beforeSHA256": "49d9afc09a8a50b64ed0b3dc972a27f0d3162da13301fdc3565d6aa8fb87648d"
+      "afterSHA256": "4806f581c128d519a49c544f192e6e8d6772a61adf6ebbe740f5b90eb497447c",
+      "beforeSHA256": "da8c8ef646c2205b455c5019b301ddd3a9e4caeef1973acf31fbd4cbbb58fb09"
     },
     "Sources/Browser/ChromiumQuickBrowse.swift": {
       "afterSHA256": "9f8b68940de2e0c864cab9c83087da099070eb096309dc9616cd801c7e96eba9",
@@ -22,8 +22,8 @@
       "beforeSHA256": "0e8f46bab003fd13a6c3ab204559ecd661ce2c62546da126164c368c7a60764a"
     },
     "Sources/Browser/ChromiumStoredPages.swift": {
-      "afterSHA256": "bb04c63009f1c17f908f67cda8d6f961aabf14bf7c83f82cc7122b55803e3436",
-      "beforeSHA256": "0e3d800f0bcca3f4d715dc2c9351661f1f554d55b9ed4db62e7d6dea1add0396"
+      "afterSHA256": "c4512c70cee9541d466777012a39f7143fe9d97f585127925d3f75dcc169e40f",
+      "beforeSHA256": "c88bcd37f81e8cab0136931d58b423189a0ba7933e1077391cce79921d56428f"
     },
     "Sources/Browser/LibraryUI.swift": {
       "afterSHA256": "66dd5d66a7ba0b09369ac79a05810da4a25c67f77da84b8f4569b38fe9ed1e56",
@@ -34,8 +34,8 @@
       "beforeSHA256": "19f367ed27b65842b0983b4bdc25b0ba6aacf8c26a45384ab0efb0ddaba4da2e"
     }
   },
-  "gitBase": "618ee62fb4eb3a4c91c89e92bd7b0c469c677958",
-  "gitBasePatchSHA256": "2befa87c43c053b42c3c2bc4804eed87df822d10c6577e6a508050df1c72bec9",
+  "gitBase": "4b89ec8630753532f38ecd21627899c6456e382e",
+  "gitBasePatchSHA256": "66214f41cfe04dcf7d2bfc6b6de803eeb39fec32e8cfaa5f71ea3289a283bc1d",
   "originalRecoveryGitBase": "5e1806fca8ec90a5c4443a567d458bf783080cb3",
   "originalRecoveryPatchSHA256": "3d306e87e2947a42066f051c8abb01490ab3c7b4c06cf745b87f5f2f277e7d06",
   "patchSHA256": "5d867f3c4e23fa62d288c1f63d95787a3e7791fd589c1b728450a77701d11298",

@@ -14,6 +14,12 @@ extension ArdiaCoreTab {
     @MainActor public var enginePageIsClosed: Bool { closed }
 }
 
+enum ChromiumNativeTabChange {
+    case inserted(ArdiaCoreTab, opener: ArdiaCoreTab?, disposition: String, hostPrepared: Bool)
+    case activated(ArdiaCoreTab)
+    case removed(ArdiaCoreTab)
+}
+
 /// Owns Chrome's native window; never replaces its NSWindow delegate or close
 /// implementation. The pinned engine invokes its UI delegate on the main thread.
 @MainActor final class ChromiumWindowSurface: NSObject, EngineWindowSurface, @preconcurrency ArdiaCoreWindowDelegate {
@@ -29,10 +35,12 @@ extension ArdiaCoreTab {
     var confirmDownloadClose: (@MainActor (Int, @escaping @MainActor (Bool) -> Void) -> Void)?
     var shouldClose: (@MainActor (NSWindow) -> Bool)?
     var didChangeNativeState: (@MainActor () -> Void)?
+    var nativeTabChanged: (@MainActor (ChromiumNativeTabChange) -> Void)?
     var developerToolsChanged:(@MainActor(ArdiaCoreTab)->Void)?
     var autofillPromptReceived:(@MainActor([String:Any],ArdiaCoreTab)->Void)?
     private(set) var lastActivatedTab: ArdiaCoreTab?
     private(set) var requestedShowActive: Bool?
+    private var hostBlankDepth = 0
     func consumeShowRequest() -> Bool? {
         let requested = requestedShowActive; requestedShowActive = nil; return requested
     }
@@ -64,6 +72,8 @@ extension ArdiaCoreTab {
         guard isAvailable, authority?.engineIsReady == true, !profile.destroyed else { return nil }
         // The engine's empty URL creates a made-ahead about:blank tab. URL
         // navigation stays behind the separate security/fullscreen migration.
+        hostBlankDepth += 1
+        defer { hostBlankDepth -= 1 }
         return owner.openTab("", profile: profile, foreground: foreground)
     }
     private func owns(_ page: ArdiaCoreTab) -> Bool {
@@ -91,10 +101,14 @@ extension ArdiaCoreTab {
     func window(_ window: ArdiaCoreWindow, didInsert tab: ArdiaCoreTab, opener: ArdiaCoreTab?, disposition: String) {
         guard window === owner, isAvailable else { return }
         eventHandler?(.inserted(tab, opener: opener))
+        EngineNativeEvents.perform {
+            nativeTabChanged?(.inserted(tab, opener: opener, disposition: disposition, hostPrepared: hostBlankDepth > 0))
+        }
         didChangeNativeState?()
     }
     func window(_ window: ArdiaCoreWindow, didRemove tab: ArdiaCoreTab) {
         guard window === owner, !isClosed else { return }
+        EngineNativeEvents.perform { nativeTabChanged?(.removed(tab)) }
         eventHandler?(.removed(tab))
         if lastActivatedTab === tab { lastActivatedTab = nil }
         didChangeNativeState?()
@@ -104,7 +118,9 @@ extension ArdiaCoreTab {
         // This callback is per profile Browser. The shared session compares
         // activeProfile before treating it as physical window activation.
         lastActivatedTab = tab
-        eventHandler?(.activated(tab)); didChangeNativeState?()
+        eventHandler?(.activated(tab))
+        EngineNativeEvents.perform { nativeTabChanged?(.activated(tab)) }
+        didChangeNativeState?()
     }
     func window(_ window:ArdiaCoreWindow,autofillPrompt prompt:[String:Any],for tab:ArdiaCoreTab) {
         guard window === owner,!isClosed else{return}

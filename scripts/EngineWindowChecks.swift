@@ -38,6 +38,30 @@ import BrowserCore
         check(session.closeCurrentOrWindow() && surface.tabCloseRequests.last == ObjectIdentifier(first),
               "Close targets the visible profile after another profile's background activation")
         check(session.context(for: background)?.profileID == bindingB.profileID, "An inactive profile's background page keeps its correct independent ownership")
+        // Chromium's Browser observer sends activation before Ardia's later
+        // insertion observer can register the same native tab.
+        let early = WindowPage(first.enginePageProfile!)
+        surface.nativePages.append(early)
+        surface.eventHandler?(.activated(early))
+        check(session.activePage === first && session.context(for: early) == nil,
+              "Early activation grants no authority before the native tab is registered")
+        surface.eventHandler?(.inserted(early, opener: first))
+        check(session.activePage === early && session.context(for: early)?.profileID == bindingA.profileID,
+              "Insertion recognizes the same physical browser's preceding activation")
+        _ = session.select(first)
+        let inactiveEarly = WindowPage(background.enginePageProfile!)
+        surface.nativePages.append(inactiveEarly)
+        surface.eventHandler?(.activated(inactiveEarly))
+        surface.eventHandler?(.inserted(inactiveEarly, opener: background))
+        check(session.activePage === first && session.context(for: inactiveEarly)?.profileID == bindingB.profileID,
+              "An early activation in an inactive native profile cannot replace the active profile")
+        let superseded = WindowPage(first.enginePageProfile!)
+        surface.nativePages.append(superseded)
+        surface.eventHandler?(.activated(superseded))
+        _ = session.select(first)
+        surface.eventHandler?(.inserted(superseded, opener: first))
+        check(session.activePage === first && session.context(for: superseded) != nil,
+              "An explicit selection supersedes a pending activation even when its tab later inserts")
         surface.tabCloseRequests.removeAll()
         let second = session.createBlank(profileID: bindingB.profileID, foreground: true)!
         check(session.context(for: second)?.profileID == bindingB.profileID && first.enginePageProfile !== second.enginePageProfile,

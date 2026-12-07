@@ -26,9 +26,12 @@ import Combine
 
     private var pending: Set<UUID> = []
 
+    func isPending(ownerID: UUID) -> Bool { pending.contains(ownerID) }
+
     func open(_ control: ChromiumProfileControl, from panel: BrowserPanel, sheet: NSWindow, window: NSWindow,
               store: BrowserStore, host: AppDelegate, runtime: ChromiumApplicationRuntime,
-              native: ChromiumWindowRuntime, ownsWindow: @escaping @MainActor () -> Bool) -> Bool {
+              native: ChromiumWindowRuntime, completed: @escaping @MainActor () -> Void,
+              ownsWindow: @escaping @MainActor () -> Bool) -> Bool {
         let session = native.session
         let ownerID = session.pageBackendOwnerID
         let profileID = store.activeProfileID, writer = store.metadataWriter
@@ -79,7 +82,7 @@ import Combine
         pending.insert(ownerID)
         store.presentedPanel = nil
         Task { @MainActor in
-            defer { pending.remove(ownerID) }
+            defer { pending.remove(ownerID); completed() }
             let clock = ContinuousClock()
             let dismissalDeadline = clock.now.advanced(by: .seconds(2))
             while clock.now < dismissalDeadline, originalDocument(), NSApp.isActive, store.presentedPanel == nil,

@@ -334,6 +334,7 @@ extension BrowserStore {
             let profileControl: ChromiumProfileControlRestore? = ChromiumProfileControlRestore(value.url).flatMap {
                 mayRestoreProfileControl() ? $0 : nil
             }
+            let restoresBlank = value.url == "about:blank"
             // A native-created document already owns its navigation, including
             // script-written about:blank and internal engine pages. Selecting
             // an exact prepared page does not load its address through this UI.
@@ -348,13 +349,15 @@ extension BrowserStore {
                       nativePageWorkGeneration == generation else { return }
                 prepared = true; continue
             }
-            guard let url = URL(string:value.url), BrowserNativeURLPolicy.permits(url) || profileControl != nil else {
+            guard let url = URL(string:value.url), BrowserNativeURLPolicy.permits(url) || profileControl != nil || restoresBlank else {
                 message = BrowserNativeURLNavigationError.invalidAddress.localizedDescription; continue
             }
             do {
                 nativePreparingTabIDs.insert(id)
                 defer { nativePreparingTabIDs.remove(id) }
-                let binding = try source.preparePage(tabID:id,profileID:profile,ownerID:ownerID)
+                let binding = try restoresBlank
+                    ? source.prepareBlankPage(tabID: id, profileID: profile, ownerID: ownerID)
+                    : source.preparePage(tabID: id, profileID: profile, ownerID: ownerID)
                 guard binding.tabID == id,binding.context.ownerID == ownerID,binding.context.profileID == profile,
                       binding.context.isPrivate == isPrivate,source.isCurrent(binding),nativePageWorkGeneration == generation,
                       matchesNativeNavigationSource(source,ownerID:ownerID,attachmentID:attachmentID),ownsNativeTab(id,profileID:profile),
@@ -365,7 +368,11 @@ extension BrowserStore {
                     self.ownsNativeTab(id,profileID:profile) && self.nativeTabCloseRequests[id] == nil && self.tab(id)?.url == value.url
                 }
                 let loaded: Bool
-                if let profileControl {
+                if restoresBlank {
+                    // The old native script document only survives with its
+                    // original page. A newly prepared owner already has a blank.
+                    loaded = true
+                } else if let profileControl {
                     loaded = source.restoreChromiumProfileControl(binding, destination: profileControl) {
                         current() && mayRestoreProfileControl()
                     }

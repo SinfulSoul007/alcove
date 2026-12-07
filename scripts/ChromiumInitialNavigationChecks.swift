@@ -76,6 +76,14 @@ private struct SDKPageSnapshot {
         check(adoptedAccepted && adoptedLoads.isEmpty,
               "adopted provisional page keeps its navigation instead of replaying saved destination")
 
+        let restoredBlank = ChromiumInitialNavigation(origin: .existingPage)
+        _ = initialBlank.metadata(restoredBlank)
+        let afterNativeNavigation = restored.metadata(restoredBlank)
+        var replayedBlankNavigation = false
+        let blankAccepted = restoredBlank.load(onlyIfInitial: true, validating: { true }) { replayedBlankNavigation = true }
+        check(afterNativeNavigation.committedURL == savedURL && blankAccepted && !replayedBlankNavigation,
+              "a restored blank publishes a later native navigation without replaying it")
+
         // Break caught: returning false or reopening restoration after SDK reentry.
         let revoked = ChromiumInitialNavigation(origin: .hostPlaceholder)
         var authority = true

@@ -117,6 +117,7 @@ extension EngineWindowSurface {
     private var selectionVersion: UInt64 = 0
     private var selectionIntentVersion: UInt64 = 0
     private var selectionIntentPageID: ObjectIdentifier?
+    private weak var activationBeforeInsertion: Page?
     private var pendingSelection: Selection?
     private var selectionTask: Task<Void, Never>?
     private var selectionWorkVersion: UInt64?
@@ -529,6 +530,7 @@ extension EngineWindowSurface {
     }
     private func cancelSelection() {
         selectionIntentVersion &+= 1; selectionIntentPageID = nil; pendingSelection = nil
+        activationBeforeInsertion = nil
         selectionTask?.cancel(); EngineNativeEvents.cancel(owner: pageBackendOwnerID)
     }
     private func scheduleSelection() {
@@ -593,19 +595,36 @@ extension EngineWindowSurface {
     private func handle(_ event: EngineWindowEvent<Page>) {
         switch event {
         case .inserted(let page, let opener):
-            if let profileID = attribution(for: page, opener: opener) { _ = register(page, profileID: profileID) }
+            if let profileID = attribution(for: page, opener: opener), register(page, profileID: profileID),
+               activationBeforeInsertion === page {
+                activationBeforeInsertion = nil
+                handle(.activated(page))
+            }
         case .removed(let page):
+            if activationBeforeInsertion === page { activationBeforeInsertion = nil }
             guard let record = owned[ObjectIdentifier(page)] else { return }
             if let profile = page.enginePageProfile, actualMember(page, profile: profile) { return }
             owned.removeValue(forKey: ObjectIdentifier(record.page))
             if activeID == ObjectIdentifier(page) { activeID = nil }
             notifyObservers()
         case .activated(let page):
+            // Chromium's Browser observer may report its active tab before
+            // the later tab-strip observer reports insertion to the host.
+            if owned[ObjectIdentifier(page)] == nil {
+                let previous = activationBeforeInsertion, selection = selectionVersion, intent = selectionIntentVersion
+                guard phase == .open, !page.enginePageIsClosed, let profile = page.enginePageProfile,
+                      surface.activeProfile === profile, phase == .open, selectionVersion == selection,
+                      selectionIntentVersion == intent, activationBeforeInsertion === previous,
+                      owned[ObjectIdentifier(page)] == nil else { return }
+                activationBeforeInsertion = page
+                return
+            }
             guard let context = context(for: page), let profile = page.enginePageProfile,
                   surface.activeProfile === profile else { return }
             if let intent = opening.last, selectionIntentVersion != intent.selectionIntent,
                let selected = selectionIntentPageID, selected != ObjectIdentifier(page),
                let intended = owned[selected]?.page, self.context(for: intended) != nil { return }
+            activationBeforeInsertion = nil
             let hadPending = pendingSelection != nil
             if let pendingSelection {
                 if pendingSelection.context.pageID != ObjectIdentifier(page) { cancelSelection() }

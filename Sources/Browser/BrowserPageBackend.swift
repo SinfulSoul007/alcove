@@ -177,6 +177,7 @@ struct BrowserPageFields: OptionSet, Sendable {
     func removeObserver(_ token: UUID)
     func refresh()
     func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding
+    func prepareBlankPage(tabID: UUID, profileID: UUID, ownerID: UUID) throws -> StoredPageBinding
     /// Validate the caller's model after native ownership queries and immediately
     /// before loading. A repeated initial request succeeds without reloading.
     func loadPageURL(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,onlyIfInitial:Bool,
@@ -197,6 +198,9 @@ extension BrowserPageSource {
     func canTransferPage(_ binding: StoredPageBinding, to ownerID: UUID) -> Bool { false }
     func transferPage(_ binding: StoredPageBinding, to ownerID: UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }
     func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }
+    func prepareBlankPage(tabID: UUID, profileID: UUID, ownerID: UUID) throws -> StoredPageBinding {
+        try preparePage(tabID: tabID, profileID: profileID, ownerID: ownerID)
+    }
     func loadPageURL(_ binding:StoredPageBinding,url:URL,userInitiated:Bool,onlyIfInitial:Bool,
                      validating:@MainActor () -> Bool) -> Bool { false }
     func restoreChromiumProfileControl(_ binding: StoredPageBinding, destination: ChromiumProfileControlRestore,

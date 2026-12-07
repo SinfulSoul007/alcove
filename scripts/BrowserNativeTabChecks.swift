@@ -25,6 +25,9 @@ import CryptoKit
     var onPrepare: (@MainActor () -> Void)?
     var onRetire: (@MainActor () -> Void)?
     private(set) var selections: [UUID] = []
+    private(set) var preparations = 0
+    private(set) var blankPreparations = 0
+    private(set) var loadRequests = 0
     var preparedIDs: Set<UUID> { Set(records.keys) }
     var pendingIDs: Set<UUID> { Set(retirements.keys) }
     var observerCount: Int { callbacks.count }
@@ -45,6 +48,7 @@ import CryptoKit
     func removeObserver(_ token: UUID) { callbacks.removeValue(forKey:token) }
     func refresh() {}
     func preparePage(tabID: UUID, profileID: UUID, ownerID: UUID) throws -> StoredPageBinding {
+        preparations += 1
         let action = onPrepare; onPrepare = nil; action?()
         guard hasOwner(ownerID) else { throw StoredPageError.unavailable }
         if records[tabID] == nil { seed(tabID,profileID:profileID) }
@@ -53,6 +57,15 @@ import CryptoKit
     }
     func selectPage(_ binding: StoredPageBinding) -> Bool {
         guard isCurrent(binding) else { return false }; selections.append(binding.tabID); return true
+    }
+    func prepareBlankPage(tabID: UUID, profileID: UUID, ownerID: UUID) throws -> StoredPageBinding {
+        blankPreparations += 1
+        return try preparePage(tabID: tabID, profileID: profileID, ownerID: ownerID)
+    }
+    func loadPageURL(_ binding: StoredPageBinding, url: URL, userInitiated: Bool, onlyIfInitial: Bool,
+                     validating: @MainActor () -> Bool) -> Bool {
+        loadRequests += 1
+        return false
     }
     func retirePage(tabID: UUID, profileID: UUID, ownerID: UUID,
                     completion: @escaping @MainActor (PageRetirementResult) -> Void) -> Bool {
@@ -94,6 +107,18 @@ import CryptoKit
     do {
         let (store,source,_) = try setup("blank",target:""); defer { store.shutdown() }; await settle()
         check(source.preparedIDs.isEmpty,"The empty new-tab interface does not allocate a native renderer")
+    }
+    do {
+        let (store,source,id) = try setup("restored-native-blank",target:"about:blank"); defer { store.shutdown() }; await settle()
+        check(source.preparations == 1 && source.blankPreparations == 1 && source.preparedIDs.contains(id) && source.selections.last == id &&
+              source.loadRequests == 0 && store.tab(id)?.url == "about:blank",
+              "A saved adopted blank prepares one empty native tab without requesting URL navigation")
+    }
+    do {
+        let (store,source,id) = try setup("retained-native-blank",target:"about:blank"); defer { store.shutdown() }
+        source.seed(id); await settle()
+        check(source.preparations == 0 && source.blankPreparations == 0 && source.loadRequests == 0 && source.selections.last == id,
+              "A live adopted blank keeps its existing native document instead of creating or loading a page")
     }
     do {
         let (store,source,id) = try setup("close"); defer { store.shutdown() }; source.seed(id); await settle()

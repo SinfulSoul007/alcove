@@ -10,6 +10,7 @@ import BrowserCore
         let runtime: ChromiumWindowRuntime, store: BrowserStore
         let callbacks: BrowserPrimaryWindowCallbacks
         var presentation: ChromiumWindowPresentation?
+        var ordinaryTabs: ChromiumNativeTabAdoption?
         var observations: [NSObjectProtocol] = []
         var confirmedClosed = false
         var profilesRegistered = false
@@ -37,6 +38,7 @@ import BrowserCore
         let prepareSource: @MainActor (any BrowserPageSource) throws -> Void
     }
     private let nativeProfileControls = ChromiumNativeProfileControls()
+    private let detachedModeledTabs = NSHashTable<ArdiaCoreTab>(options: [.weakMemory, .objectPointerPersonality])
     private var reserved: [ObjectIdentifier: Reserved] = [:]
     private var entries: [NSWindow: Entry] = [:]
     private var quickWindows: [UUID: ChromiumQuickWindow] = [:]
@@ -586,6 +588,27 @@ import BrowserCore
             }
             try callbacks.register(window)
             entry.hostRegistered = true
+            if supplied == nil, !compact {
+                entry.ordinaryTabs = ChromiumNativeTabAdoption(store: store, native: native, ownsWindow: { [weak self, weak entry] in
+                    guard let self, let entry else { return false }
+                    return !self.stopped && self.entries[window] === entry && !entry.confirmedClosed &&
+                        self.runtime.application.engineIsReady && entry.presentation?.host.isMounted == true
+                }, controlsPending: { [weak self] in
+                    self?.nativeProfileControls.isPending(ownerID: native.session.pageBackendOwnerID) == true
+                }, detachedFromOtherOwner: { [weak self] page in
+                    self?.detachedModeledTabs.contains(page) == true
+                })
+            }
+            native.session.surface.nativeTabChanged = { [weak self, weak entry] change in
+                guard let self, let entry, self.entries[window] === entry, !entry.confirmedClosed else { return }
+                // A native move can retire the old window's binding before the
+                // destination receives its insert. Keep only the weak identity.
+                if case .removed(let page) = change,
+                   (entry.store.pageSource as? ChromiumStoredPages)?.knownTabID(for: page) != nil {
+                    self.detachedModeledTabs.add(page)
+                }
+                entry.ordinaryTabs?.receive(change)
+            }
             entry.retryAttachment = { [weak self, weak entry] in
                 guard let self, let entry, self.entries[window] === entry else { throw BrowserPrimaryWindowError.unavailable }
                 if entry.presentation == nil { entry.presentation = try ChromiumWindowPresentation(runtime: native, store: store, updates: updates) }
@@ -625,7 +648,8 @@ import BrowserCore
         guard !stopped, let entry = entries[window], entry.store === store, !entry.confirmedClosed,
               entry.presentation?.host.isMounted == true else { return false }
         return nativeProfileControls.open(control, from: panel, sheet: sheet, window: window, store: store,
-                                          host: host, runtime: runtime, native: entry.runtime) { [weak self, weak entry, weak window] in
+                                          host: host, runtime: runtime, native: entry.runtime,
+                                          completed: { [weak entry] in entry?.ordinaryTabs?.resume() }) { [weak self, weak entry, weak window] in
             guard let self, let entry, let window else { return false }
             return !self.stopped && self.entries[window] === entry && !entry.confirmedClosed &&
                 entry.presentation?.host.isMounted == true
@@ -634,6 +658,8 @@ import BrowserCore
     func hasConfirmedClose(_ window: NSWindow) -> Bool { entries[window]?.confirmedClosed == true }
     func retireWindow(_ window: NSWindow) {
         guard let entry = entries.removeValue(forKey: window) else { return }
+        entry.runtime.session.surface.nativeTabChanged = nil
+        entry.ordinaryTabs?.stop()
         entry.store.chromiumDownloads?.stop();entry.store.chromiumDownloads=nil
         if entry.store.nativeExtensionControls === extensionControls{entry.store.nativeExtensionControls=nil}
         extensionSidePanels.retire(window:window)
