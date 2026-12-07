@@ -114,7 +114,7 @@ import BrowserCore
         documentEncoder.outputFormatting = .sortedKeys
         let metadata = MetadataStore(url: store.sessionURL, key: key)
         guard let savedBefore = try metadata.load(BrowserDocument.self) else { throw BrowserWindowOwnerError.closed }
-        let modelBefore = try documentEncoder.encode(store.makeDocument())
+        let modelBefore = try ArchiveDocumentSnapshot(store.makeDocument(),encoder:documentEncoder)
         let ciphertextBefore = try Data(contentsOf: store.sessionURL)
         let archiveBefore = store.library(for: archiveProfile).archive.map(\.id)
         let quickBefore = store.allQuickPages.map(\.id)
@@ -139,12 +139,16 @@ import BrowserCore
               store.library(for: archiveProfile).archive.map(\.id) == archiveBefore &&
               store.allQuickPages.map(\.id) == quickBefore,
               "The archive action shows the routing error and keeps both original archives and Quick records")
-        let modelAfter = try documentEncoder.encode(store.makeDocument())
+        let modelAfter = try ArchiveDocumentSnapshot(store.makeDocument(),encoder:documentEncoder)
         let ciphertextAfter = try Data(contentsOf: store.sessionURL)
         let savedAfter = try metadata.load(BrowserDocument.self)
-        let encodedSavedBefore = try documentEncoder.encode(savedBefore)
-        let encodedSavedAfter = try documentEncoder.encode(savedAfter)
-        check(modelAfter == modelBefore && ciphertextAfter == ciphertextBefore && encodedSavedAfter == encodedSavedBefore,
+        let savedSnapshotBefore = try ArchiveDocumentSnapshot(savedBefore,encoder:documentEncoder)
+        let savedSnapshotAfter = try savedAfter.map { try ArchiveDocumentSnapshot($0,encoder:documentEncoder) }
+        logArchivePersistence(scope:"routed",model:(modelBefore.rawEncoding,modelAfter.rawEncoding),
+                              saved:(savedSnapshotBefore.rawEncoding,savedSnapshotAfter?.rawEncoding ?? Data("null".utf8)),
+                              ciphertext:(ciphertextBefore,ciphertextAfter),
+                              equalDocuments:(modelBefore == modelAfter,savedSnapshotBefore == savedSnapshotAfter))
+        check(modelAfter == modelBefore && ciphertextAfter == ciphertextBefore && savedSnapshotAfter == savedSnapshotBefore,
               "Rejected Chromium archive routing leaves the full document, saved records and ciphertext unchanged")
         check(quickRequests == 0 && sources.map(\.nativeCommandCount) == commandsBefore &&
               provider.creationCount == windowsBefore && store.views.isEmpty,
@@ -217,9 +221,9 @@ import BrowserCore
               libraryWindow.isVisible && role == NSAccessibility.Role.button.rawValue,
               "The actual Library archive row exposes its Quick Browse button")
 
-        let compactBefore = try documentEncoder.encode(store.makeDocument())
+        let compactBefore = try ArchiveDocumentSnapshot(store.makeDocument(),encoder:documentEncoder)
         let compactDiskBefore = try Data(contentsOf:store.sessionURL)
-        let savedCompactBefore = try documentEncoder.encode(metadata.load(BrowserDocument.self))
+        let savedCompactBefore = try metadata.load(BrowserDocument.self).map { try ArchiveDocumentSnapshot($0,encoder:documentEncoder) }
         let archiveIDsBefore = store.library(for:libraryProfile).archive.map(\.id)
         let compactQuickIDsBefore = store.allQuickPages.map(\.id)
         let compactRequestsBefore = quickRequests, compactWindowsBefore = provider.creationCount
@@ -231,9 +235,14 @@ import BrowserCore
         check(store.library(for:libraryProfile).archive.map(\.id) == archiveIDsBefore &&
               store.allQuickPages.map(\.id) == compactQuickIDsBefore,
               "The Library route preserves the complete Quick Browse archive and live Quick records")
-        let compactAfter = try documentEncoder.encode(store.makeDocument())
+        let compactAfter = try ArchiveDocumentSnapshot(store.makeDocument(),encoder:documentEncoder)
         let compactDiskAfter = try Data(contentsOf:store.sessionURL)
-        let savedCompactAfter = try documentEncoder.encode(metadata.load(BrowserDocument.self))
+        let savedCompactAfter = try metadata.load(BrowserDocument.self).map { try ArchiveDocumentSnapshot($0,encoder:documentEncoder) }
+        logArchivePersistence(scope:"library",model:(compactBefore.rawEncoding,compactAfter.rawEncoding),
+                              saved:(savedCompactBefore?.rawEncoding ?? Data("null".utf8),
+                                     savedCompactAfter?.rawEncoding ?? Data("null".utf8)),
+                              ciphertext:(compactDiskBefore,compactDiskAfter),
+                              equalDocuments:(compactBefore == compactAfter,savedCompactBefore == savedCompactAfter))
         check(compactAfter == compactBefore && compactDiskAfter == compactDiskBefore && savedCompactAfter == savedCompactBefore,
               "The Library refusal leaves the full document, saved records and ciphertext unchanged")
         check(quickRequests == compactRequestsBefore && provider.creationCount == compactWindowsBefore &&
@@ -275,4 +284,102 @@ import BrowserCore
         return true
     }
     return node.accessibilityPerformPress?() == true
+}
+
+private struct ArchiveDocumentSnapshot: Equatable {
+    let rawEncoding: Data
+    private let lastUsedSpaces: [UUID: UUID]?
+    private let remainingEncoding: Data
+
+    init(_ document:BrowserDocument,encoder:JSONEncoder) throws {
+        rawEncoding = try encoder.encode(document)
+        lastUsedSpaces = document.session.lastUsedSpaces
+        // UUID dictionaries encode as alternating key/value arrays. Compare
+        // this one map structurally and continue checking every other field.
+        var remaining = document
+        remaining.session.lastUsedSpaces = nil
+        remainingEncoding = try encoder.encode(remaining)
+    }
+
+    static func == (lhs:Self,rhs:Self) -> Bool {
+        lhs.lastUsedSpaces == rhs.lastUsedSpaces && lhs.remainingEncoding == rhs.remainingEncoding
+    }
+}
+
+private func logArchivePersistence(scope:String,model:(before:Data,after:Data),
+                                   saved:(before:Data,after:Data),ciphertext:(before:Data,after:Data),
+                                   equalDocuments:(model:Bool,saved:Bool)) {
+    print("ARCHIVE_PERSISTENCE_DOCUMENTS \(scope) modelEqual=\(equalDocuments.model) savedEqual=\(equalDocuments.saved)")
+    let operands = [("model",model),("saved",saved),("ciphertext",ciphertext)]
+    func digest(_ data:Data) -> String { SHA256.hash(data:data).map { String(format:"%02x",$0) }.joined() }
+    for (name, pair) in operands {
+        print("ARCHIVE_PERSISTENCE \(scope) \(name) equal=\(pair.before == pair.after) " +
+              "beforeBytes=\(pair.before.count) afterBytes=\(pair.after.count) " +
+              "beforeSHA256=\(digest(pair.before)) afterSHA256=\(digest(pair.after))")
+    }
+    for (name, pair) in operands.prefix(2) where pair.before != pair.after {
+        let maximumJSONBytes = 256 * 1024
+        guard pair.before.count <= maximumJSONBytes, pair.after.count <= maximumJSONBytes,
+              let before = try? JSONSerialization.jsonObject(with:pair.before),
+              let after = try? JSONSerialization.jsonObject(with:pair.after) else {
+            print("ARCHIVE_PERSISTENCE_DELTA \(scope) \(name) unavailable")
+            continue
+        }
+        let beforeSpaces = archiveLastUsedSpaces(before), afterSpaces = archiveLastUsedSpaces(after)
+        if let beforeSpaces,let afterSpaces {
+            print("ARCHIVE_PERSISTENCE_MAP \(scope) \(name) session.lastUsedSpaces equal=\(beforeSpaces == afterSpaces) " +
+                  "beforeEntries=\(beforeSpaces.count) afterEntries=\(afterSpaces.count)")
+        }
+        logArchiveJSONDifferences(scope:scope,operand:name,before:before,after:after)
+    }
+}
+
+private func archiveLastUsedSpaces(_ root:Any) -> [String:String]? {
+    guard let document = root as? [String:Any],let session = document["session"] as? [String:Any],
+          let pairs = session["lastUsedSpaces"] as? [String], pairs.count.isMultiple(of:2) else { return nil }
+    var map: [String:String] = [:]
+    for index in stride(from:0,to:pairs.count,by:2) {
+        guard map.updateValue(pairs[index+1],forKey:pairs[index]) == nil else { return nil }
+    }
+    return map
+}
+
+private func logArchiveJSONDifferences(scope:String,operand:String,before:Any,after:Any) {
+    // These are synthetic fixture documents. Report only a bounded set of
+    // paths and small scalar values, with no encoded document or ciphertext.
+    let maximumReports = 12
+    var reports = 0
+    func summary(_ node:Any?) -> String {
+        if let text = node as? String { return String(reflecting:String(text.prefix(96))) }
+        if let number = node as? NSNumber { return number.stringValue }
+        if let items = node as? [Any] { return "<array \(items.count)>" }
+        if let object = node as? [String:Any] { return "<object \(object.count)>" }
+        return node == nil ? "<missing>" : "<null>"
+    }
+    func walk(_ left:Any?,_ right:Any?,path:String,depth:Int) {
+        guard reports < maximumReports else { return }
+        if let left = left as? NSObject,let right = right as? NSObject,left.isEqual(right) { return }
+        if depth < 12 {
+            if let left = left as? [String:Any],let right = right as? [String:Any] {
+                for key in Set(left.keys).union(right.keys).sorted() {
+                    walk(left[key],right[key],path:path+"."+key,depth:depth+1)
+                    if reports == maximumReports { break }
+                }
+                return
+            }
+            if let left = left as? [Any],let right = right as? [Any] {
+                for index in 0..<max(left.count,right.count) {
+                    walk(index < left.count ? left[index] : nil,index < right.count ? right[index] : nil,
+                         path:path+"[\(index)]",depth:depth+1)
+                    if reports == maximumReports { break }
+                }
+                return
+            }
+        }
+        reports += 1
+        print("ARCHIVE_PERSISTENCE_DELTA \(scope) \(operand) \(path.prefix(160)) " +
+              "before=\(summary(left)) after=\(summary(right))")
+    }
+    walk(before,after,path:"$",depth:0)
+    if reports == maximumReports { print("ARCHIVE_PERSISTENCE_DELTA \(scope) \(operand) capped=\(maximumReports)") }
 }
