@@ -752,7 +752,7 @@ jobs:
         run: |
           set -o pipefail
           if test "${{ matrix.mode }}" = insets; then
-            python3 diagnostics/sidebar-insets-preflight/run.py 2>&1 | tee .build/sidebar-diagnostic-evidence/native.log
+            python3 diagnostics/sidebar-insets-preflight/run.py --output .build/sidebar-insets-preflight 2>&1 | tee .build/sidebar-diagnostic-evidence/native.log
           else
             python3 scripts/run-sidebar-motion.py --paired 2>&1 | tee .build/sidebar-diagnostic-evidence/native.log
           fi
