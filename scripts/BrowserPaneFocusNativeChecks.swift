@@ -1,6 +1,7 @@
 import AppKit
 import CryptoKit
 import SwiftUI
+import WebKit
 
 @main struct BrowserPaneFocusNativeChecks {
     private final class ClickSurface: NSView {
@@ -15,6 +16,88 @@ import SwiftUI
             return hit
         }
         override func mouseDown(with event: NSEvent) { presses += 1 }
+    }
+
+    @MainActor private final class ControlledClippedHost: EdgeToEdgeWebHost {
+        private weak var controlledWeb: WKWebView?
+        private weak var controlledWindow: NSWindow?
+        private var previousMask: NSView.AutoresizingMask?
+        private var previousClipping = false
+        private let extendedFrame = NSRect(x: -70, y: 0, width: 390, height: 520)
+        private(set) var controlledFitCount = 0
+
+        private func owns(_ web: WKWebView, in window: NSWindow) -> Bool {
+            self.window === window && superview === window.contentView &&
+                web.window === window && web.superview === self && subviews.first === web
+        }
+
+        func arm(_ web: WKWebView, in window: NSWindow) throws {
+            guard controlledWeb == nil, controlledWindow == nil, owns(web, in: window) else {
+                throw NSError(domain: "Alcove.NativePaneFocusChecks", code: 6,
+                              userInfo: [NSLocalizedDescriptionKey: "Cannot arm the clipped frame on a foreign WebKit view"])
+            }
+            controlledWeb = web
+            controlledWindow = window
+            previousMask = web.autoresizingMask
+            previousClipping = clipsToBounds
+            controlledFitCount = 0
+            clipsToBounds = true
+            web.autoresizingMask = []
+            if web.frame != extendedFrame { web.frame = extendedFrame }
+        }
+
+        override func paneFocusFixtureFrame(for view: NSView) -> NSRect {
+            guard let web = controlledWeb, let window = controlledWindow,
+                  view === web, owns(web, in: window) else { return super.paneFocusFixtureFrame(for: view) }
+            controlledFitCount += 1
+            return extendedFrame
+        }
+
+        func disarm(restoreChild: Bool = true) {
+            guard let window = controlledWindow else { return }
+            let web = controlledWeb
+            let restoreMask = previousMask
+            controlledWeb = nil
+            controlledWindow = nil
+            previousMask = nil
+            clipsToBounds = previousClipping
+            if restoreChild, let web, let restoreMask, owns(web, in: window) {
+                web.autoresizingMask = restoreMask
+                if web.frame != bounds { web.frame = bounds }
+            }
+        }
+
+        override func willRemoveSubview(_ subview: NSView) {
+            if subview === controlledWeb { disarm(restoreChild: false) }
+            super.willRemoveSubview(subview)
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow !== controlledWindow { disarm(restoreChild: false) }
+            super.viewWillMove(toWindow: newWindow)
+        }
+    }
+
+    private struct OverhangObservation: Encodable {
+        let phase: String
+        let point: [CGFloat]
+        let expectedFocusedID: UUID
+        let actualFocusedID: UUID?
+        let expectedChromePresses: Int
+        let actualChromePresses: Int
+        let rawWebFrame: CGRect
+        let rawWebBounds: CGRect
+        let rawWebWindowRect: CGRect
+        let hostWindowRect: CGRect
+        let hostVisibleWindowRect: CGRect
+        let rawWebContainsPoint: Bool
+        let hostContainsPoint: Bool
+        let controlledFitCount: Int
+        let hitPath: [String]
+        let hitIsChrome: Bool
+        let windowRegisteredToStore: Bool
+        let rightPageIsCurrent: Bool
+        let webMountedInExpectedHost: Bool
     }
 
     private struct EventSnapshot: Encodable {
@@ -228,8 +311,9 @@ import SwiftUI
         let surface = ClickSurface(frame: frame)
         window.contentView = surface
         let leftHost = SplitDropWebHost(frame: NSRect(x: 24, y: 30, width: 310, height: 520))
-        let rightHost = SplitDropWebHost(frame: NSRect(x: 420, y: 30, width: 320, height: 520))
-        for host in [leftHost, rightHost] { surface.addSubview(host) }
+        let rightHost = ControlledClippedHost(frame: NSRect(x: 420, y: 30, width: 320, height: 520))
+        surface.addSubview(leftHost)
+        surface.addSubview(rightHost)
         WebPane(webView: left, store: store).mount(in: leftHost)
         WebPane(webView: right, store: store).mount(in: rightHost)
         surface.layoutSubtreeIfNeeded()
@@ -238,21 +322,61 @@ import SwiftUI
         let coverPoint = surface.convert(NSPoint(x: 456, y: 280), to: nil)
         let chrome = ClickSurface(frame: NSRect(x: 376, y: 242, width: 96, height: 75))
         surface.addSubview(chrome, positioned: .above, relativeTo: rightHost)
-        rightHost.clipsToBounds = true
-        right.autoresizingMask = []
-        right.frame = NSRect(x: -70, y: 0, width: 390, height: 520)
+        try rightHost.arm(right, in: window)
+        defer { rightHost.disarm() }
+        rightHost.needsLayout = true
+        surface.layoutSubtreeIfNeeded()
+        var overhangObservations: [OverhangObservation] = []
+        defer {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            if let data = try? encoder.encode(overhangObservations) {
+                print("PANE_FOCUS_OVERHANG_OBSERVATIONS", String(decoding: data, as: UTF8.self))
+            } else {
+                print("PANE_FOCUS_OVERHANG_OBSERVATIONS_ERROR")
+            }
+        }
+        func observeOverhang(_ phase: String, at point: NSPoint, expectedFocus: UUID, expectedChromePresses: Int) {
+            let focused = store.focusedID, presses = chrome.presses
+            let webFrame = right.frame, webBounds = right.bounds
+            let webRect = right.convert(webBounds, to: nil), hostRect = rightHost.convert(rightHost.bounds, to: nil)
+            let hit = surface.hitTest(surface.superview?.convert(point, from: nil) ?? point)
+            var hitPath: [String] = [], ancestor = hit
+            while let view = ancestor, hitPath.count < 12 {
+                hitPath.append(String(describing: type(of: view)))
+                ancestor = view.superview
+            }
+            overhangObservations.append(OverhangObservation(phase: phase, point: [point.x, point.y],
+                expectedFocusedID: expectedFocus, actualFocusedID: focused,
+                expectedChromePresses: expectedChromePresses, actualChromePresses: presses,
+                rawWebFrame: webFrame, rawWebBounds: webBounds, rawWebWindowRect: webRect, hostWindowRect: hostRect,
+                hostVisibleWindowRect: rightHost.convert(rightHost.visibleRect, to: nil),
+                rawWebContainsPoint: webRect.contains(point), hostContainsPoint: hostRect.contains(point),
+                controlledFitCount: rightHost.controlledFitCount, hitPath: hitPath,
+                hitIsChrome: hit.map { $0 === chrome || $0.isDescendant(of: chrome) } ?? false,
+                windowRegisteredToStore: delegate.windows[window] === store && window.contentView === surface,
+                rightPageIsCurrent: store.views[rightID] === right && right.navigationDelegate === store,
+                webMountedInExpectedHost: rightHost.window === window && right.window === window &&
+                    right.superview === rightHost && rightHost.subviews.first === right))
+        }
         check(right.convert(right.bounds, to: nil).contains(outside) &&
               !rightHost.convert(rightHost.bounds, to: nil).contains(outside),
               "The fixture places the chrome point inside raw WebKit geometry and outside the mounted host")
         store.focusPane(leftID)
+        observeOverhang("before-outside-chrome", at: outside, expectedFocus: leftID, expectedChromePresses: 0)
         try await click(outside, "clipped page behind chrome")
         check(store.focusedID == leftID && chrome.presses == 1 && right.convert(right.bounds, to: nil).contains(outside),
               "Clipped WebKit behind chrome leaves the other pane focused while retaining the raw overhang")
+        observeOverhang("after-outside-chrome", at: outside, expectedFocus: leftID, expectedChromePresses: 1)
+        observeOverhang("before-sibling-chrome", at: coverPoint, expectedFocus: leftID, expectedChromePresses: 1)
         try await click(coverPoint, "sibling chrome covering the host")
         check(store.focusedID == leftID && chrome.presses == 2, "A real sibling cover inside the pane aperture receives the click without changing pane focus")
+        observeOverhang("after-sibling-chrome", at: coverPoint, expectedFocus: leftID, expectedChromePresses: 2)
         chrome.removeFromSuperview()
+        observeOverhang("before-exposed-host", at: rightPoint, expectedFocus: leftID, expectedChromePresses: 2)
         try await click(rightPoint, "exposed clipped host")
         check(store.focusedID == rightID, "A visible point in the extended WebKit host still focuses its pane")
+        observeOverhang("after-exposed-host", at: rightPoint, expectedFocus: rightID, expectedChromePresses: 2)
 
         let paneOverlay = ClickSurface(frame: NSRect(x: 82, y: 70, width: 120, height: 120))
         leftHost.addSubview(paneOverlay, positioned: .above, relativeTo: left)
@@ -262,6 +386,7 @@ import SwiftUI
         paneOverlay.removeFromSuperview()
 
         store.focusPane(leftID)
+        rightHost.disarm()
         right.removeFromSuperview()
         right.frame = rightHost.frame
         surface.addSubview(right)

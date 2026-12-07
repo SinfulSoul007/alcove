@@ -172,8 +172,18 @@ class EdgeToEdgeWebHost: NSView {
 #if ALCOVE_SIDEBAR_INSET_MOTION
         if sidebarInsetExperiment?.fit() == true { return }
 #endif
+#if ALCOVE_PANE_FOCUS_FIXTURE
+        if let view = subviews.first {
+            let targetFrame = paneFocusFixtureFrame(for: view)
+            if view.frame != targetFrame { view.frame = targetFrame }
+        }
+#else
         if let view = subviews.first, view.frame != bounds { view.frame = bounds }
+#endif
     }
+#if ALCOVE_PANE_FOCUS_FIXTURE
+    func paneFocusFixtureFrame(for view: NSView) -> NSRect { bounds }
+#endif
     override func layout() {super.layout();fitContent();layoutRecovery()}
     override var safeAreaInsets: NSEdgeInsets { .init(top: 0, left: 0, bottom: 0, right: 0) }
 }
