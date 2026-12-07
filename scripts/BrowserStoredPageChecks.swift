@@ -43,6 +43,27 @@ import BrowserCore
         check(updated.pinnedTitle == "My pin" && updated.homeURL == home && updated.folder == "Docs" && updated.favorite == true,
               "Native metadata preserves custom pin names, home addresses, folders and favorites")
         check(store.siteIcons[id] === source.metadata.favicon && store.primaryLoadingProgress == 0.75,"Favicon and loading progress use the exact current stored page")
+        check(store.library.history.isEmpty, "Native URL and title metadata alone cannot add an Alcove history visit")
+        source.documentEpoch += 1
+        let visit = BrowserPageHistoryVisit(url:"https://committed.example/path",title:"Committed history entry",documentGeneration:source.documentEpoch)
+        source.pendingHistoryVisit = visit
+        source.emit(.historyVisit)
+        store.flush()
+        let recordedHistory = store.library.history
+        let savedHistory = try MetadataStore(url:store.sessionURL,key:key).load(BrowserDocument.self)?.library(for:profile).history
+        check(recordedHistory.count == 1 && recordedHistory.first?.url == visit.url &&
+              recordedHistory.first?.title == visit.title && savedHistory == recordedHistory,
+              "An authoritative committed native visit adds exact title and URL to the owned durable Alcove history")
+        source.emit(.historyVisit)
+        source.emit([.title,.address,.state])
+        check(store.library.history == recordedHistory, "Repeat delivery without a visit and ordinary native metadata preserve the original history row")
+        source.pendingHistoryVisit = visit
+        source.onIsCurrent = { source.documentEpoch += 1 }
+        source.emit(.historyVisit)
+        check(store.library.history == recordedHistory, "Replacing the committed document during the native authority check prevents a stale history write")
+        source.pendingHistoryVisit = BrowserPageHistoryVisit(url:"chrome://history/",title:"Internal",documentGeneration:source.documentEpoch)
+        source.emit(.historyVisit)
+        check(store.library.history == recordedHistory, "An internal Chromium URL never enters Alcove website history")
         source.metadata.committedURL = "https://committed.example/path#section"; source.emit(.address)
         check(store.tab(id)?.url == "https://committed.example/path#section" && store.tab(id)?.title == "Observed title" && store.tab(id)?.homeURL == home,
               "Same-document committed address changes preserve the saved tab and pin home")
@@ -55,6 +76,10 @@ import BrowserCore
         check(store.tab(id)?.title == "Observed title","A late metadata callback from an old generation is ignored")
         check(retained.navigationSnapshot == nil && retained.nativeView == nil && !retained.navigate(.reload) && source.page.calls.isEmpty,
               "Retained UI backends lose all authority after their stored generation changes")
+        source.pendingHistoryVisit = BrowserPageHistoryVisit(url:"https://stale-binding.example/",title:"Stale binding",documentGeneration:source.documentEpoch)
+        source.emit(.historyVisit,binding:old)
+        source.pendingHistoryVisit = nil
+        check(store.library.history == recordedHistory, "A retired native binding cannot publish a visit into the surviving profile")
         source.metadata.title = "Reopened title"; source.emit(.title)
         check(store.tab(id)?.title == "Reopened title" && store.primaryPageBackend?.navigate(.back) == true && source.page.calls == [.back],
               "The new generation can publish metadata and route actual navigation")
@@ -75,6 +100,12 @@ import BrowserCore
         privateSource.metadata.title = "Private title"; privateSource.emit(.title)
         check(privateStore.tab(id)?.title == "Private title" && store.tab(id)?.title == "Reopened title",
               "Independent private models can reuse saved IDs without changing the regular model")
+        privateSource.documentEpoch += 1
+        privateSource.pendingHistoryVisit = BrowserPageHistoryVisit(url:"https://private.example/",title:"Private visit",documentGeneration:privateSource.documentEpoch)
+        privateSource.emit(.historyVisit)
+        check(privateStore.library.history.isEmpty && store.library.history == recordedHistory &&
+              !files.fileExists(atPath:privateStore.sessionURL.path),
+              "A private native visit adds no private or normal Alcove history and creates no metadata document")
         let withWebKit = BrowserStore(isPrivate:true,pageEngine:.webKit,dataRoot:root.appendingPathComponent("webkit"),keyProvider:{_ in key})
         let webID = withWebKit.selectedID!; _ = withWebKit.view(for:webID)
         let webSource = SourceFixture(tabID:webID,profileID:profile,isPrivate:true)

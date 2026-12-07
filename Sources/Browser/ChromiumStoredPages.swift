@@ -23,6 +23,7 @@ struct ChromiumPermissionPageTicket {
     private let records = EngineStoredPageRecords<Observation>(binding: { $0.binding })
     private var observers: [UUID:@MainActor (StoredPageBinding,BrowserPageFields) -> Void] = [:]
     private var pending: [UUID:(StoredPageBinding,BrowserPageFields)] = [:]
+    private var deliveringHistoryVisit: (StoredPageBinding,BrowserPageHistoryVisit)?
     private var scheduled = false
     private var invalidated = false
     private var lifetimeObservation: UUID?
@@ -94,7 +95,11 @@ struct ChromiumPermissionPageTicket {
         }
         func tabDidCommitDocument(_ tab:ArdiaCoreTab) {
             guard tab === page else { return }; documentEpoch &+= 1
-            EngineNativeEvents.perform { backend.invalidateFindDocument(clearHighlights: true); source?.presentationChanged(); emit(tab,[.title,.address,.state]); source?.refreshRetirements() }
+            EngineNativeEvents.perform {
+                source?.queueHistoryVisit(self)
+                backend.invalidateFindDocument(clearHighlights: true)
+                source?.presentationChanged(); emit(tab,[.title,.address,.state]); source?.refreshRetirements()
+            }
         }
         func tabWillClose(_ tab:ArdiaCoreTab) {
             guard tab === page else { return }; documentEpoch &+= 1
@@ -446,6 +451,42 @@ struct ChromiumPermissionPageTicket {
             var fields: BrowserPageFields = .state
             if record.page?.committedInitial == false { fields.formUnion([.title,.address,.favicon]) }
             changed(record.binding,fields:fields)
+        }
+    }
+    func takeHistoryVisit(for binding: StoredPageBinding) -> BrowserPageHistoryVisit? {
+        guard let (target,visit) = deliveringHistoryVisit,target == binding,
+              documentGeneration(for:binding) == visit.documentGeneration else { return nil }
+        deliveringHistoryVisit = nil
+        return visit
+    }
+    private func queueHistoryVisit(_ record:Observation) {
+        guard !invalidated,!isPrivate,let epoch = application?.authorityVersion else { return }
+        let binding = record.binding,generation = record.documentEpoch
+        EngineNativeEvents.scheduleAfterDelivery { [weak self,weak record] in
+            guard let self,let record else { return }
+            self.deliverHistoryVisit(record,binding:binding,generation:generation,epoch:epoch)
+        }
+    }
+    private func deliverHistoryVisit(_ record:Observation,binding:StoredPageBinding,generation:UInt64,epoch:UInt64) {
+        func current() -> Bool {
+            !invalidated && application?.engineIsReady == true && application?.authorityVersion == epoch &&
+                records[binding.tabID] === record && documentGeneration(for:binding) == generation
+        }
+        guard !EngineNativeEvents.isDelivering,current(),deliveringHistoryVisit == nil,
+              let resolved = table.resolve(tabID:binding.tabID),resolved.binding == binding,
+              resolved.page === record.page,resolved.owner.phase == .open,current(),!resolved.page.closed,
+              !resolved.page.committedInitial,(200...599).contains(resolved.page.committedHTTPStatus),
+              current(),
+              let entry = resolved.page.navigationEntries.first(where:{ $0["committed"] as? Bool == true }),
+              let url = entry["url"] as? String,current(),isCurrent(binding),current() else { return }
+        let title = (entry["title"] as? String ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        let visit = BrowserPageHistoryVisit(url:url,title:title.isEmpty ? url : title,
+                                           documentGeneration:generation)
+        deliveringHistoryVisit = (binding,visit)
+        defer { deliveringHistoryVisit = nil }
+        for observer in Array(observers.values) {
+            guard deliveringHistoryVisit != nil,current() else { break }
+            observer(binding,.historyVisit)
         }
     }
     private func changed(_ binding:StoredPageBinding,fields:BrowserPageFields) {

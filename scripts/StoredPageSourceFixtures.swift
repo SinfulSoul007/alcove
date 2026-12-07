@@ -29,6 +29,7 @@ import BrowserCore
     { didSet { presentationVersion &+= 1 } }
     let page: SourceFixturePage
     var metadata = BrowserPageMetadata(title:"",committedURL:nil,favicon:nil,progress:0.5)
+    var pendingHistoryVisit: BrowserPageHistoryVisit?
     var active = true { didSet { presentationVersion &+= 1 } }
     var presentable = true { didSet { presentationVersion &+= 1 } }
     var callbacks: [UUID:@MainActor (StoredPageBinding,BrowserPageFields) -> Void] = [:]
@@ -61,6 +62,11 @@ import BrowserCore
     func documentGeneration(for binding: StoredPageBinding) -> UInt64? {
         guard active, self.binding == binding, page.context == binding.context else { return nil }
         return documentEpoch
+    }
+    func takeHistoryVisit(for binding: StoredPageBinding) -> BrowserPageHistoryVisit? {
+        guard self.binding == binding else { return nil }
+        defer { pendingHistoryVisit = nil }
+        return pendingHistoryVisit
     }
     func resolve(tabID:UUID,profileID:UUID,ownerID:UUID) -> BrowserBoundPage? {
         let action = onResolve; onResolve = nil; action?()

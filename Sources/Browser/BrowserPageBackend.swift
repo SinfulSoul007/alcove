@@ -118,6 +118,11 @@ struct BrowserPageMetadata {
     var favicon: NSImage?
     var progress: Double
 }
+struct BrowserPageHistoryVisit {
+    let url: String
+    let title: String
+    let documentGeneration: UInt64
+}
 struct BrowserBoundPage {
     let binding: StoredPageBinding
     let backend: any BrowserPageBackend
@@ -146,6 +151,8 @@ struct BrowserPageFields: OptionSet, Sendable {
     static let state = Self(rawValue: 1 << 3)
     /// Requery presentation only; carries no metadata or command authority.
     static let presentation = Self(rawValue: 1 << 4)
+    /// An observed document commit, separate from metadata readback or refresh.
+    static let historyVisit = Self(rawValue: 1 << 5)
 }
 @MainActor protocol BrowserPageSource: AnyObject {
     var engine: BrowserPageEngine { get }
@@ -158,6 +165,8 @@ struct BrowserPageFields: OptionSet, Sendable {
     func pageLocation(tabID: UUID, profileID: UUID) -> BrowserPageLocation
     /// Cached exact-binding document epoch. No engine or Find getters here.
     func documentGeneration(for binding: StoredPageBinding) -> UInt64?
+    /// Take the visit once, only during delivery to its owning stored page.
+    func takeHistoryVisit(for binding: StoredPageBinding) -> BrowserPageHistoryVisit?
     func canTransferPage(_ binding: StoredPageBinding, to ownerID: UUID) -> Bool
     func transferPage(_ binding: StoredPageBinding, to ownerID: UUID) throws -> StoredPageBinding
     func resolve(tabID: UUID, profileID: UUID, ownerID: UUID) -> BrowserBoundPage?
@@ -182,6 +191,7 @@ struct BrowserPageFields: OptionSet, Sendable {
 extension BrowserPageSource {
     func pageLocation(tabID: UUID, profileID: UUID) -> BrowserPageLocation { .unavailable }
     func documentGeneration(for binding: StoredPageBinding) -> UInt64? { nil }
+    func takeHistoryVisit(for binding: StoredPageBinding) -> BrowserPageHistoryVisit? { nil }
     func canTransferPage(_ binding: StoredPageBinding, to ownerID: UUID) -> Bool { false }
     func transferPage(_ binding: StoredPageBinding, to ownerID: UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }
     func preparePage(tabID:UUID,profileID:UUID,ownerID:UUID) throws -> StoredPageBinding { throw StoredPageError.unavailable }

@@ -307,6 +307,10 @@ extension BrowserStore {
         guard let web = currentView, web.isLoading else { return nil }; return web.estimatedProgress
     }
     private func consumePageChange(_ source:any BrowserPageSource,attachmentID:UUID,binding:StoredPageBinding,fields:BrowserPageFields) {
+        if fields.contains(.historyVisit) {
+            recordNativeHistoryVisit(from:source,attachmentID:attachmentID,binding:binding)
+        }
+        guard fields != .historyVisit else { return }
         if fields.contains(.presentation), pageSource === source, pageSourceAttachmentID == attachmentID {
             nativeTabAudio = nativeTabAudio.filter { _, audio in
                 source.pageLocation(tabID:audio.binding.tabID,profileID:audio.binding.context.profileID) == .prepared(audio.binding) &&
@@ -348,5 +352,25 @@ extension BrowserStore {
               matchesPageSourceModel(source,attachmentID:attachmentID,binding:binding) else { return }
         if fields.contains(.favicon) { siteIcons[binding.tabID] = metadata.favicon }
         revision += 1
+    }
+    private func recordNativeHistoryVisit(from source:any BrowserPageSource,attachmentID:UUID,binding:StoredPageBinding) {
+        guard !isPrivate, !EngineNativeEvents.isDelivering else { return }
+        let writer = metadataWriter, profile = binding.context.profileID
+        guard let lease = writer.metadataOwnership else { return }
+        func current() -> Bool {
+            matchesPageSourceModel(source,attachmentID:attachmentID,binding:binding) &&
+                nativeProfileBindingReady && savingEnabled && !awaitingInitialMetadata && !profileInUse &&
+                metadataWriter === writer && writer.acceptsNewRuntimeWork && writer.savingEnabled &&
+                !writer.awaitingInitialMetadata && !writer.profileInUse && writer.vault != nil &&
+                writer.metadataOwnership === lease && !writer.profileUnavailable(profile)
+        }
+        guard current(), let visit = source.takeHistoryVisit(for:binding),
+              let url = URL(string:visit.url), let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"), url.host?.isEmpty == false,
+              source.isCurrent(binding), source.documentGeneration(for:binding) == visit.documentGeneration,
+              current() else { return }
+        do { try lease.validate() } catch { return }
+        mutateLibrary(for:profile) { $0.record(title:visit.title,url:visit.url) }
+        save()
     }
 }
