@@ -1,5 +1,9 @@
 # Chromium preview checkpoint — December 6, 2026
 
+This records the earlier `5abcda2` milestone. For device choosers, address/card
+prompts, casting, Options and newer evidence, see the
+[next verified checkpoint](2026-12-07-native-chromium-workflows.md).
+
 Production source: `5abcda257b85c93a4e985ace6cc066f4f3c21e35`.
 The optimized Apple silicon app compiles and links against the pinned Ardia SDK
 with empty compiler logs. Native browser workflows, PDF export, Easel captures,
