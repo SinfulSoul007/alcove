@@ -210,6 +210,163 @@ class HostedQuickChecks(unittest.TestCase):
                 lane.run(work, evidence, {}, digest, recipe)
         spawn.assert_not_called()
 
+    def test_sidebar_motion_uses_only_the_fixed_recipe(self):
+        recipe = lane.select_recipe('engine-derived-sidebar-motion')
+        directory = lane.REPO / 'diagnostics/chromium-actual-native/sidebar-motion'
+        self.assertEqual(recipe.preparer, lane.UBLOCK_DIR / 'prepare-ublock-fixture.py')
+        self.assertEqual(recipe.runner, directory / 'run-sidebar-motion-fixture.py')
+        self.assertEqual(recipe.loopback, directory / 'loopback_sidebar_motion.py')
+        self.assertEqual(lane.digest(recipe.loopback), recipe.loopback_sha)
+        self.assertEqual(lane.prepare_command(recipe, 'app', 'engine', 'manifest', 'sha', 'sdk', 'build')[-1],
+                         '--sidebar-motion')
+        self.assertEqual(lane.runtime_command(recipe, 'receipt', 'sha', 'evidence'),
+                         [sys.executable, '-B', str(recipe.runner), '--receipt', 'receipt', '--receipt-sha256', 'sha',
+                          '--loopback-sha256', recipe.loopback_sha, '--evidence', 'evidence'])
+        native = lane.module(lane.UBLOCK_DIR / 'run-ublock-fixture.py')
+        configured = native.RECIPE.MOTION_RECIPE
+        other = native.RECIPE.SMOKE_RECIPE
+        self.assertNotEqual(configured.bundle_id, other.bundle_id)
+        self.assertNotEqual(configured.executable, other.executable)
+        self.assertEqual(configured.compiler_options, ('-D', 'ALCOVE_DERIVED_SIDEBAR_MOTION'))
+        self.assertEqual(other.compiler_options, ())
+        ordinary = str(self.root / 'Sources/ChromiumPreview/main.swift')
+        commands = [['swiftc', 'core.swift'], ['swiftc', 'app.swift', ordinary, '-o', 'owner']]
+        inputs = list(configured.swift.values())
+        native.RECIPE.use_diagnostic_entry(commands, self.root, inputs, native.require, configured.compiler_options)
+        self.assertEqual(commands, [['swiftc', 'core.swift'],
+                                   ['swiftc', 'app.swift', *inputs, '-o', 'owner', *configured.compiler_options]])
+
+    def test_sidebar_archive_keeps_raw_allowed_evidence_and_excludes_other_files(self):
+        directory = lane.REPO / 'diagnostics/chromium-actual-native/sidebar-motion'
+        runner = lane.module(directory / 'run-sidebar-motion-fixture.py')
+        capture = self.root / 'capture'
+        capture.mkdir()
+        artifact = self.root / 'sidebar-motion-capture.zip'
+        png = b'raw evidence' * 20000
+        (capture / '000-pinned-start.png').write_bytes(png)
+        (capture / 'motion.json').write_bytes(b'{"verdict":"measured-red"}\n')
+        (capture / 'engine-profile').mkdir()
+        (capture / 'engine-profile' / 'motion.json').write_bytes(b'unrelated')
+        (capture / 'private-input.json').write_bytes(b'unrelated')
+        (capture / 'post-stream-restored.png').symlink_to(capture / 'private-input.json')
+        files, issues = runner.archive_capture(capture, artifact)
+        with zipfile.ZipFile(artifact) as raw:
+            self.assertEqual(set(raw.namelist()), {'000-pinned-start.png', 'motion.json'})
+            self.assertEqual(raw.read('000-pinned-start.png'), png)
+        self.assertEqual(files['000-pinned-start.png']['sha256'], lane.hashlib.sha256(png).hexdigest())
+        self.assertEqual([issue['file'] for issue in issues], ['post-stream-restored.png'])
+        target = self.root / 'retained.zip'
+        retained = lane.retain_motion_capture(artifact, target)
+        self.assertEqual(target.read_bytes(), artifact.read_bytes())
+        self.assertEqual(retained['sha256'], lane.digest(artifact))
+
+    def test_sidebar_archive_transport_refuses_symlinks_and_oversize(self):
+        source = self.root / 'source.zip'
+        target = self.root / 'evidence.zip'
+        source.symlink_to(target)
+        with self.assertRaises(OSError):
+            lane.retain_motion_capture(source, target)
+        source.unlink()
+        with source.open('xb') as stream:
+            stream.truncate(48 * 1024 * 1024 + 1)
+        with self.assertRaisesRegex(ValueError, 'Invalid raw sidebar capture archive'):
+            lane.retain_motion_capture(source, target)
+        self.assertFalse(target.exists())
+
+    def test_sidebar_loopback_serves_only_the_exact_legacy_stimulus(self):
+        server = lane.module(lane.REPO / 'diagnostics/chromium-actual-native/sidebar-motion/loopback_sidebar_motion.py')
+        token = 'a' * 32
+        self.assertEqual(server.requested_document('/motion?run=' + token, token), 'motion')
+        self.assertEqual(server.requested_document('/blank?run=' + token, token), 'blank')
+        for path in ('/motion', '/motion?run=' + token + '&extra=1', '/motion?run=' + 'b' * 32):
+            self.assertIsNone(server.requested_document(path, token))
+        self.assertEqual(lane.hashlib.sha256(server.MOTION_HTML).hexdigest(),
+                         'a4d754614533daf6cd05df859c580a23be0f18a9a8fa773656e78e14c018959c')
+
+    def test_sidebar_verdict_distinguishes_measured_red_from_missing_evidence(self):
+        directory = lane.REPO / 'diagnostics/chromium-actual-native/sidebar-motion'
+        runner = lane.module(directory / 'run-sidebar-motion-fixture.py')
+        capture = self.root / 'capture'
+        capture.mkdir()
+        token, origin = 'a' * 32, 'http://127.0.0.1:12345'
+        observed = {'origin': origin, 'token': token, 'overflows': 0, 'requests': ['blank', 'motion']}
+        owner = {'pid': 77, 'exit': 1}
+        empty_checks = {f'{phase} {runner.PHASE_CRITERIA[0]}' for phase in runner.PHASES}
+        native = {
+            'ownedProcessID': 77, 'ownedWindowID': 88, 'contentScope': 'currentProcess',
+            'permissionsRequested': False, 'screenRecordingStateUnchanged': True, 'productQualified': False,
+            'bootstrapNormalWindowID': 89, 'bootstrapNormalClosed': True,
+            'normalStartup': {'keyReads': 1, 'metadataRootExists': True},
+            'privateProfileDirectory': 'Alcove-00000000-0000-0000-0000-000000000001',
+            'requestedOuterWindowSize': [1000, 650],
+            'captureConfiguration': {'width': 600, 'height': 390, 'minimumFrameInterval': 1 / 60, 'queueDepth': 8,
+                                     'showsCursor': False, 'pixelFormat': int.from_bytes(b'BGRA', 'big')},
+            'sharedCriteria': [{'id': name, 'passed': name not in empty_checks} for name in runner.SHARED_CRITERIA],
+            'privateStoreCriterion': {'id': runner.PRIVATE_CRITERION, 'passed': True, 'keyReads': 0, 'metadataRootExists': False},
+            'legacyWebKitOnly': list(runner.WEBKIT_CRITERIA), 'streamErrors': [],
+            'pinnedReferenceAligned': True, 'pinnedReferenceRulerReadable': True,
+            'verdict': 'measured-red', 'stage': 'complete',
+            'events': [{'phase': phase, 'hostTime': index + 1, 'targetPinned': phase != 'hiding'}
+                       for index, phase in enumerate(('pinned-start', 'hiding', 'showing'))],
+            'captureIntegrity': {'completeSeen': 0, 'accepted': 0, 'invalidComplete': 0,
+                                 'overflow': 0, 'retentionFailures': 0},
+            'images': [],
+        }
+        for name in runner.REFERENCE_IMAGES:
+            raw = runner.PNG_HEADER + (600).to_bytes(4, 'big') + (390).to_bytes(4, 'big') + b'\0' * 12
+            (capture / name).write_bytes(raw)
+            pinned = name == 'pinned-reference.png'
+            data = {'file': name, 'ownedWindowID': 88, 'ownedProcessID': 77, 'sha256': lane.hashlib.sha256(raw).hexdigest(),
+                    'contentScope': 'currentProcess', 'permissionsRequested': False, 'captureStarted': 0 if pinned else 4,
+                    'captureCompleted': 0.5 if pinned else 4.5, 'method': 'SCScreenshotManager.desktopIndependentWindow'}
+            if pinned:
+                data['aligned'] = True
+                data['rulerReadable'] = True
+            lane.write_json(capture / (name.removesuffix('.png') + '.json'), data)
+            native['images'].append(data)
+        lane.write_json(capture / 'motion.json', native)
+        lane.write_json(capture / 'paint-frames.json', [])
+        lane.write_json(capture / 'marker-calibration.json', {})
+        files, issues = runner.archive_capture(capture, self.root / 'captured.zip')
+        self.assertEqual(issues, [])
+        failed, aligned = runner.verify_measured_capture(capture, files, native, owner, observed, origin, token)
+        self.assertEqual(set(failed), empty_checks)
+        self.assertTrue(aligned)
+        with self.assertRaisesRegex(ValueError, 'exit and verdict'):
+            runner.verify_measured_capture(capture, files, native, dict(owner, exit=0), observed, origin, token)
+        changed = deepcopy(native)
+        changed['captureIntegrity']['overflow'] = 1
+        with self.assertRaisesRegex(ValueError, 'omissions'):
+            runner.verify_measured_capture(capture, files, changed, owner, observed, origin, token)
+        changed = deepcopy(native)
+        changed['images'][0]['sha256'] = None
+        with self.assertRaisesRegex(ValueError, 'conflicting receipt'):
+            runner.verify_measured_capture(capture, files, changed, owner, observed, origin, token)
+        with self.assertRaisesRegex(ValueError, 'measured navigation'):
+            runner.verify_measured_capture(capture, files, native, owner,
+                                           dict(observed, requests=['motion', 'motion']), origin, token)
+        changed = deepcopy(native)
+        changed['privateStoreCriterion']['metadataRootExists'] = True
+        with self.assertRaisesRegex(ValueError, 'Private-store verdict'):
+            runner.verify_measured_capture(capture, files, changed, owner, observed, origin, token)
+        changed = deepcopy(native)
+        changed['sharedCriteria'][0]['id'] = 'replacement criterion'
+        with self.assertRaisesRegex(ValueError, 'exact 33 shared'):
+            runner.verify_measured_capture(capture, files, changed, owner, observed, origin, token)
+        changed = deepcopy(native)
+        for check in changed['sharedCriteria']:
+            check['passed'] = True
+        changed['verdict'] = 'measured-pass'
+        with self.assertRaisesRegex(ValueError, 'complete raw phase population'):
+            runner.verify_measured_capture(capture, files, changed, dict(owner, exit=0), observed, origin, token)
+        pinned = next(item for item in native['images'] if item['file'] == 'pinned-reference.png')
+        pinned['aligned'] = False
+        native['pinnedReferenceAligned'] = False
+        lane.write_json(capture / 'pinned-reference.json', pinned)
+        failed, aligned = runner.verify_measured_capture(capture, files, native, owner, observed, origin, token)
+        self.assertEqual(set(failed), empty_checks)
+        self.assertFalse(aligned)
+
     def test_core_smoke_uses_only_the_fixed_recipe(self):
         selected = lane.select_recipe('engine-derived-core-smoke')
         self.assertEqual(selected.preparer, lane.UBLOCK_DIR / 'prepare-ublock-fixture.py')

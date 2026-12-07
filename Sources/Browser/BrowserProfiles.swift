@@ -43,6 +43,7 @@ enum ProfileError: LocalizedError {
 
 extension BrowserStore {
     var supportsProfileDataErasure: Bool { pageEngine == .webKit }
+    var usesSeparateChromiumHistory: Bool { pageEngine == .chromium && !isPrivate }
 
     func deleteProfile(_ id: UUID, removeStore: @escaping @MainActor (UUID) async throws -> Void = { id in
         for attempt in 0..<50 {

@@ -31,6 +31,9 @@ LOOPBACK_SHA = '83ed97ddfec5ed6638d9a8f54853f058a8112f4767751712a911fb00d432d71a
 UBLOCK_DIR = REPO / 'diagnostics/original-ublock-native'
 CORE_SMOKE_DIR = REPO / 'diagnostics/chromium-actual-native/core-smoke'
 CORE_SMOKE_LOOPBACK_SHA = 'ff6585578545d6da86484cbbff0469ba3370b208be1ec82678e8f58ec4501d58'
+SIDEBAR_MOTION_DIR = REPO / 'diagnostics/chromium-actual-native/sidebar-motion'
+SIDEBAR_MOTION_LOOPBACK_SHA = '7b22fc4bc5a815ad60be2d16570d3d576cf59419d4aacf6931a8c7773c4b6a0a'
+SIDEBAR_MOTION_ARCHIVE = 'sidebar-motion-capture.zip'
 
 
 class Recipe(NamedTuple):
@@ -61,6 +64,11 @@ RECIPES = {
         CORE_SMOKE_DIR / 'loopback_core_smoke.py', CORE_SMOKE_LOOPBACK_SHA, ('--core-smoke',), 235,
         ('native-diagnostic.json', 'native-core-smoke.json', 'loopback-requests.json',
          'owner-start.log', 'owner-tail.log', 'loopback-start.log', 'loopback-tail.log'), ('--core-smoke',)),
+    'engine-derived-sidebar-motion': Recipe(
+        'sidebar-motion', UBLOCK_DIR / 'prepare-ublock-fixture.py', SIDEBAR_MOTION_DIR / 'run-sidebar-motion-fixture.py',
+        SIDEBAR_MOTION_DIR / 'loopback_sidebar_motion.py', SIDEBAR_MOTION_LOOPBACK_SHA, ('--sidebar-motion',), 235,
+        ('native-diagnostic.json', 'loopback-requests.json', 'owner-start.log', 'owner-tail.log',
+         'loopback-start.log', 'loopback-tail.log')),
 }
 
 
@@ -285,6 +293,19 @@ def retained_file(source, target, maximum):
             summary.write(original.read(head))
 
 
+def retain_motion_capture(source, target):
+    maximum = 48 * 1024 * 1024
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(source, flags), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= maximum, 'Invalid raw sidebar capture archive')
+        raw = stream.read(maximum + 1)
+        require(len(raw) == info.st_size, 'Raw sidebar capture archive changed during retention')
+    with target.open('xb') as output:
+        output.write(raw)
+    return {'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()}
+
+
 def run(work, evidence, tools, approved_sha, recipe):
     proof = {'status': 'checking-fetch', 'approvalSHA256': approved_sha, 'toolchain': tools,
              'ordinaryAppLaunched': False, 'productQualified': False, 'diagnostic': recipe.name}
@@ -316,6 +337,20 @@ def run(work, evidence, tools, approved_sha, recipe):
         with (work / 'runtime-driver.log').open('xb') as log:
             executed = subprocess.run(command, env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=recipe.runtime_timeout)
         proof['runtimeExit'] = executed.returncode
+        if recipe.name == 'sidebar-motion':
+            archive = runtime / SIDEBAR_MOTION_ARCHIVE
+            if archive.exists() or archive.is_symlink():
+                proof['rawCapture'] = retain_motion_capture(archive, evidence / SIDEBAR_MOTION_ARCHIVE)
+            if executed.returncode in (0, 1):
+                with (runtime / 'native-diagnostic.json').open('rb') as stream:
+                    raw = stream.read(160001)
+                require(0 < len(raw) <= 160000, 'Incomplete runtime motion summary')
+                native = json.loads(raw)
+                status = 'measured-pass' if executed.returncode == 0 else 'measured-red'
+                require(native['status'] == status and proof.get('rawCapture') ==
+                        {key: native['archive'][key] for key in ('bytes', 'sha256')},
+                        'Measured motion diagnostic requires the exact retained raw archive')
+                proof['nativeMotionVerdict'] = status
         require(executed.returncode == 0, f'{recipe.name} diagnostic did not pass its scoped runtime criteria')
         proof['status'] = 'diagnostic-passed'
     finally:
@@ -350,10 +385,11 @@ def main():
         if args.step == 'fetch':
             require(recipe.preparer.is_file() and recipe.runner.is_file() and recipe.loopback.is_file() and
                     digest(recipe.loopback) == recipe.loopback_sha, 'The selected diagnostic recipe is missing or its loopback pin differs')
-            if recipe.name == 'core-smoke':
-                configured = module(recipe.preparer).SMOKE_RECIPE
+            if recipe.name in ('core-smoke', 'sidebar-motion'):
+                preparer = module(recipe.preparer)
+                configured = preparer.SMOKE_RECIPE if recipe.name == 'core-smoke' else preparer.MOTION_RECIPE
                 require(all((REPO / name).is_file() for name in (*configured.swift, *configured.support)),
-                        'The fixed core smoke compilation or runtime inputs are missing')
+                        'The fixed diagnostic compilation or runtime inputs are missing')
             fetch(work, evidence, tools, approved_sha, token, recipe)
         else:
             run(work, evidence, tools, approved_sha, recipe)

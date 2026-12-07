@@ -63,7 +63,15 @@ struct LibraryPanel: View {
                         }.padding(.vertical, 5)
                     }
                 }
-                if section == .history { Button("Clear History and Archive") { store.clearHistory() }.disabled(!store.canModifyLocalMetadata || (!store.isPrivate && store.profileUnavailable(store.activeProfileID))) }
+                if section == .history {
+                    Button(store.usesSeparateChromiumHistory ? "Clear Alcove History and Archive" : "Clear History and Archive") {
+                        store.clearHistory()
+                    }.disabled(!store.canModifyLocalMetadata || (!store.isPrivate && store.profileUnavailable(store.activeProfileID)))
+                    if store.usesSeparateChromiumHistory {
+                        Text("Chromium’s stored history and visited-link records remain in this preview.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             } else if section == .archive {
                 Picker("Archive source", selection: $archiveFilter) { Text("All Tabs").tag("All"); Text("Quick Browse").tag("Quick Browse") }.pickerStyle(.segmented)
                 if let archiveError {
@@ -205,14 +213,18 @@ struct SettingsPanel: View {
                     Text("No Alcove account, sync service or app analytics.")
                     Text("Camera and microphone requests require your permission. Location and notification features are not supported in this preview.")
                     HStack {
-                        Button("Clear History") { store.clearHistory() }.disabled(!store.canModifyLocalMetadata || (!store.isPrivate && store.profileUnavailable(store.activeProfileID)))
+                        Button(store.usesSeparateChromiumHistory ? "Clear Alcove History" : "Clear History") {
+                            store.clearHistory()
+                        }.disabled(!store.canModifyLocalMetadata || (!store.isPrivate && store.profileUnavailable(store.activeProfileID)))
                         if store.supportsProfileDataErasure {
                             Button(!store.isPrivate && store.activeProfile.isPendingClear ? "Retry Website Data Clear…" : "Clear Website Data…") { store.requestClearProfileData(store.activeProfileID) }
                                 .disabled(!store.canModifyLocalMetadata || store.profileDataOperationInProgress || (!store.isPrivate && (store.activeProfile.isPendingDeletion || (!store.activeProfile.isPendingClear && store.profileUnavailable(store.activeProfileID)))))
                         }
                     }
                     if !store.supportsProfileDataErasure {
-                        Text("Clearing website data is unavailable in this build. Clear History removes the history, recently closed tabs, and archive for the current profile.")
+                        Text(store.usesSeparateChromiumHistory
+                            ? "Clear Alcove History removes Alcove history, recently closed tabs, and archive for this profile. Chromium’s stored history and visited-link records remain in this preview. Clearing website data is unavailable in this build."
+                            : "Clearing website data is unavailable in this build. Clear History removes the history, recently closed tabs, and archive for the current profile.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }.font(.system(size: 12)).padding(8).frame(maxWidth: .infinity, alignment: .leading)

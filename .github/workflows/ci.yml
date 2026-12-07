@@ -9,7 +9,7 @@ on:
       suite:
         description: Verification group; all preserves every release gate
         type: choice
-        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics, engine-source-readiness, engine-source-build, engine-derived-quick-diagnostic, engine-derived-ublock-diagnostic, engine-derived-core-smoke]
+        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics, engine-source-readiness, engine-source-build, engine-derived-quick-diagnostic, engine-derived-ublock-diagnostic, engine-derived-core-smoke, engine-derived-sidebar-motion]
         default: all
       engine_build_phase:
         description: Derived engine source-build phase
@@ -908,7 +908,7 @@ jobs:
           retention-days: 7
 
   engine-derived-native-diagnostic:
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.suite == 'engine-derived-quick-diagnostic' || inputs.suite == 'engine-derived-ublock-diagnostic' || inputs.suite == 'engine-derived-core-smoke') }}
+    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.suite == 'engine-derived-quick-diagnostic' || inputs.suite == 'engine-derived-ublock-diagnostic' || inputs.suite == 'engine-derived-core-smoke' || inputs.suite == 'engine-derived-sidebar-motion') }}
     name: Derived Chromium native diagnostic (${{ inputs.suite }})
     runs-on: macos-26
     timeout-minutes: 40
@@ -987,7 +987,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: derived-chromium-${{ inputs.suite == 'engine-derived-quick-diagnostic' && 'quick' || inputs.suite == 'engine-derived-core-smoke' && 'core-smoke' || 'original-ublock' }}-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
+          name: derived-chromium-${{ inputs.suite == 'engine-derived-quick-diagnostic' && 'quick' || inputs.suite == 'engine-derived-core-smoke' && 'core-smoke' || inputs.suite == 'engine-derived-sidebar-motion' && 'sidebar-motion' || 'original-ublock' }}-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/alcove-hosted-quick-evidence/
           if-no-files-found: error
           retention-days: 7

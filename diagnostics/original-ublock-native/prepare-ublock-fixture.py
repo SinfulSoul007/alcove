@@ -22,6 +22,7 @@ EXECUTABLE = 'AlcoveChromiumUBlockDiagnostic'
 BUNDLE_ID = 'dev.openbrowser.chromium-derived-ublock-diagnostic'
 DIAGNOSTIC = 'diagnostics/original-ublock-native/'
 CORE_SMOKE = 'diagnostics/chromium-actual-native/core-smoke/'
+SIDEBAR_MOTION = 'diagnostics/chromium-actual-native/sidebar-motion/'
 PREPARER = DIAGNOSTIC + 'prepare-ublock-fixture.py'
 QA_FILES = {
     DIAGNOSTIC + 'DerivedChromiumUBlockMain.swift': 'main.swift',
@@ -42,6 +43,7 @@ class Diagnostic(NamedTuple):
     qualification: str
     swift: dict[str, str]
     support: tuple[str, ...]
+    compiler_options: tuple[str, ...] = ()
 
 
 UBLOCK_RECIPE = Diagnostic(EXECUTABLE, BUNDLE_ID, 'Alcove Chromium uBlock Diagnostic',
@@ -50,6 +52,15 @@ SMOKE_RECIPE = Diagnostic('AlcoveChromiumCoreSmoke', 'dev.openbrowser.chromium-d
                           'Alcove Chromium Core Smoke', 'coreSmokeQualified', SMOKE_FILES,
                           (CORE_SMOKE + 'loopback_core_smoke.py', CORE_SMOKE + 'check_core_smoke.py',
                            DIAGNOSTIC + 'run-ublock-fixture.py'))
+MOTION_RECIPE = Diagnostic('AlcoveChromiumSidebarMotion', 'dev.openbrowser.chromium-derived-sidebar-motion',
+                           'Alcove Chromium Sidebar Motion', 'sidebarMotionQualified', {
+                               SIDEBAR_MOTION + 'DerivedChromiumSidebarMotion.swift': 'main.swift',
+                               'scripts/SidebarMotionChecks.swift': 'SidebarMotionChecks.swift',
+                               'scripts/SidebarRunLoopTelemetry.swift': 'SidebarRunLoopTelemetry.swift',
+                               'diagnostics/sidebar-display-clock/CaptureRuntime.swift': 'CaptureRuntime.swift',
+                           }, (SIDEBAR_MOTION + 'loopback_sidebar_motion.py',
+                               SIDEBAR_MOTION + 'run-sidebar-motion-fixture.py', DIAGNOSTIC + 'run-ublock-fixture.py'),
+                           ('-D', 'ALCOVE_DERIVED_SIDEBAR_MOTION'))
 
 
 def load_packager():
@@ -84,17 +95,18 @@ def frozen_diagnostic(commit, destination, packager, diagnostic):
     return [str(destination / filename) for filename in diagnostic.swift.values()], inputs
 
 
-def use_diagnostic_entry(commands, source, diagnostic_paths, require):
+def use_diagnostic_entry(commands, source, diagnostic_paths, require, compiler_options=()):
     ordinary = str(source / 'Sources/ChromiumPreview/main.swift')
     require(commands[1].count(ordinary) == 1 and ordinary not in commands[0], 'Invalid ordinary entry mapping')
     index = commands[1].index(ordinary)
     commands[1][index:index + 1] = diagnostic_paths
+    commands[1].extend(compiler_options)
 
 
 def package(options):
     packager = load_packager()
     require = packager.require
-    recipe = SMOKE_RECIPE if options.core_smoke else UBLOCK_RECIPE
+    recipe = MOTION_RECIPE if options.sidebar_motion else SMOKE_RECIPE if options.core_smoke else UBLOCK_RECIPE
     output = options.output.parent.resolve(strict=True) / options.output.name
     require(not output.exists() and not output.is_symlink(), 'Require a fresh diagnostic output directory')
     approval_path = options.approval_manifest.absolute()
@@ -107,7 +119,7 @@ def package(options):
         sdk_settings = packager.SOURCE.read_bounded(sdk, 'SDKSettings.json', 64_000)
         require(packager.SOURCE.object_from_json(sdk_settings).get('CanonicalName') == 'macosx26.5', 'Require macOS SDK 26.5')
         output.mkdir(mode=0o700)
-        prefix = '.core-smoke-' if options.core_smoke else '.ublock-diagnostic-'
+        prefix = '.sidebar-motion-' if options.sidebar_motion else '.core-smoke-' if options.core_smoke else '.ublock-diagnostic-'
         with tempfile.TemporaryDirectory(prefix=prefix, dir=output) as storage:
             work = Path(storage)
             source = work / 'source'
@@ -130,7 +142,7 @@ def package(options):
             minimum = max(('14.0', *(entry['minimumMacOS'] for entry in linkage.values())),
                           key=lambda value: tuple(map(int, value.split('.'))))
             commands = packager.swift_commands(source, build, parent, owner, sdk, minimum)
-            use_diagnostic_entry(commands, source, diagnostic_paths, require)
+            use_diagnostic_entry(commands, source, diagnostic_paths, require, recipe.compiler_options)
             for index, command in enumerate(commands):
                 log = output / f'compile-{index}.log'
                 with log.open('xb') as stream:
@@ -176,7 +188,9 @@ def main():
         parser.add_argument('--' + name, required=True, type=Path)
     for name in ('approval-sha256', 'app-source-commit'):
         parser.add_argument('--' + name, required=True)
-    parser.add_argument('--core-smoke', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--core-smoke', action='store_true')
+    mode.add_argument('--sidebar-motion', action='store_true')
     try:
         receipt = package(parser.parse_args())
     except (OSError, ValueError, KeyError, TypeError, tarfile.TarError,
