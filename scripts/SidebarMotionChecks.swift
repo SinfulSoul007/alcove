@@ -266,6 +266,12 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
 
 @main struct SidebarMotionChecks {
     @MainActor static func main() {
+#if ALCOVE_SIDEBAR_INSET_MOTION
+        guard CaptureRuntime.qualified() else {
+            print("Refusing the inset-motion diagnostic outside the qualified disposable runner")
+            exit(78)
+        }
+#endif
         NSApplication.shared.setActivationPolicy(.regular); setbuf(stdout, nil)
         Task { @MainActor in
             do { try await run() }
@@ -323,6 +329,14 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
         _ = try await web.evaluateJavaScript("document.querySelector('#draft').value='Actual unsaved draft';true")
         let identity = store.documentIdentity(for: web), token = try await web.evaluateJavaScript("motionToken") as? String
         let marked = ProcessInfo.processInfo.environment["ALCOVE_MOTION_MARKERS"] == "1"
+#if ALCOVE_SIDEBAR_INSET_MOTION
+        let insetMotionRequested = ProcessInfo.processInfo.environment["ALCOVE_MOTION_OBSCURED_INSETS"] == "1"
+        if insetMotionRequested && !marked { throw MotionFailure.oracle("Inset motion requires the original marked-page oracle") }
+        var insetBaseline: (fixedSize: NSSize, pinnedWidth: CGFloat)?
+        var insetExperiment: SidebarInsetMotionExperiment?
+        var insetReceipts: [SidebarInsetMotionExperiment.Receipt] = []
+        defer { insetExperiment?.stop("fixture-teardown") }
+#endif
         let compositorGeometryEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_GEOMETRY"] == "frames"
         let documentGeometryEnabled = compositorGeometryEnabled || ProcessInfo.processInfo.environment["ALCOVE_MOTION_DOCUMENT_GEOMETRY"] == "1"
         let frameSizeTraceEnabled = ProcessInfo.processInfo.environment["ALCOVE_MOTION_FRAME_SIZE_TRACE"] == "1"
@@ -482,12 +496,43 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 observer.setPhase(name, at: time)
                 events.append(["phase": name, "hostTime": time, "targetPinned": visible])
             }
+#if ALCOVE_SIDEBAR_INSET_MOTION
+            if insetMotionRequested, name != "pinned-start" {
+                if let baseline = insetBaseline, let host = web.superview as? SplitDropWebHost,
+                   host.sidebarInsetExperiment == nil,
+                   let experiment = SidebarInsetMotionExperiment(host: host, web: web, window: window, phase: name,
+                       fixedSize: baseline.fixedSize, targetWidth: visible ? baseline.pinnedWidth : baseline.fixedSize.width,
+                       documentIsCurrent: { [weak web, weak store] in
+                           guard let web, let store else { return false }
+                           return store.acceptsNewRuntimeWork && store.selectedID == id && store.splitLayout == nil &&
+                               !store.commandVisible && store.presentedPanel == nil && store.primaryPeekView == nil &&
+                               store.documentIdentity(for: web) === identity
+                       }) {
+                    insetExperiment = experiment
+                    host.sidebarInsetExperiment = experiment
+                    experiment.arm()
+                } else { auxiliaryErrors["inset-motion.json"] = "Could not attach the exact current page host for \(name)" }
+            }
+#endif
             store.sidebarVisible = visible
             try await Task.sleep(for: .milliseconds(850))
             let rect = window.contentView?.convert(web.bounds, from: web) ?? .zero
             check(abs(rect.minX - (visible ? 268 : 8)) <= 1, "\(name) reaches the intended native page position")
             let state = try await web.evaluateJavaScript("({token:motionToken,draft:document.querySelector('#draft').value,dirty:document.querySelector('#draft').value!==document.querySelector('#draft').defaultValue})") as? [String: Any]
             check(store.documentIdentity(for: web) === identity && state?["token"] as? String == token && state?["draft"] as? String == "Actual unsaved draft" && state?["dirty"] as? Bool == true, "\(name) retains the original live document and unsaved draft")
+#if ALCOVE_SIDEBAR_INSET_MOTION
+            if insetMotionRequested, name == "pinned-start", let contentView = window.contentView {
+                let width = rect.maxX - (contentView.bounds.minX + 8)
+                if width.isFinite, width > rect.width, rect.height > 0 {
+                    insetBaseline = (NSSize(width: width, height: rect.height), rect.width)
+                }
+            }
+            if let experiment = insetExperiment {
+                experiment.stop("original-phase-deadline")
+                insetReceipts.append(experiment.receipt())
+                insetExperiment = nil
+            }
+#endif
         }
         motionWeb?.observeMotionFrameSize = nil
         try await stream.stopCapture()
@@ -675,10 +720,68 @@ private final class MotionFrames: NSObject, SCStreamOutput, SCStreamDelegate, @u
             }
         }
         var record: [String: Any] = ["checks": checks, "failures": failures, "geometrySamplingEnabled": geometrySamplingEnabled, "ownedProcessID": pid, "ownedWindowID": owned.windowID, "contentScope": "currentProcess", "permissionsRequested": false, "screenRecordingStateUnchanged": CGPreflightScreenCaptureAccess() == beforePermission, "events": events, "metrics": metrics, "frames": samples.map { ["phase": $0.phase, "presentationTime": $0.time, "pageEdge": $0.edge] as [String: Any] }, "images": images, "scope": "Hosted native source-built private BrowserUI, state-triggered hide/show. Not physical hardware, external input, Safari comparison or full-browser performance certification."]
+#if ALCOVE_SIDEBAR_INSET_MOTION
+        if insetMotionRequested {
+            let inputRestored: Bool
+            do { inputRestored = try await focusInsetMotionDraft(web: web, window: window, token: token) }
+            catch { inputRestored = false; auxiliaryErrors["inset-motion.json"] = String(describing: error) }
+            // Both handoffs must precede a retained compositor frame from the
+            // same original phase, including for a run whose old oracle passes.
+            let handoffsCaptured = insetReceipts.count == 2 && insetReceipts.allSatisfy { receipt in
+                guard let finished = receipt.finished else { return false }
+                return samples.contains { $0.phase == receipt.phase && $0.time >= finished && $0.pixels != nil }
+            }
+            record["insetMotionCompleted"] = insetReceipts.count == 2 && insetReceipts.allSatisfy(\.completed) &&
+                handoffsCaptured && inputRestored && store.documentIdentity(for: web) === identity
+            struct InsetEvidence: Encodable {
+                let ownedProcessID: Int32
+                let ownedWindowID: CGWindowID
+                let phases: [SidebarInsetMotionExperiment.Receipt]
+                let handoffsCaptured: Bool
+                let inputRestored: Bool
+            }
+            writeAuxiliary("inset-motion.json") {
+                let evidence = InsetEvidence(ownedProcessID: pid, ownedWindowID: owned.windowID, phases: insetReceipts,
+                                             handoffsCaptured: handoffsCaptured, inputRestored: inputRestored)
+                try JSONEncoder().encode(evidence).write(to: output.appendingPathComponent("inset-motion.json"), options: .atomic)
+            }
+        }
+#endif
         if !auxiliaryErrors.isEmpty { record["auxiliaryErrors"] = auxiliaryErrors }
         try JSONSerialization.data(withJSONObject: record, options: [.prettyPrinted, .sortedKeys]).write(to: output.appendingPathComponent("motion.json"), options: .atomic)
         print("SIDEBAR_MOTION_METRICS", String(data: try JSONSerialization.data(withJSONObject: metrics), encoding: .utf8)!)
         print("Sidebar compositor checks: \(checks) checked, \(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }
+
+#if ALCOVE_SIDEBAR_INSET_MOTION
+    @MainActor private static func focusInsetMotionDraft(web: WKWebView, window: NSWindow, token: String?) async throws -> Bool {
+        guard web.window === window, window.isKeyWindow, window.isVisible,
+              NSEdgeInsetsEqual(web.obscuredContentInsets, .init()), web.fullscreenState == .notInFullscreen else { return false }
+        guard (try await web.evaluateJavaScript("""
+            (() => {
+                const draft = document.querySelector('#draft');
+                if (!draft || document.activeElement === draft) return false;
+                window.__alcoveInsetTrustedClick = false;
+                draft.addEventListener('click', event => { window.__alcoveInsetTrustedClick = event.isTrusted; }, {once:true});
+                return true;
+            })()
+            """)) as? Bool == true else { return false }
+        let point = web.convert(NSPoint(x: 55, y: web.isFlipped ? 34 : web.bounds.height - 34), to: nil)
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0) else { return false }
+            window.sendEvent(event)
+        }
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(650))
+        while ContinuousClock.now < deadline, web.window === window {
+            let state = try await web.evaluateJavaScript("({token:motionToken,draft:document.querySelector('#draft').value,focused:document.activeElement.id==='draft',trusted:window.__alcoveInsetTrustedClick})") as? [String: Any]
+            if state?["focused"] as? Bool == true, state?["trusted"] as? Bool == true, state?["token"] as? String == token,
+               state?["draft"] as? String == "Actual unsaved draft" { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+#endif
 }

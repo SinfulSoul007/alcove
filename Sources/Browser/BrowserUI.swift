@@ -3,10 +3,33 @@ import WebKit
 import BrowserCore
 
 class EdgeToEdgeWebHost: NSView {
+#if ALCOVE_SIDEBAR_INSET_MOTION
+    var sidebarInsetExperiment: SidebarInsetMotionExperiment?
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        if sidebarInsetExperiment != nil { fitContent() }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if sidebarInsetExperiment != nil, let superview, !bounds.contains(convert(point, from: superview)) { return nil }
+        return super.hitTest(point)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        sidebarInsetExperiment?.stop("window-changed", restoreFrame: false)
+    }
+#endif
     private let fullscreenRestorations = NSHashTable<WebsiteFullscreen>.weakObjects()
     func trackFullscreenRestoration(_ presentation: WebsiteFullscreen) { fullscreenRestorations.add(presentation) }
     func untrackFullscreenRestoration(_ presentation: WebsiteFullscreen) { fullscreenRestorations.remove(presentation) }
     override func willRemoveSubview(_ subview: NSView) {
+#if ALCOVE_SIDEBAR_INSET_MOTION
+        if sidebarInsetExperiment?.removes(subview) == true {
+            sidebarInsetExperiment?.stop("view-departing", restoreFrame: false)
+        }
+#endif
         super.willRemoveSubview(subview)
         // WebKit removes its temporary placeholder after returning the real view.
         // Let the owner inspect completion after this native operation finishes.
@@ -81,7 +104,14 @@ class EdgeToEdgeWebHost: NSView {
         if let protection { addSubview(protection, positioned: .above, relativeTo: overlay) }
     }
     func setContent(_ view: NSView) {
-        if let web = view as? SplitDropWebView, web.websiteFullscreen?.deferMount(in: self) == true { return }
+        if let web = view as? SplitDropWebView, web.websiteFullscreen?.deferMount(in: self) == true {
+#if ALCOVE_SIDEBAR_INSET_MOTION
+            if sidebarInsetExperiment?.removes(view) == true {
+                sidebarInsetExperiment?.stop("fullscreen-borrow", restoreFrame: false)
+            }
+#endif
+            return
+        }
         guard subviews.first !== view else { fitContent();return }
         reader?.rootView.session.dismiss()
         reader?.removeFromSuperview(); reader = nil; readerWebView = nil
@@ -96,7 +126,12 @@ class EdgeToEdgeWebHost: NSView {
         }
         removeTitlebarInset(view)
     }
-    private func fitContent() {if let view = subviews.first,view.frame != bounds {view.frame = bounds}}
+    private func fitContent() {
+#if ALCOVE_SIDEBAR_INSET_MOTION
+        if sidebarInsetExperiment?.fit() == true { return }
+#endif
+        if let view = subviews.first, view.frame != bounds { view.frame = bounds }
+    }
     override func layout() {super.layout();fitContent();layoutRecovery()}
     override var safeAreaInsets: NSEdgeInsets { .init(top: 0, left: 0, bottom: 0, right: 0) }
 }

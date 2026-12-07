@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -15,10 +16,13 @@ import sys
 from sidebar_motion_telemetry import summarize_auxiliary
 
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--paired', action='store_true', help='Use one build for separate control and instrumented captures')
+mode_group = parser.add_mutually_exclusive_group()
+mode_group.add_argument('--paired', action='store_true', help='Use one build for separate control and instrumented captures')
+mode_group.add_argument('--inset-pair', action='store_true', help='Use the same macOS 26 build for a control and two inset-motion captures')
 args = parser.parse_args()
+paired_build = args.paired or args.inset_pair
 sdk = subprocess.check_output(['xcrun', '--show-sdk-path'], text=True).strip()
-if args.paired:
+if paired_build:
     runner = os.environ
     hosted = (runner.get('GITHUB_ACTIONS') == 'true' and runner.get('RUNNER_ENVIRONMENT') == 'github-hosted'
               and platform.system() == 'Darwin' and platform.machine() == 'arm64'
@@ -34,9 +38,16 @@ root = Path('.build/sidebar-motion').resolve()
 source = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
 tracked = subprocess.check_output(['git', 'ls-files', 'Sources', 'Resources', 'scripts', '.github/workflows/ci.yml'], text=True).splitlines()
 helper = 'scripts/SidebarRunLoopTelemetry.swift'
+runtime_guard = Path('diagnostics/sidebar-display-clock/CaptureRuntime.swift')
+if args.inset_pair:
+    tracked += subprocess.check_output(['git', 'ls-files', str(runtime_guard)], text=True).splitlines()
+paired_modes = ('original-control', 'inset', 'inset-traced') if args.inset_pair else ('original-control', 'control', 'traced')
+browser_defines = ['-D', 'ALCOVE_SIDEBAR_INSET_MOTION'] if args.inset_pair else []
 core_sources = sorted(Path('Sources/BrowserCore').glob('*.swift'))
 browser_sources = [path for path in sorted(Path('Sources/Browser').glob('*.swift')) if path.name != 'main.swift']
 browser_sources += [Path(helper), Path('scripts/SidebarMotionChecks.swift')]
+if args.inset_pair:
+    browser_sources.append(runtime_guard)
 resource_trees = (Path('Resources/WebsiteProtection'), Path('Sources/Browser/ReaderAssets'))
 
 def sha(path):
@@ -73,12 +84,42 @@ def valid_png(capture, record):
     path = capture / name
     return not path.is_symlink() and path.is_file() and sha(path) == digest.lower()
 
+def inset_motion_evidence(capture, motion, native_pid, requested):
+    path = capture / 'inset-motion.json'
+    proof = {'requested': requested, 'sha256': sha(path), 'valid': False}
+    if not requested:
+        proof['valid'] = not path.exists() and 'insetMotionCompleted' not in motion
+        return proof
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+        return proof
+    try:
+        evidence = json.loads(path.read_text())
+        if (evidence['ownedProcessID'] != native_pid or evidence['ownedWindowID'] != motion.get('ownedWindowID')
+                or evidence['handoffsCaptured'] is not True or evidence['inputRestored'] is not True
+                or motion.get('insetMotionCompleted') is not True):
+            return proof
+        phases = evidence['phases']
+        if [phase['phase'] for phase in phases] != ['hiding', 'showing']:
+            return proof
+        for phase in phases:
+            started, finished = phase['started'], phase['finished']
+            changes, dropped = phase['nativeSizeChanges'], phase['dropped']
+            if (any(type(time) not in (int, float) or not math.isfinite(time) for time in (started, finished))
+                    or finished <= started or phase['outcome'] != 'settled' or phase.get('settledWindowRect') is None
+                    or type(changes) is not int or changes not in range(3) or type(dropped) is not int or dropped != 0
+                    or not isinstance(phase['placements'], list) or not 3 <= len(phase['placements']) <= 256):
+                return proof
+        proof['valid'] = True
+    except (OSError, TypeError, ValueError, KeyError):
+        pass
+    return proof
+
 def source_hashes():
     return {name: sha(Path(name)) for name in tracked}
 
 inputs = source_hashes()
 resource_files = []
-if args.paired:
+if paired_build:
     committed = {
         name: hashlib.sha256(subprocess.check_output(['git', 'show', f'{source}:{name}'])).hexdigest()
         for name in tracked
@@ -88,14 +129,15 @@ if args.paired:
     resource_files = resource_inputs(resource_trees)
     source_exact_inputs([*core_sources, *browser_sources, *(path for path, _ in resource_files),
                          Path('scripts/run-sidebar-motion.py'), Path('scripts/sidebar_motion_telemetry.py')], committed)
-prepare_output(root, args.paired)
-if args.paired:
+prepare_output(root, paired_build)
+if paired_build:
     pair = root / 'paired'
     pair.mkdir()
-    for mode in ('original-control', 'control', 'traced'):
+    for mode in paired_modes:
         (pair / mode).mkdir()
 
-flags = ['-sdk', sdk, '-target', os.uname().machine + '-apple-macosx14.0',
+target_version = '26.0' if args.inset_pair else '14.0'
+flags = ['-sdk', sdk, '-target', os.uname().machine + '-apple-macosx' + target_version,
          '-module-cache-path', str(root / 'cache'), '-warnings-as-errors', '-O']
 
 def compile(name, args):
@@ -114,7 +156,7 @@ mac = app / 'Contents/MacOS'
 resources = app / 'Contents/Resources'
 mac.mkdir(parents=True, exist_ok=True)
 resources.mkdir(exist_ok=True)
-if args.paired:
+if paired_build:
     for tree in resource_trees:
         (resources / tree.name).mkdir()
     for source_path, relative in resource_files:
@@ -131,11 +173,11 @@ info = app / 'Contents/Info.plist'
 info.write_bytes(plistlib.dumps({
     'CFBundleIdentifier': 'dev.alcove.qa.sidebar-motion', 'CFBundleExecutable': 'SidebarMotion',
     'CFBundleName': 'Alcove Sidebar Motion QA', 'CFBundlePackageType': 'APPL',
-    'CFBundleVersion': '1', 'LSMinimumSystemVersion': '14.0',
+    'CFBundleVersion': '1', 'LSMinimumSystemVersion': target_version,
     'NSHighResolutionCapable': True, 'NSPrincipalClass': 'NSApplication',
 }))
 binary = mac / 'SidebarMotion'
-compile('browser', ['-parse-as-library', '-I', str(root), '-L', str(root), '-lBrowserCore',
+compile('browser', [*browser_defines, '-parse-as-library', '-I', str(root), '-L', str(root), '-lBrowserCore',
                    '-Xlinker', '-rpath', '-Xlinker', str(root),
                    *map(str, browser_sources), '-o', str(binary)])
 subprocess.run(['codesign', '--force', '--sign', '-', str(app)], check=True)
@@ -220,29 +262,42 @@ def run_case(directory, settings, paired):
                        oracleGood=good, good=good and build_unchanged, launchError=launch_error,
                        artifactError=artifact_error,
                        auxiliary=summarize_auxiliary(capture, settings, motion))
+    if args.inset_pair:
+        requested = settings.get('ALCOVE_MOTION_OBSCURED_INSETS') == '1'
+        proof = inset_motion_evidence(capture, motion, native_pid, requested)
+        receipt.update(insetMotion=proof, good=receipt['good'] and proof['valid'])
     (directory / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print('SIDEBAR_MOTION_QUALIFICATION', json.dumps({
         key: receipt[key] for key in ['good', 'nativeExit', 'passes', 'failures', 'metrics']
     }), flush=True)
     return receipt
 
-if not args.paired:
+if not paired_build:
     sys.exit(0 if run_case(root, {}, paired=False)['good'] else 1)
 
 cases = {}
-for mode, dom, trace in [('original-control', '0', '0'), ('control', '1', '0'), ('traced', '1', '1')]:
+for index, mode in enumerate(paired_modes):
+    trace = '1' if index == 2 else '0'
+    dom = trace if args.inset_pair else ('0' if index == 0 else '1')
     settings = {'ALCOVE_MOTION_PAIRED': '1', 'ALCOVE_MOTION_MARKERS': '1', 'ALCOVE_MOTION_GEOMETRY': 'off',
                 'ALCOVE_MOTION_DOCUMENT_GEOMETRY': dom, 'ALCOVE_MOTION_FRAME_SIZE_TRACE': trace,
                 'ALCOVE_MOTION_RUNLOOP_TRACE': trace}
+    if args.inset_pair:
+        settings['ALCOVE_MOTION_OBSCURED_INSETS'] = '1' if index > 0 else '0'
     cases[mode] = run_case(pair / mode, settings, paired=True)
 paired_good = all(receipt['good'] for receipt in cases.values())
-(pair / 'receipt.json').write_text(json.dumps({
+paired_receipt = {
     'source': source, 'sdk': sdk, 'build': frozen_build, 'good': paired_good,
     'compiledSources': [str(path) for path in [*core_sources, *browser_sources]],
     'copiedResources': {str(relative): str(path) for path, relative in resource_files},
     'cases': {
         mode: {key: receipt[key] for key in ('nativeExit', 'nativeReaped', 'passes', 'failures', 'oracleGood', 'good')}
+              | ({'insetMotion': receipt['insetMotion']} if args.inset_pair else {})
         for mode, receipt in cases.items()
     },
-}, indent=2) + '\n')
+}
+if args.inset_pair:
+    paired_receipt.update(compilerDefines=browser_defines, deploymentTarget=target_version,
+                          insetCasesPassed=all(cases[mode]['good'] for mode in ('inset', 'inset-traced')))
+(pair / 'receipt.json').write_text(json.dumps(paired_receipt, indent=2) + '\n')
 sys.exit(0 if paired_good else 1)

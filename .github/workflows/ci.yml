@@ -19,7 +19,7 @@ on:
       sidebar_diagnostic:
         description: Experimental owned-page sidebar diagnostics; production gates remain unchanged
         type: choice
-        options: [all, insets, motion-pair]
+        options: [all, insets, motion-pair, inset-motion]
         default: all
       motion_geometry:
         description: Collect read-only viewport and compositor geometry during sidebar checks
@@ -727,7 +727,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ${{ fromJSON(inputs.sidebar_diagnostic != 'all' && inputs.sidebar_diagnostic != '' && format('["{0}"]', inputs.sidebar_diagnostic) || '["insets","motion-pair"]') }}
+        mode: ${{ fromJSON(inputs.sidebar_diagnostic != 'all' && inputs.sidebar_diagnostic != '' && format('["{0}"]', inputs.sidebar_diagnostic) || '["insets","motion-pair","inset-motion"]') }}
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
       ALCOVE_MOTION_MARKERS: '1'
@@ -753,6 +753,8 @@ jobs:
           set -o pipefail
           if test "${{ matrix.mode }}" = insets; then
             python3 diagnostics/sidebar-insets-preflight/run.py --output .build/sidebar-insets-preflight 2>&1 | tee .build/sidebar-diagnostic-evidence/native.log
+          elif test "${{ matrix.mode }}" = inset-motion; then
+            python3 scripts/run-sidebar-motion.py --inset-pair 2>&1 | tee .build/sidebar-diagnostic-evidence/native.log
           else
             python3 scripts/run-sidebar-motion.py --paired 2>&1 | tee .build/sidebar-diagnostic-evidence/native.log
           fi
