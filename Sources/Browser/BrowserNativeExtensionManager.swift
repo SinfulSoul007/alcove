@@ -319,8 +319,9 @@ private struct NativeExtensionManagerView:View {
     }
 
     private func permissionControl(_ permission:EngineExtensionRevocablePermission,entry:EngineExtensionCatalogEntry,title:String)->some View {
-        NativeExtensionActionButton(title:title,label:title,identifier:"AlcoveExtensionRevoke-"+permission.rawValue+"-"+entry.id,
-            enabled:model.canRevoke(permission,from:entry),request:{model.revoke(permission,from:entry)}).fixedSize()
+        let enabled=model.canRevoke(permission,from:entry)
+        return NativeExtensionActionButton(title:title,label:title,identifier:"AlcoveExtensionRevoke-"+permission.rawValue+"-"+entry.id,
+            enabled:enabled,request:{model.revoke(permission,from:entry)}).disabled(!enabled).fixedSize()
     }
 }
 
@@ -328,6 +329,13 @@ private struct NativeExtensionManagerView:View {
 private struct NativeExtensionActionButton:NSViewRepresentable {
     let title:String,label:String,identifier:String,enabled:Bool
     let request:()->Void
+
+    final class Button:NSButton {
+        override func accessibilityPerformPress()->Bool {
+            guard isEnabled,window != nil,let action,let target else{return false}
+            return sendAction(action,to:target)
+        }
+    }
     @MainActor final class Coordinator:NSObject {
         var enabled=false
         var request:()->Void
@@ -335,16 +343,21 @@ private struct NativeExtensionActionButton:NSViewRepresentable {
         @objc func open(_ button:NSButton){guard enabled,button.isEnabled else{return};request()}
     }
     func makeCoordinator()->Coordinator{Coordinator(request:request)}
-    func makeNSView(context:Context)->NSButton {
-        let button=NSButton(title:title,target:context.coordinator,action:#selector(Coordinator.open(_:)))
+    func makeNSView(context:Context)->Button {
+        let button=Button(frame:.zero)
+        button.title=title;button.setButtonType(.momentaryPushIn)
+        button.target=context.coordinator;button.action=#selector(Coordinator.open(_:))
         button.bezelStyle = .rounded;button.controlSize = .small
+        button.isEnabled=false;button.setAccessibilityEnabled(false)
         button.setAccessibilityElement(true);button.setAccessibilityRole(.button)
         return button
     }
-    func updateNSView(_ button:NSButton,context:Context){
+    func updateNSView(_ button:Button,context:Context){
+        let enabled=enabled && context.environment.isEnabled
         button.title=title;button.setAccessibilityLabel(label)
         button.identifier=NSUserInterfaceItemIdentifier(identifier);button.setAccessibilityIdentifier(identifier)
-        button.isEnabled=enabled;context.coordinator.enabled=enabled;context.coordinator.request=request
+        button.isEnabled=enabled;button.setAccessibilityEnabled(enabled)
+        context.coordinator.enabled=enabled;context.coordinator.request=request
     }
 }
 

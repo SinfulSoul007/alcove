@@ -247,8 +247,16 @@ import BrowserCore
               privateButton.title=="Remove private access" && privateButton.accessibilityLabel()==privateButton.title &&
               privateButton.accessibilityRole() == .button && privateButton.accessibilityIdentifier()=="AlcoveExtensionRevoke-incognito-"+id,
               "The native manager exposes distinct accessible button roles, labels and identifiers for active grants")
-        let pressed=fileButton.accessibilityPerformPress();access.flush()
-        check(pressed && access.loads==2 && access.mutations==[.revokePermission(id,.fileAccess)] && access.model.catalog==active,
+        let pressed=fileButton.accessibilityPerformPress()
+        check(pressed,"The AppKit accessibility action reports that it delivered the original button action")
+        func accessRouteReady() -> Bool {
+            access.flush()
+            return access.loads==2 && access.mutations==[.revokePermission(id,.fileAccess)] && access.model.catalog==active
+        }
+        try await wait("file access AX route",diagnostics:{
+            "delivered=\(pressed) loads=\(access.loads) mutations=\(access.mutations.count) catalogUnchanged=\(access.model.catalog==active)"
+        }) {accessRouteReady()}
+        check(accessRouteReady(),
               "The native accessibility press uses the captured normal profile and waits for native readback")
         access.deferCatalog=true
         access.mutationReply?(.success(()));access.flush()
@@ -265,12 +273,23 @@ import BrowserCore
         let policyAccess=Fixture(try catalog(available:false,modifiable:false,fileAccess:true,privateAccess:true));policyAccess.start()
         let policyAccessWindow=BrowserNativeExtensionManagerWindow(model:policyAccess.model,sourceWindow:source,closed:{})
         defer{policyAccessWindow.close()};policyAccessWindow.surface()
-        try await wait("policy disables native removal controls") {
-            revocationButton(.fileAccess,in:policyAccessWindow.window)?.isEnabled==false &&
-            revocationButton(.privateAccess,in:policyAccessWindow.window)?.isEnabled==false
+        try await wait("policy removal buttons are present",diagnostics:{
+            let row=policyAccess.model.catalog?.entries.first
+            return "source=\(source.windowNumber) visible=\(source.isVisible) closed=\(policyAccess.model.isClosed) busy=\(policyAccess.model.busy) rows=\(policyAccess.model.catalog?.entries.count ?? -1) file=\(String(describing:row?.fileAccess)) private=\(String(describing:row?.incognito)) mayModify=\(String(describing:row?.mayModify)) \(treeSummary(in:policyAccessWindow.window))"
+        }) {
+            revocationButton(.fileAccess,in:policyAccessWindow.window) != nil &&
+            revocationButton(.privateAccess,in:policyAccessWindow.window) != nil
         }
+        guard let policyFileButton=revocationButton(.fileAccess,in:policyAccessWindow.window),
+              let policyPrivateButton=revocationButton(.privateAccess,in:policyAccessWindow.window) else{throw CocoaError(.userCancelled)}
+        let policyFileNativeEnabled=policyFileButton.isEnabled,policyPrivateNativeEnabled=policyPrivateButton.isEnabled
+        let policyFileAXEnabled=policyFileButton.isAccessibilityEnabled(),policyPrivateAXEnabled=policyPrivateButton.isAccessibilityEnabled()
+        let policyFilePressed=policyFileButton.accessibilityPerformPress(),policyPrivatePressed=policyPrivateButton.accessibilityPerformPress()
         policyAccess.model.revoke(.privateAccess,from:policyAccess.catalog.entries[0]);policyAccess.flush()
-        check(policyAccess.mutations.isEmpty,"A policy-managed active grant is visible and cannot be removed through the application model")
+        print("TRACE: policy removal native=\(policyFileNativeEnabled)/\(policyPrivateNativeEnabled) AX=\(policyFileAXEnabled)/\(policyPrivateAXEnabled) pressed=\(policyFilePressed)/\(policyPrivatePressed) writes=\(policyAccess.mutations.count)")
+        check(!policyFileNativeEnabled && !policyPrivateNativeEnabled && !policyFileAXEnabled && !policyPrivateAXEnabled &&
+              !policyFilePressed && !policyPrivatePressed && policyAccess.mutations.isEmpty,
+              "A policy-managed active grant is visible and cannot be removed through native accessibility or the application model")
         print("Native extension permission and options controls: \(checks) checks, \(failures) failures")
         return failures == 0 ? 0 : 1
     }
