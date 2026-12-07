@@ -1,5 +1,7 @@
 # Native Chromium workflows — December 7, 2026
 
+This records the earlier native-workflow milestone. The [private uBlock checkpoint](2026-12-07-private-chromium-extensions.md) adds pre-website preparation, exact publication/profile ownership and later verification.
+
 Alcove now hosts device selection, address/card-save prompts, casting and
 installed-extension Options in its native interface. This is development source,
 not a release-qualified Chromium download. The public DMG remains WebKit 0.24.
