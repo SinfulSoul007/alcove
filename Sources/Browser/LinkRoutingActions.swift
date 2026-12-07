@@ -14,7 +14,7 @@ enum LinkRoutingError: LocalizedError {
         switch self {
         case .unavailableDestination: return "This route's Space is unavailable. Choose another destination in Link Routing Settings."
         case .contextChanged: return "The preview, route or destination changed. Open the preview again before moving it."
-        case .nativeQuickUnavailable: return "Quick Browse routes are unavailable in this Chromium preview. Choose a normal Space in Link Routing Settings."
+        case .nativeQuickUnavailable: return "Quick Browse destinations are unavailable in this build. Choose a Space in Link Routing Settings."
         }
     }
 }
@@ -30,9 +30,10 @@ extension BrowserStore {
         let catalog = LinkRuleCatalog(preferences.linkRules); linkRuleCatalogCache = catalog; return catalog
     }
     var canEditLinkRules: Bool { !isPrivate && savingEnabled && !isShuttingDown && !profileDataOperationInProgress }
+    var supportsQuickLinkRouting: Bool { pageEngine != .chromium }
     var effectiveDefaultLinkDestination: LinkDestination {
         if isPrivate { return .mostRecentSpace }
-        if pageEngine == .chromium, preferences.linkDefaultDestination == nil { return .mostRecentSpace }
+        if !supportsQuickLinkRouting, preferences.linkDefaultDestination == nil { return .mostRecentSpace }
         return preferences.linkDefaultDestination ?? ((preferences.quickBrowseExternalLinks ?? true) ? .quickBrowse : .mostRecentSpace)
     }
     func requireLinkOpening() throws {
@@ -45,7 +46,18 @@ extension BrowserStore {
         try requireLinkOpening()
         var candidate = makeDocument(); try change(&candidate.preferences); try commitProfileDocument(candidate)
     }
-    func saveLinkRule(_ rule: LinkRule) throws { try persistLinkPreferences { $0.linkRules = try linkRuleCatalog.upserting(rule) } }
+    func saveLinkRule(_ rule: LinkRule) throws {
+        try persistLinkPreferences {
+            let catalog = linkRuleCatalog
+            if !supportsQuickLinkRouting, rule.destination == .quickBrowse {
+                // Let existing Quick Browse rules be disabled without rewriting their condition.
+                guard !rule.enabled, let current = catalog.entries.first(where: { $0.id == rule.id }),
+                      current.destination == .quickBrowse, current.kind == rule.kind, current.pattern == rule.pattern
+                else { throw LinkRoutingError.nativeQuickUnavailable }
+            }
+            $0.linkRules = try catalog.upserting(rule)
+        }
+    }
     func removeLinkRule(_ id: UUID) throws { try persistLinkPreferences { $0.linkRules = linkRuleCatalog.removing(id) } }
     func moveLinkRule(_ id: UUID, by offset: Int) throws {
         guard let index = linkRuleCatalog.entries.firstIndex(where:{$0.id == id}) else { throw LinkRuleError.missingRule }
@@ -54,7 +66,11 @@ extension BrowserStore {
         try persistLinkPreferences { $0.linkRules = try linkRuleCatalog.moving(id,to:position) }
     }
     func setDefaultLinkDestination(_ destination: LinkDestination) throws {
-        try persistLinkPreferences { $0.linkDefaultDestination = destination; $0.quickBrowseExternalLinks = destination == .quickBrowse }
+        try persistLinkPreferences {
+            guard supportsQuickLinkRouting || destination != .quickBrowse else { throw LinkRoutingError.nativeQuickUnavailable }
+            $0.linkDefaultDestination = destination
+            $0.quickBrowseExternalLinks = destination == .quickBrowse
+        }
     }
     func linkDecision(for url: URL, ownerProfileID: UUID? = nil, preferredSpaceID: UUID? = nil, useExternalDefault: Bool = true, explicitDestination: LinkDestination? = nil) throws -> LinkRoutingDecision {
         try requireLinkOpening()

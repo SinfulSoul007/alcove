@@ -123,7 +123,7 @@ import Vision
         panel.window?.orderOut(nil)
 
         var appearance = store.appearance; appearance.animationsEnabled = false; store.appearance = appearance
-        let quiet = mount(OnboardingView(store: store), size: NSSize(width: 760, height: 400))
+        let quiet = mount(OnboardingView(store: store, updates: UpdateController(installedTag: "test")), size: NSSize(width: 760, height: 400))
         let quietImage = try await capture(quiet, "welcome-motion-disabled-compact")
         let quietText = try recognizedText(quietImage)
         check(quietText.contains("Skip setup") && quietText.contains("Continue") && !quietText.contains("Skip intro"),
@@ -132,7 +132,7 @@ import Vision
 
         appearance.animationsEnabled = true; store.appearance = appearance
         let welcomeStarted = ContinuousClock.now
-        let welcome = mount(OnboardingView(store: store), size: NSSize(width: 1060, height: 700))
+        let welcome = mount(OnboardingView(store: store, updates: UpdateController(installedTag: "test")), size: NSSize(width: 1060, height: 700))
         let openingImage = try await capture(welcome, "welcome-opening")
         let openingElapsed = welcomeStarted.duration(to: .now) / .seconds(1)
         // Capture before running OCR so recognition cannot consume playback time.

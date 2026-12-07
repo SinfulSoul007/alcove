@@ -94,7 +94,7 @@ import ApplicationServices
             store.update(id) { $0.title = "A complete guide to Swift concurrency " + suffix; $0.url = "https://docs.example/" + suffix }
             return id
         }
-        let settings = mount(SettingsPanel(store: store), size: NSSize(width: 600, height: 620))
+        let settings = mount(SettingsPanel(store: store, updates: UpdateController(installedTag: "test")), size: NSSize(width: 600, height: 620))
         await settle()
         print("NATIVE_HOST", settings.frame, "modernChildren", settings.accessibilityChildren()?.count ?? 0,
               "compatibilityChildren", (attribute(settings, .children) as? [Any])?.count ?? 0,
@@ -176,7 +176,7 @@ import ApplicationServices
         try FileManager.default.moveItem(at: normal.sessionURL, to: saved)
         let original = try Data(contentsOf: saved)
         try FileManager.default.createDirectory(at: normal.sessionURL, withIntermediateDirectories: false)
-        let failedSettings = mount(SettingsPanel(store: normal), size: NSSize(width: 600, height: 620))
+        let failedSettings = mount(SettingsPanel(store: normal, updates: UpdateController(installedTag: "test")), size: NSSize(width: 600, height: 620))
         await settle(); press(element(toggleID, in: failedSettings)); await settle()
         check(!normal.localTitleTidyEnabled && normal.message != nil, "A Settings write error leaves opt-in off and reports the failure")
         check(try Data(contentsOf: saved) == original, "A failed Settings save preserves the existing encrypted document")

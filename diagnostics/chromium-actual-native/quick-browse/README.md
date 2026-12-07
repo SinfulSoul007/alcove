@@ -2,7 +2,7 @@
 
 This diagnostic builds a separate `AlcoveChromiumQuickDiagnostic.app` with bundle identifier `dev.openbrowser.chromium-derived-quick-diagnostic`. Its entry starts the real derived identity gate, runtime, UI and Chromium services. A temporary metadata vault and diagnostic key isolate two test processes from ordinary browsing data. The fixture calls the actual New Quick menu, verifies a committed loopback page and saved record, closes the last primary, then verifies the same compact page can navigate. The second process presses Resume in the actual Library sheet, verifies reuse of the exact saved row and closes the compact window.
 
-The Recovery candidate is fixture data. `fixtures/recovery.patch.b64` decodes to the exact reviewed patch with SHA-256 `3d306e87e2947a42066f051c8abb01490ab3c7b4c06cf745b87f5f2f277e7d06`. The adjacent map pins all eight preimages and postimages. The build applies it only to private scratch copied from an exact Git commit. The ordinary app entry and package remain separate. The uBlock diagnostic is a separate lane.
+The Recovery candidate is fixture data. `fixtures/recovery.patch.b64` decodes to the exact reviewed patch with SHA-256 `5d867f3c4e23fa62d288c1f63d95787a3e7791fd589c1b728450a77701d11298`. The adjacent map pins all eight preimages and postimages against the reviewed Chromium settings source. The rebase keeps the Library Resume implementation and all seven other recovery files byte-identical. The diagnostic settings also retain the incoming-link restriction. The build applies it only to private scratch copied from an exact Git commit. The ordinary app entry and package remain separate. The uBlock diagnostic is a separate lane.
 
 ## Offline checks
 

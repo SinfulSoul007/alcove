@@ -12,6 +12,7 @@ struct AlcovePortal: Shape {
 }
 struct OnboardingView: View {
     @ObservedObject var store: BrowserStore
+    let updates: UpdateController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var step = 0
     @State private var automaticChecks = false
@@ -147,15 +148,19 @@ struct OnboardingView: View {
             Text("Make yourself at home.").font(.system(size: 30, weight: .medium, design: .rounded))
             TextField("Name your first Space", text: Binding(get: { store.space.name }, set: { store.session.spaces[store.spaceIndex].name = String($0.prefix(60)); store.save() })).textFieldStyle(.roundedBorder)
             Picker("Tab density", selection: Binding(get: { store.appearance.density }, set: { var settings = store.appearance; settings.density = $0; store.appearance = settings })) { ForEach(SidebarDensity.allCases) { Text($0.rawValue.capitalized).tag($0) } }.pickerStyle(.segmented)
-            Toggle("Check for new versions automatically", isOn: $automaticChecks)
-            Text("Alcove checks GitHub at most once a day when this is enabled. Your browsing history is never included. Downloads are installed only when you choose.").font(.caption).opacity(0.6)
+            if updates.updatesEnabled {
+                Toggle("Check for new versions automatically", isOn: $automaticChecks)
+                Text("Alcove checks GitHub at most once a day when this is enabled. Your browsing history is never included. Downloads are installed only when you choose.").font(.caption).opacity(0.6)
+            } else {
+                Text(updates.unavailableReason).font(.caption).opacity(0.6)
+            }
             DefaultBrowserControl()
             HStack(alignment: .top, spacing: 10) { Image(systemName: "keyboard"); Text("⌘T opens the command bar. Shift-click a link to Peek. Drag the sidebar edge to resize it.").font(.system(size: 12)).lineSpacing(4) }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(store.activeTheme.tile, in: RoundedRectangle(cornerRadius: 12))
             Text("This build is an unsigned preview. macOS may restrict downloads until trusted signing is available.").font(.caption).opacity(0.5)
         }.frame(maxWidth: 480).transition(.opacity.combined(with: .offset(x: animates ? 18 : 0)))
     }
     private func finish(saveUpdateChoice: Bool) {
-        if saveUpdateChoice { store.preferences.automaticUpdateChecks = automaticChecks }
+        if saveUpdateChoice && updates.updatesEnabled { store.preferences.automaticUpdateChecks = automaticChecks }
         withAnimation(motion) { store.finishOnboarding() }
     }
 }

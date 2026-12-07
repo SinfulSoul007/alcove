@@ -93,8 +93,46 @@ import BrowserCore
         host.application(NSApp, open: [named]); await settle()
         check(store.session.spaces.first(where: { $0.id == target })?.tabs.contains(where: { $0.url == named.absoluteString }) == true &&
               store.allQuickPages.count == beforeNamedQuick, "Explicit native incoming routes retain their named Space and profile")
+        func rejectsQuickRoute(_ change: () throws -> Void) throws -> Bool {
+            do { try change(); return false }
+            catch LinkRoutingError.nativeQuickUnavailable { return true }
+        }
         let quickRule = LinkRule(pattern: "/quick", destination: .quickBrowse)
-        try store.saveLinkRule(quickRule)
+        let incomingVault = MetadataStore(url: store.sessionURL, key: key)
+        let preferencesBefore = store.preferences
+        let routingBytes = try Data(contentsOf: store.sessionURL)
+        let refusedDefault = try rejectsQuickRoute { try store.setDefaultLinkDestination(.quickBrowse) }
+        let refusedRule = try rejectsQuickRoute { try store.saveLinkRule(quickRule) }
+        let bytesAfterRefusal = try Data(contentsOf: store.sessionURL)
+        check(refusedDefault && refusedRule && store.effectiveDefaultLinkDestination == .mostRecentSpace &&
+              store.preferences.linkDefaultDestination == preferencesBefore.linkDefaultDestination &&
+              store.preferences.quickBrowseExternalLinks == preferencesBefore.quickBrowseExternalLinks &&
+              store.preferences.linkRules == preferencesBefore.linkRules && bytesAfterRefusal == routingBytes,
+              "Native settings reject new Quick Browse defaults and routes before changing preferences or saving")
+
+        // A document saved by an older version can still contain both settings.
+        let disableRule = LinkRule(pattern: "/legacy-disable", destination: .quickBrowse)
+        var previousVersion = store.makeDocument()
+        previousVersion.preferences.linkDefaultDestination = .quickBrowse
+        previousVersion.preferences.quickBrowseExternalLinks = true
+        previousVersion.preferences.linkRules = store.linkRuleCatalog.entries + [quickRule, disableRule]
+        try store.commitProfileDocument(previousVersion)
+        check(store.effectiveDefaultLinkDestination == .quickBrowse && store.linkRuleCatalog.entries.contains(quickRule),
+              "Previously saved Quick Browse settings remain visible for correction")
+        try store.setDefaultLinkDestination(.mostRecentSpace)
+        let savedDefault = try incomingVault.load(BrowserDocument.self)?.preferences
+        check(store.effectiveDefaultLinkDestination == .mostRecentSpace &&
+              savedDefault?.linkDefaultDestination == .mostRecentSpace && savedDefault?.quickBrowseExternalLinks == false,
+              "Changing a legacy Quick Browse default to Most Recent Space persists the repair")
+        var disabled = disableRule; disabled.enabled = false
+        try store.saveLinkRule(disabled)
+        var repurposed = disabled; repurposed.pattern = "/other-quick-match"
+        let refusedEnable = try rejectsQuickRoute { try store.saveLinkRule(disableRule) }
+        let refusedRepurpose = try rejectsQuickRoute { try store.saveLinkRule(repurposed) }
+        let savedRules = try incomingVault.load(BrowserDocument.self)?.preferences.linkRules
+        check(refusedEnable && refusedRepurpose && store.linkRuleCatalog.entries.contains(disabled) &&
+              savedRules?.contains(disabled) == true && savedRules?.contains(quickRule) == true,
+              "A legacy Quick Browse rule can be disabled and saved without permitting reactivation or retargeting")
         let previousTabs = store.session.spaces.flatMap(\.tabs).map(\.id)
         let previousQuick = store.allQuickPages.count
         host.application(NSApp, open: [URL(string: "https://incoming.example/quick")!]); await settle()

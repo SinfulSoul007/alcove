@@ -359,7 +359,7 @@ struct BrowserUI: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.opacity)
                 }
-                if store.onboardingVisible { OnboardingView(store: store).transition(.opacity).zIndex(10) }
+                if store.onboardingVisible { OnboardingView(store: store, updates: updates).transition(.opacity).zIndex(10) }
             }
             .background { theme.surface }.foregroundStyle(theme.ink)
             .frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea()
@@ -377,7 +377,7 @@ struct BrowserUI: View {
                 Group {
                     switch panel {
                     case .library: LibraryPanel(store: store, availableHeight: geometry.size.height - 40)
-                    case .settings: SettingsPanel(store: store, availableHeight: geometry.size.height - 40)
+                    case .settings: SettingsPanel(store: store, updates: updates, availableHeight: geometry.size.height - 40)
                     case .siteSearch: SiteSearchPanel(store: store, availableHeight: geometry.size.height - 40)
                     case .links: LinkRoutingPanel(store: store, availableHeight: geometry.size.height - 40)
                     case .boosts: BoostPanel(store: store, availableHeight: geometry.size.height - 40)

@@ -74,7 +74,7 @@ import ApplicationServices
         store.onboardingVisible = false; store.preferences.suspendTabs = false
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.title = "Alcove connection checks"
-        let settings = NSHostingView(rootView: SettingsPanel(store: store)); settings.safeAreaRegions = []; settings.sizingOptions = []
+        let settings = NSHostingView(rootView: SettingsPanel(store: store, updates: UpdateController(installedTag: "test"))); settings.safeAreaRegions = []; settings.sizingOptions = []
         window.contentView = settings; window.makeKeyAndOrderFront(nil)
         defer { window.contentView = nil; window.close(); store.shutdown(); try? FileManager.default.removeItem(at: root) }
         guard await initializeOwnAX(), await wait({ find("link-routing-settings", in: settings) != nil }) else { throw CocoaError(.featureUnsupported) }

@@ -43,7 +43,7 @@ final class KeyGate: @unchecked Sendable {
             return image
         }
         func firstWelcomeFrame(width: CGFloat = 800, height: CGFloat = 540) throws -> (text: String, image: CGImage) {
-            let image = try firstFrame(of: OnboardingView(store: welcomeStore), width: width, height: height)
+            let image = try firstFrame(of: OnboardingView(store: welcomeStore, updates: UpdateController(installedTag: "test")), width: width, height: height)
             return try (recognizedText(in: image), image)
         }
         let animatedWelcome = try firstWelcomeFrame()

@@ -18,8 +18,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parent
 EXECUTABLE = 'AlcoveChromiumQuickDiagnostic'
 BUNDLE_ID = 'dev.openbrowser.chromium-derived-quick-diagnostic'
-RECOVERY_SHA = '3d306e87e2947a42066f051c8abb01490ab3c7b4c06cf745b87f5f2f277e7d06'
-RECOVERY_MAP_SHA = 'acf6ef31ff683ce087d562bfa1b2b9ffa88f4eae4bca66e19f35dc0a679d0ff1'
+RECOVERY_SHA = '5d867f3c4e23fa62d288c1f63d95787a3e7791fd589c1b728450a77701d11298'
+RECOVERY_MAP_SHA = 'cf5d52377309c8189f8dd22390b93faf30b855a0fb1193bc61ee6d548bc46189'
 LAUNCH_LOCATION_SHA = '0801151e9459a4a96c5ae55407847157bdf08c799864b0200fba472daf767c0b'
 RECOVERY_DATA = ROOT / 'fixtures/recovery.patch.b64'
 RECOVERY_MAP = ROOT / 'fixtures/recovery-source-hashes.json'

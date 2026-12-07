@@ -43,7 +43,7 @@ import BrowserCore
     }
     static func destinationTitle(_ destination: LinkDestination, in store: BrowserStore) -> String {
         switch destination {
-        case .quickBrowse: return "Quick Browse"
+        case .quickBrowse: return store.supportsQuickLinkRouting ? "Quick Browse" : "Quick Browse (unavailable)"
         case .mostRecentSpace: return "Most Recent Space"
         case .space(let id):
             guard let space = store.session.spaces.first(where:{$0.id == id}) else { return "Unavailable Space" }
@@ -79,7 +79,10 @@ import BrowserCore
                             destinations(selection:Binding(get:{store.effectiveDefaultLinkDestination},set:{ value in
                                 do { try store.setDefaultLinkDestination(value); editor.error = nil } catch { editor.error = error.localizedDescription }
                             }))
-                            Text("Quick Browse and Most Recent Space use the remembered account for the hostname. A named Space uses its own profile.").foregroundStyle(.secondary).font(.system(size:11 * scale)).fixedSize(horizontal:false,vertical:true)
+                            Text(store.supportsQuickLinkRouting
+                                 ? "Quick Browse and Most Recent Space use the remembered account for the hostname. A named Space uses its own profile."
+                                 : "Quick Browse is unavailable for links in this build. Change any saved Quick Browse destination to a Space to open those links.")
+                                .foregroundStyle(.secondary).font(.system(size:11 * scale)).fixedSize(horizontal:false,vertical:true)
                         }.padding(8)
                     }.disabled(!store.canEditLinkRules)
                     VStack(alignment:.leading,spacing:10) {
@@ -111,7 +114,9 @@ import BrowserCore
     }
     private func destinations(selection: Binding<LinkDestination>) -> some View {
         Picker("Open in",selection:selection) {
-            Text("Quick Browse").tag(LinkDestination.quickBrowse)
+            if store.supportsQuickLinkRouting || selection.wrappedValue == .quickBrowse {
+                Text(Self.destinationTitle(.quickBrowse,in:store)).tag(LinkDestination.quickBrowse)
+            }
             Text("Most Recent Space").tag(LinkDestination.mostRecentSpace)
             ForEach(store.session.spaces) { space in Text(Self.destinationTitle(.space(space.id),in:store)).tag(LinkDestination.space(space.id)) }
             if case .space(let id) = selection.wrappedValue, !store.session.spaces.contains(where:{$0.id == id}) { Text("Unavailable Space").tag(LinkDestination.space(id)) }
@@ -120,7 +125,9 @@ import BrowserCore
     private func routeRow(_ rule: LinkRule, index: Int) -> some View {
         VStack(alignment:.leading,spacing:8) {
             HStack(spacing:10) {
-                Toggle("Enable route \(rule.pattern)",isOn:Binding(get:{rule.enabled},set:{ enabled in var value = rule; value.enabled = enabled; perform { try store.saveLinkRule(value) } })).labelsHidden().toggleStyle(.switch)
+                Toggle("Enable route \(rule.pattern)",isOn:Binding(get:{rule.enabled},set:{ enabled in var value = rule; value.enabled = enabled; perform { try store.saveLinkRule(value) } }))
+                    .labelsHidden().toggleStyle(.switch)
+                    .disabled(!rule.enabled && rule.destination == .quickBrowse && !store.supportsQuickLinkRouting)
                 Text(rule.kind == .contains ? "Contains" : "Equals").foregroundStyle(.secondary); Spacer()
                 Button("Edit") { editor.edit(rule) }
                 Button { perform { try store.moveLinkRule(rule.id,by:-1) } } label: { Image(systemName:"arrow.up") }.disabled(index == 0).help("Move route up")

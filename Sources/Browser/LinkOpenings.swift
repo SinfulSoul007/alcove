@@ -42,7 +42,7 @@ extension BrowserStore {
         guard !isPrivate else { throw BrowserWindowOwnerError.privateDispatch }
         let decision = try linkDecision(for:url)
         if case .quick(let profile) = decision.destination {
-            guard pageEngine != .chromium else { throw LinkRoutingError.nativeQuickUnavailable }
+            guard supportsQuickLinkRouting else { throw LinkRoutingError.nativeQuickUnavailable }
             return .quick(try openQuickPage(url:url,profileID:profile))
         }
         var candidate = makeDocument()
@@ -77,7 +77,7 @@ extension BrowserStore {
         }
         guard QuickBrowseRouting.host(for: url) != nil else { throw QuickBrowseError.missing }
         let decision = try linkDecision(for:url,ownerProfileID:owner,preferredSpaceID:tab.archivedSpaceID,useExternalDefault:false)
-        if case .quick = decision.destination, pageEngine == .chromium { throw LinkRoutingError.nativeQuickUnavailable }
+        if case .quick = decision.destination, !supportsQuickLinkRouting { throw LinkRoutingError.nativeQuickUnavailable }
         records.archive.remove(at:position); candidate.setLibrary(records,for:owner)
         tab.id = UUID(); tab.lastAccessed = Date(); tab.pinned = false; tab.favorite = nil; tab.folder = nil; tab.homeURL = nil; tab.pinnedTitle = nil; tab.originalPinnedTitle = nil; tab.archiveSource = nil; tab.archivedSpaceID = nil
         if case .quick(let target) = decision.destination {

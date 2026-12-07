@@ -164,6 +164,7 @@ struct LibraryPanel: View {
 
 struct SettingsPanel: View {
     @ObservedObject var store: BrowserStore
+    let updates: UpdateController
     var availableHeight: Double = 620
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -220,13 +221,18 @@ struct SettingsPanel: View {
             }.disabled(store.isPrivate || !store.savingEnabled)
             GroupBox("Quick Browse") {
                 VStack(alignment: .leading, spacing: 12) {
-                    Toggle("Open links from other apps in compact windows", isOn: Binding(get: { store.effectiveDefaultLinkDestination == .quickBrowse }, set: { value in do { try store.setDefaultLinkDestination(value ? .quickBrowse : .mostRecentSpace) } catch { store.message = error.localizedDescription } }))
-                        .disabled(!store.canEditLinkRules)
-                    Text("Uses your normal profile or the profile remembered for that exact hostname. Select Alcove as your default web browser in macOS to receive other apps’ web links.").font(.caption).foregroundStyle(.secondary)
-                    Picker("Auto-archive inactive quick pages", selection: Binding(get: { let value = store.preferences.quickBrowseArchiveHours ?? 6; return [0, 6, 12, 24].contains(value) ? value : 6 }, set: { store.preferences.quickBrowseArchiveHours = $0; store.save() })) {
-                        Text("Off").tag(0); Text("After 6 hours").tag(6); Text("After 12 hours").tag(12); Text("After 24 hours").tag(24)
+                    if store.supportsQuickLinkRouting {
+                        Toggle("Open links from other apps in compact windows", isOn: Binding(get: { store.effectiveDefaultLinkDestination == .quickBrowse }, set: { value in do { try store.setDefaultLinkDestination(value ? .quickBrowse : .mostRecentSpace) } catch { store.message = error.localizedDescription } }))
+                            .disabled(!store.canEditLinkRules)
+                        Text("Uses your normal profile or the profile remembered for that exact hostname. Select Alcove as your default web browser in macOS to receive other apps’ web links.").font(.caption).foregroundStyle(.secondary)
+                        Picker("Auto-archive inactive quick pages", selection: Binding(get: { let value = store.preferences.quickBrowseArchiveHours ?? 6; return [0, 6, 12, 24].contains(value) ? value : 6 }, set: { store.preferences.quickBrowseArchiveHours = $0; store.save() })) {
+                            Text("Off").tag(0); Text("After 6 hours").tag(6); Text("After 12 hours").tag(12); Text("After 24 hours").tag(24)
+                        }
+                        Text("Keeps focused or loading pages, active playback/capture and open dialogs. Archiving closes the live page and can discard unsaved forms. Restore it from Library → Archive → Quick Browse, or choose Off to keep pages open.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("Quick Browse is unavailable for links in this build. Choose a Space in Link Routing.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("Keeps focused or loading pages, active playback/capture and open dialogs. Archiving closes the live page and can discard unsaved forms. Restore it from Library → Archive → Quick Browse, or choose Off to keep pages open.").font(.caption).foregroundStyle(.secondary)
                     if !store.isPrivate, let choices = store.preferences.quickDomainChoices, !choices.isEmpty {
                         Divider()
                         Text("Remembered profiles").font(.system(size: 12, weight: .medium))
@@ -244,8 +250,12 @@ struct SettingsPanel: View {
             }.disabled(!store.canModifyLocalMetadata)
             GroupBox("Updates") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Check for updates automatically", isOn: Binding(get: { store.preferences.automaticUpdateChecks ?? false }, set: { store.setAutomaticUpdateChecks($0) }))
-                    Text("When enabled, Alcove contacts GitHub at most once a day. Browsing history is never sent, and installers are opened only when you choose.").font(.caption).foregroundStyle(.secondary)
+                    if updates.updatesEnabled {
+                        Toggle("Check for updates automatically", isOn: Binding(get: { store.preferences.automaticUpdateChecks ?? false }, set: { store.setAutomaticUpdateChecks($0) }))
+                        Text("When enabled, Alcove contacts GitHub at most once a day. Browsing history is never sent, and installers are opened only when you choose.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text(updates.unavailableReason).font(.caption).foregroundStyle(.secondary)
+                    }
                 }.padding(8)
             }.disabled(store.isPrivate || !store.savingEnabled)
             Text("Unsigned preview · Not notarized by Apple · Security review and broader compatibility testing remain in progress.").font(.caption).foregroundStyle(.secondary)

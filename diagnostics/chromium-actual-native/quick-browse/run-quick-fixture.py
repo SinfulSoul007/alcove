@@ -19,7 +19,7 @@ import time
 HERE = Path(__file__).resolve().parent
 EXECUTABLE = 'AlcoveChromiumQuickDiagnostic'
 BUNDLE_ID = 'dev.openbrowser.chromium-derived-quick-diagnostic'
-RECOVERY_SHA = '3d306e87e2947a42066f051c8abb01490ab3c7b4c06cf745b87f5f2f277e7d06'
+RECOVERY_SHA = '5d867f3c4e23fa62d288c1f63d95787a3e7791fd589c1b728450a77701d11298'
 PHASE_TIMEOUT = 135
 
 
