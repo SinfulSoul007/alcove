@@ -115,6 +115,12 @@ class EngineSourceChecks(unittest.TestCase):
             original, io.BytesIO(), 302, 'redirect', {'Location': 'https://example.test/redirected'},
             'https://example.test/redirected'))
 
+    def test_identity_implementation_is_a_patch_output_and_never_a_fetch(self):
+        lock = self.verifier.validate_lock(json.loads((ROOT / 'engine/alcove/source-lock.json').read_text()))
+        self.assertEqual(len(lock['sources']), 19)
+        self.assertNotIn(self.verifier.IDENTITY_SOURCE, lock['sources'])
+        self.assertIn(self.verifier.IDENTITY_SOURCE, lock['patches'][self.verifier.IDENTITY_PATCH]['postimages'])
+
     def test_current_committed_preview_manifest_digest_detects_mutation(self):
         lock = self.verifier.validate_lock(json.loads((ROOT / 'engine/alcove/source-lock.json').read_text()))
         data = (ROOT / 'scripts/chromium-preview-inputs.json').read_bytes()

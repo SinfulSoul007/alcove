@@ -6,6 +6,7 @@ These source deltas target Ardia `4a1798f6c0b6fed46834c88ca51e9c8c278074c2` with
 | --- | --- |
 | [Alcove Safe Storage](patches/alcove-safe-storage-namespace.patch) | Give Alcove’s macOS engine the `Alcove Safe Storage` service and `Alcove` account. Keep the protected Keychain lookup, no-reset behavior, one-key provider and tracked-preference policy. Match the recovery text to the new item. |
 | [Extension grant eligibility](patches/extension-grant-eligibility.patch) | Export Chromium’s file URL and private-access eligibility as `fileAccessAvailable` and `incognitoAccessAvailable`. The existing active-state fields and configure behavior stay in place. |
+| [Pre-start engine identity](patches/pre-start-engine-identity.patch) | Add the public macOS C query `ac_engine_read_identity_v1` and derive its product and storage constants from the same build header as the Keychain namespace. The query uses compile-time data and can run before browser startup. |
 
 Eligibility describes Chromium’s applicable controls. Future grant UI must still require user consent, current modifiable policy and exact profile authority. The current app continues to support its existing behavior until a matching engine and decoder are available. [Pinned Ardia catalogue](https://github.com/ardia-browser/ardia/blob/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/engine/chromium/src/chrome/browser/ardia/ac_extensions.cc) · [Chromium eligibility calculation](https://chromium.googlesource.com/chromium/src/+/refs/tags/158.0.8127.88/chrome/browser/extensions/api/developer_private/extension_info_generator.cc#708)
 
@@ -17,7 +18,7 @@ Run from the repository root with Git and Python 3.9 or newer on macOS or Linux.
 python3 scripts/check-engine-source.py --source-tree /path/to/pinned/ardia
 ```
 
-If you do not have the source tree, opt in to fetching the 15 exact public Git blobs. This mode honors configured anonymous proxies, rejects redirects, and bounds each response and the overall fetch. It sends no account credentials or authorization headers.
+The explicit fetch mode reads the 19 exact public Git blobs. This mode honors configured anonymous proxies, rejects redirects, and bounds each response and the overall fetch. It sends no account credentials or authorization headers.
 
 ```sh
 python3 scripts/check-engine-source.py --fetch
@@ -25,7 +26,7 @@ python3 scripts/check-engine-source.py --fetch
 
 Either mode accepts `--engine-inputs /path/to/current/preview-inputs-cache` to verify all eight already-downloaded preview files. Without that flag, the committed preview manifest’s locked SHA-256 is still checked.
 
-The verifier checks source sizes, Git blob SHA-1 and SHA-256, then copies the authenticated inputs into a temporary tree. It checks and applies both patches, checks their reviewed postimages and source contracts, and reverses them exactly. The source tree and preview cache are read-only. Use a `TMPDIR` outside the repository and the supplied source/cache directories. [Source and patch lock](source-lock.json) · [Current preview input manifest](../../scripts/chromium-preview-inputs.json)
+The verifier checks source sizes, Git blob SHA-1 and SHA-256, then copies the authenticated inputs into a temporary tree. It checks and applies the three patches, checks their reviewed postimages and source contracts, and reverses them exactly. The source tree and preview cache are read-only. Use a `TMPDIR` outside the repository and the supplied source/cache directories. [Source and patch lock](source-lock.json) · [Current preview input manifest](../../scripts/chromium-preview-inputs.json)
 
 To run the verifier’s input boundary regressions offline:
 
@@ -41,7 +42,7 @@ A new framework requires the full pinned Chromium tree and synced dependencies, 
 
 For a future build, apply these deltas in an isolated derived checkout, reproduce the post-Helium base, apply and check the ordered source series, generate the release GN configuration and build `chrome_framework`. The pinned `scripts/agent/engine-build` is the incremental entry point after preparing the tree. Record the derived engine key, framework and matching SDK/source digests separately from the current preview inputs. [Pinned build entry point](https://github.com/ardia-browser/ardia/blob/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/scripts/agent/engine-build)
 
-Use a fresh Alcove-only engine profile root and verify the engine product and storage namespace before opening that root. The new Keychain item cannot decrypt older Ardia data. Preserve older engine roots and the separate Alcove metadata store. The [pre-profile identity plan](identity-plan.md) covers old-framework rejection, the new storage boundary and rollback. The identity export, matching host integration and native qualification are prerequisites for a new shipping pin.
+Use a fresh Alcove-only engine profile root and verify the engine product and storage namespace before opening that root. The new Keychain item cannot decrypt older Ardia data. Preserve older engine roots and the separate Alcove metadata store. The [pre-profile identity plan](identity-plan.md) covers old-framework rejection, the new storage boundary and rollback. A real framework build and export verification, matching host integration, and native qualification are prerequisites for a new shipping pin.
 
 ## Source and support
 

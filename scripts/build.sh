@@ -27,6 +27,22 @@ FLAGS=(-sdk "$SDK" -module-cache-path "$PWD/.build/cache" -target "$ARCH-apple-m
 if [[ "${1:-}" == "test" || "${1:-}" == *-test ]]; then
     FLAGS+=(-whole-module-optimization -Onone)
 fi
+run_engine_derived_identity_checks() (
+    umask 077
+    mkdir -p "$MANUAL"
+    local identity_scratch
+    identity_scratch="$(mktemp -d "$MANUAL/engine-derived-identity.XXXXXX")"
+    trap 'rm -rf -- "$identity_scratch"' EXIT
+
+    # Compile just the Foundation and Darwin model, without the browser module.
+    command xcrun swiftc -sdk "$SDK" -target "$ARCH-apple-macosx14.0" \
+        -module-cache-path "$identity_scratch/cache" -O -parse-as-library -warnings-as-errors \
+        Sources/BrowserCore/EngineProfiles.swift Sources/BrowserCore/EngineLaunch.swift \
+        Sources/BrowserCore/EngineDerivedIdentity.swift Sources/BrowserCore/EngineDerivedProfileDirectory.swift \
+        scripts/EngineDerivedIdentityChecks.swift -o "$identity_scratch/checks"
+    ALCOVE_IDENTITY_TEST_SCRATCH="$identity_scratch" "$identity_scratch/checks"
+)
+if [[ "${1:-}" == "engine-derived-identity-test" ]]; then run_engine_derived_identity_checks; exit; fi
 mkdir -p "$MANUAL" "$OUT/Contents/MacOS"
 python3 scripts/refresh-website-protection.py --verify Resources/WebsiteProtection
 mkdir -p "$MANUAL/ReaderAssets"
@@ -253,6 +269,7 @@ if [[ "${1:-}" == "chromium-policy-test" ]]; then
     run_chromium_update_controller_checks 2>&1 | tee "$evidence/update-controller.log"
     run_update_publisher_product_checks 2>&1 | tee "$evidence/update-publisher.log"
     run_legacy_update_checks 2>&1 | tee "$evidence/update-legacy.log"
+    run_engine_derived_identity_checks 2>&1 | tee "$evidence/engine-derived-identity.log"
     exit
 fi
 if [[ "${1:-}" == "native-extension-crx-ui-test" ]]; then

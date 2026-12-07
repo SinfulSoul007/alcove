@@ -3,6 +3,11 @@ import AppKit
 import ArdiaCore
 import BrowserCore
 
+enum ChromiumPreviewEngineStorage {
+    case retainedArdiaPreview
+    case alcoveDerivedV1
+}
+
 enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyInitialized, missingEngine, unavailable }
 
 @MainActor protocol ChromiumApplicationRunLoopObserving: AnyObject {
@@ -18,6 +23,7 @@ enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyIn
     let application: Application
     let extensionConsentOwners=EngineExtensionProfileConsentOwners<ArdiaCoreProfile,NSWindow>()
     private let makeEvents: EventsFactory
+    private let engineStorage: ChromiumPreviewEngineStorage
     private var events: (any ArdiaCoreEngineDelegate)?
     private weak var engine: ArdiaCoreEngine?
     private var inRunLoop = false
@@ -26,14 +32,28 @@ enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyIn
     private(set) var startupFailure: Error?
     private(set) var lastExitCode: Int32?
 
-    init(arguments: [String], dataRoot: URL, makeEvents: @escaping EventsFactory) throws {
+    init(arguments: [String], dataRoot: URL, engineStorage: ChromiumPreviewEngineStorage = .retainedArdiaPreview,
+         makeEvents: @escaping EventsFactory) throws {
         launch = try EngineLaunchPlan(arguments: arguments, dataRoot: dataRoot)
-        application = try Application(root: launch.dataRoot); self.makeEvents = makeEvents
+        application = try Application(root: launch.dataRoot)
+        self.engineStorage = engineStorage; self.makeEvents = makeEvents
         super.init()
     }
     func run() throws -> Int32 {
         guard !Self.entered, !inRunLoop, application.phase == .idle else { throw ChromiumApplicationError.alreadyEntered }
         guard NSApp == nil else { throw ChromiumApplicationError.applicationAlreadyInitialized }
+        let directoryLease: EngineDerivedProfileLease?
+        switch engineStorage {
+        case .retainedArdiaPreview:
+            directoryLease = nil
+        case .alcoveDerivedV1:
+            directoryLease = try EngineDerivedStartupGate.prepare(launch: launch,
+                verifyIdentity: { try ChromiumDerivedEngineIdentity.read() },
+                claimDirectory: { try EngineDerivedProfileDirectory.claim($0, identity: $1) })
+        }
+        // The opt-in gate completes before ownership, primary UI, or Chromium
+        // startup. Keep its descriptor lock for the full native run.
+        defer { withExtendedLifetime(directoryLease) {} }
         try application.begin(role: launch.role)
         defer {
             inRunLoop = false; application.runReturned()
@@ -41,10 +61,11 @@ enum ChromiumApplicationError: Error { case alreadyEntered, applicationAlreadyIn
             engine = nil; events = nil
         }
         if launch.role == .browser {
-            try EngineDataDirectory.prepare(launch.dataRoot)
+            if engineStorage == .retainedArdiaPreview { try EngineDataDirectory.prepare(launch.dataRoot) }
             events = try makeEvents(self)
             guard NSApp == nil else { throw ChromiumApplicationError.applicationAlreadyInitialized }
         }
+        try directoryLease?.verifyCurrentPath()
         Self.entered = true; inRunLoop = true
         let result = launch.withCStringArguments { count, arguments in
             // Both pointer representations have the C pointer ABI. The first

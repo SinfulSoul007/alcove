@@ -53,11 +53,14 @@ public enum EngineDataDirectory {
         let descriptor = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard descriptor >= 0 else { throw EngineLaunchError.unsafeDirectory }
         defer { close(descriptor) }
+        try requirePrivateDescriptor(descriptor, permissions: 0o700)
+    }
+    static func requirePrivateDescriptor(_ descriptor: Int32, permissions: mode_t) throws {
         guard let security = filesec_init() else { throw EngineLaunchError.unsafeDirectory }
         defer { filesec_free(security) }
         var metadata = stat()
         guard fstatx_np(descriptor, &metadata, security) == 0,
-              metadata.st_uid == geteuid(), metadata.st_mode & 0o777 == 0o700 else { throw EngineLaunchError.unsafeDirectory }
+              metadata.st_uid == geteuid(), metadata.st_mode & 0o777 == permissions else { throw EngineLaunchError.unsafeDirectory }
         // Querying the successful stat distinguishes an absent ACL from a
         // failed path/ACL read. acl_get_file returns ENOENT for both cases.
         var hasACL: Int32 = 0

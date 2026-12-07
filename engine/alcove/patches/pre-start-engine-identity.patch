@@ -1,0 +1,172 @@
+diff --git a/engine/patches/chromium-safe-storage-name.patch b/engine/patches/chromium-safe-storage-name.patch
+--- a/engine/patches/chromium-safe-storage-name.patch
++++ b/engine/patches/chromium-safe-storage-name.patch
+@@ -1,15 +1,62 @@
++diff --git a/components/os_crypt/common/BUILD.gn b/components/os_crypt/common/BUILD.gn
++--- a/components/os_crypt/common/BUILD.gn
+++++ b/components/os_crypt/common/BUILD.gn
++@@ -19,2 +19,7 @@
++ if (is_apple) {
+++  source_set("alcove_safe_storage_namespace") {
+++    sources = [ "alcove_safe_storage_namespace.h" ]
+++    public_deps = [ "//build:branding_buildflags" ]
+++  }
+++
++   source_set("keychain_password_mac") {
++@@ -25,2 +30,3 @@
++     deps = [
+++      ":alcove_safe_storage_namespace",
++       "//base",
++diff --git a/components/os_crypt/common/alcove_safe_storage_namespace.h b/components/os_crypt/common/alcove_safe_storage_namespace.h
++new file mode 100644
++--- /dev/null
+++++ b/components/os_crypt/common/alcove_safe_storage_namespace.h
++@@ -0,0 +1,23 @@
+++// Copyright 2026 Alcove contributors.
+++// Use of this source code is governed by a BSD-style license that can be
+++// found in the LICENSE file.
+++
+++#ifndef COMPONENTS_OS_CRYPT_COMMON_ALCOVE_SAFE_STORAGE_NAMESPACE_H_
+++#define COMPONENTS_OS_CRYPT_COMMON_ALCOVE_SAFE_STORAGE_NAMESPACE_H_
+++
+++#include <stdint.h>
+++
+++#include "build/branding_buildflags.h"
+++
+++#if !BUILDFLAG(GOOGLE_CHROME_BRANDING) && \
+++    defined(ALLOW_RUNTIME_CONFIGURABLE_KEY_STORAGE)
+++#error "The Alcove storage identity requires fixed Keychain namespace names"
+++#endif
+++
+++#define ALCOVE_SAFE_STORAGE_SERVICE "Alcove Safe Storage"
+++#define ALCOVE_SAFE_STORAGE_ACCOUNT "Alcove"
+++#define ALCOVE_ENGINE_PRODUCT_ID UINT32_C(0x414C4356)
+++#define ALCOVE_MAC_STORAGE_NAMESPACE UINT32_C(0x4D4B5331)
+++#define ALCOVE_MAC_PROFILE_SCHEMA UINT32_C(1)
+++
+++#endif  // COMPONENTS_OS_CRYPT_COMMON_ALCOVE_SAFE_STORAGE_NAMESPACE_H_
+ diff --git a/components/os_crypt/common/keychain_password_mac.mm b/components/os_crypt/common/keychain_password_mac.mm
+ --- a/components/os_crypt/common/keychain_password_mac.mm
+ +++ b/components/os_crypt/common/keychain_password_mac.mm
+-@@ -38,8 +38,9 @@
++@@ -17,2 +17,3 @@
++ #include "build/branding_buildflags.h"
+++#include "components/os_crypt/common/alcove_safe_storage_namespace.h"
++ #include "crypto/apple/keychain_v2.h"
++@@ -35,8 +36,9 @@
+  const char kDefaultServiceName[] = "Chrome Safe Storage";
+  const char kDefaultAccountName[] = "Chrome";
+  #else
+ -const char kDefaultServiceName[] = "Chromium Safe Storage";
+ -const char kDefaultAccountName[] = "Chromium";
+-+// Alcove uses a distinct Safe Storage item for its own profiles.
+-+const char kDefaultServiceName[] = "Alcove Safe Storage";
+-+const char kDefaultAccountName[] = "Alcove";
+++// These values are shared with the Alcove pre-start identity query.
+++const char kDefaultServiceName[] = ALCOVE_SAFE_STORAGE_SERVICE;
+++const char kDefaultAccountName[] = ALCOVE_SAFE_STORAGE_ACCOUNT;
+  #endif
+  
+  // These values are persisted to logs. Entries should not be renumbered and
+diff --git a/engine/chromium/src/chrome/browser/ardia/BUILD.gn b/engine/chromium/src/chrome/browser/ardia/BUILD.gn
+--- a/engine/chromium/src/chrome/browser/ardia/BUILD.gn
++++ b/engine/chromium/src/chrome/browser/ardia/BUILD.gn
+@@ -76,6 +76,7 @@
+ 
+ if (is_mac) {
+   ardia_sources += [
++    "ac_engine_identity.cc",
+     "ac_external_apps.h",
+     "ac_external_apps.mm",
+     "ac_reauth.cc",
+@@ -233,6 +234,11 @@
+   }
+ 
+   if (is_mac) {
++    deps += [
++      "//build:branding_buildflags",
++      "//components/os_crypt/common:alcove_safe_storage_namespace",
++    ]
++
+     frameworks = [ "QuartzCore.framework" ]
+ 
+     frameworks += [
+diff --git a/engine/chromium/src/chrome/browser/ardia/ac_engine_identity.cc b/engine/chromium/src/chrome/browser/ardia/ac_engine_identity.cc
+new file mode 100644
+--- /dev/null
++++ b/engine/chromium/src/chrome/browser/ardia/ac_engine_identity.cc
+@@ -0,0 +1,32 @@
++// Copyright 2026 Alcove contributors. Apache-2.0.
++
++#include "chrome/browser/ardia/public/ac_engine.h"
++
++#include <cstring>
++
++#include "build/branding_buildflags.h"
++#include "components/os_crypt/common/alcove_safe_storage_namespace.h"
++
++static_assert(sizeof(ac_engine_identity_v1_t) == 24);
++
++extern "C" AC_ENGINE_EXPORT int32_t ac_engine_read_identity_v1(
++    void* output,
++    uint32_t output_size) {
++  if (!output || output_size != sizeof(ac_engine_identity_v1_t)) {
++    return AC_ENGINE_IDENTITY_V1_BAD_OUTPUT;
++  }
++#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
++  return AC_ENGINE_IDENTITY_V1_UNSUPPORTED;
++#else
++  constexpr ac_engine_identity_v1_t identity = {
++      .struct_size = sizeof(ac_engine_identity_v1_t),
++      .abi_version = 1,
++      .product_id = ALCOVE_ENGINE_PRODUCT_ID,
++      .storage_namespace = ALCOVE_MAC_STORAGE_NAMESPACE,
++      .profile_schema = ALCOVE_MAC_PROFILE_SCHEMA,
++      .reserved = 0,
++  };
++  std::memcpy(output, &identity, sizeof(identity));
++  return AC_ENGINE_IDENTITY_V1_OK;
++#endif
++}
+diff --git a/engine/chromium/src/chrome/browser/ardia/public/ac_engine.h b/engine/chromium/src/chrome/browser/ardia/public/ac_engine.h
+--- a/engine/chromium/src/chrome/browser/ardia/public/ac_engine.h
++++ b/engine/chromium/src/chrome/browser/ardia/public/ac_engine.h
+@@ -2,6 +2,8 @@
+ 
+ #ifndef CHROME_BROWSER_ARDIA_PUBLIC_AC_ENGINE_H_
+ #define CHROME_BROWSER_ARDIA_PUBLIC_AC_ENGINE_H_
++
++#include <stdint.h>
+ 
+ #ifdef __cplusplus
+ extern "C" {
+@@ -35,6 +37,29 @@
+ AC_ENGINE_EXPORT void ac_engine_set_event_sink(ac_engine_event_t sink,
+                                                void* context);
+ 
++#if defined(__APPLE__)
++// The version 1 record contains six native-endian uint32_t fields.
++typedef struct {
++  uint32_t struct_size;
++  uint32_t abi_version;
++  uint32_t product_id;
++  uint32_t storage_namespace;
++  uint32_t profile_schema;
++  uint32_t reserved;
++} ac_engine_identity_v1_t;
++
++enum {
++  AC_ENGINE_IDENTITY_V1_OK = 0,
++  AC_ENGINE_IDENTITY_V1_BAD_OUTPUT = 1,
++  AC_ENGINE_IDENTITY_V1_UNSUPPORTED = 2,
++};
++
++// May be called before the browser starts. On success writes exactly 24 bytes
++// to the caller's writable output. Every nonzero result leaves output intact.
++AC_ENGINE_EXPORT int32_t ac_engine_read_identity_v1(void* output,
++                                                   uint32_t output_size);
++#endif
++
+ #ifdef __cplusplus
+ }
+ #endif

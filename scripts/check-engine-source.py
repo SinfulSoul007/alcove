@@ -27,7 +27,14 @@ CORE = 'engine/ardiacore/src/ardia/core/'
 SERIES = 'engine/patches/series'
 NAME = 'engine/patches/chromium-safe-storage-name.patch'
 RECOVERY = CORE + 'ac_safe_storage.mm'
-EXTENSIONS = 'engine/chromium/src/chrome/browser/ardia/ac_extensions.cc'
+BRIDGE = 'engine/chromium/src/chrome/browser/ardia/'
+EXTENSIONS = BRIDGE + 'ac_extensions.cc'
+IDENTITY_PATCH = 'pre-start-engine-identity.patch'
+IDENTITY_SOURCE = BRIDGE + 'ac_engine_identity.cc'
+BRIDGE_BUILD = BRIDGE + 'BUILD.gn'
+PUBLIC_HEADER = BRIDGE + 'public/ac_engine.h'
+EXPORT_LIST = BRIDGE + 'ac_engine.exports'
+FRAMEWORK_LAYER = 'engine/patches/chromium-ardia-layer.patch'
 STORAGE_POLICIES = {
     'engine/patches/chromium-safe-storage-no-silent-reset.patch',
     'engine/patches/chromium-safe-storage-one-key-for-every-data-dir.patch',
@@ -36,12 +43,13 @@ STORAGE_POLICIES = {
 PATCH_PATHS = {
     'alcove-safe-storage-namespace.patch': {NAME, RECOVERY, SERIES, 'docs/engine-build.md'},
     'extension-grant-eligibility.patch': {EXTENSIONS},
+    IDENTITY_PATCH: {NAME, BRIDGE_BUILD, IDENTITY_SOURCE, PUBLIC_HEADER},
 }
 SOURCE_PATHS = set().union(*PATCH_PATHS.values(), STORAGE_POLICIES, {
     'engine/patches/series.py', 'engine/chromium/apply.sh', 'engine/engine-key.py',
     CORE + 'ac_safe_storage.h', CORE + 'ac_password_prompt.h', CORE + 'ac_password_prompt.mm',
-    'scripts/agent/engine-build',
-})
+    'scripts/agent/engine-build', EXPORT_LIST, FRAMEWORK_LAYER,
+}) - {IDENTITY_SOURCE}
 
 
 def require(condition, message):
@@ -114,17 +122,17 @@ def validate_lock(lock):
             and lock.get('chromiumVersion') == CHROMIUM, 'Wrong engine source lock version')
     require(hex_digest(lock.get('previewInputManifestSHA256'), 64), 'Wrong app pin manifest digest')
     sources = lock.get('sources')
-    require(isinstance(sources, dict) and set(sources) == SOURCE_PATHS and len(sources) == 15,
-            'Expected the 15 locked Ardia sources')
+    require(isinstance(sources, dict) and set(sources) == SOURCE_PATHS and len(sources) == 19,
+            'Expected the 19 locked Ardia sources')
     for name, record in sources.items():
         path_parts(name)
         require(isinstance(record, dict) and record.get('source') == PUBLIC_SOURCE + name
                 and type(record.get('size')) is int and 0 < record['size'] <= 200_000
                 and hex_digest(record.get('gitBlob'), 40) and hex_digest(record.get('sha256'), 64),
                 f'Invalid Ardia source lock for {name}')
-    require(sum(record['size'] for record in sources.values()) <= 320_000, 'Locked source total exceeds its budget')
+    require(sum(record['size'] for record in sources.values()) <= 330_000, 'Locked source total exceeds its budget')
     patches = lock.get('patches')
-    require(isinstance(patches, dict) and set(patches) == set(PATCH_PATHS), 'Wrong engine patch list')
+    require(isinstance(patches, dict) and list(patches) == list(PATCH_PATHS), 'Wrong engine patch list or order')
     for name, record in patches.items():
         require(isinstance(record, dict) and type(record.get('bytes')) is int and 0 < record['bytes'] <= 24_000
                 and hex_digest(record.get('sha256'), 64) and isinstance(record.get('postimages'), dict)
@@ -256,6 +264,32 @@ def source_contracts(before, after):
     require(extension == after[EXTENSIONS], 'Only the two catalogue eligibility fields may change')
 
 
+def identity_contracts(before, after):
+    nested = after[NAME].decode()
+    require('#define ALCOVE_SAFE_STORAGE_SERVICE "Alcove Safe Storage"' in nested
+            and '#define ALCOVE_SAFE_STORAGE_ACCOUNT "Alcove"' in nested
+            and 'kDefaultServiceName[] = ALCOVE_SAFE_STORAGE_SERVICE;' in nested
+            and 'kDefaultAccountName[] = ALCOVE_SAFE_STORAGE_ACCOUNT;' in nested
+            and 'defined(ALLOW_RUNTIME_CONFIGURABLE_KEY_STORAGE)' in nested,
+            'The shared identity names must be used by the fixed unbranded Keychain namespace')
+    require(' const char kDefaultServiceName[] = "Chrome Safe Storage";' in nested
+            and ' const char kDefaultAccountName[] = "Chrome";' in nested
+            and all(before[name] == after[name] for name in STORAGE_POLICIES | {RECOVERY}),
+            'The Google defaults, no-reset policies and recovery must be preserved')
+    source = after[IDENTITY_SOURCE].decode()
+    header = after[PUBLIC_HEADER].decode()
+    require('sizeof(ac_engine_identity_v1_t) == 24' in source
+            and 'ac_engine_read_identity_v1(' in header
+            and 'ALCOVE_ENGINE_PRODUCT_ID' in source and 'ALCOVE_MAC_STORAGE_NAMESPACE' in source
+            and 'ALCOVE_MAC_PROFILE_SCHEMA' in source
+            and 'AC_ENGINE_IDENTITY_V1_UNSUPPORTED' in source,
+            'The public fixed ABI must report the same compiled names and reject branded builds')
+    require(('"ac_engine_identity.cc"' in after[BRIDGE_BUILD].decode())
+            and after[EXPORT_LIST] == b'_ac_*\n'
+            and b'//chrome/browser/ardia:exports' in after[FRAMEWORK_LAYER],
+            'The native framework must retain the existing Mac C export path')
+
+
 def git_apply(tree, patch, *options):
     # Isolate the temporary patch operation from any caller Git repository or config.
     environment = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
@@ -265,13 +299,13 @@ def git_apply(tree, patch, *options):
                    cwd=tree, env=environment, check=True, timeout=30)
 
 
-def snapshot(tree):
+def snapshot(tree, expected):
     found = set()
     for entry in tree.rglob('*'):
         require(not entry.is_symlink(), 'Unexpected link in temporary source staging')
         if entry.is_file():
             found.add(entry.relative_to(tree).as_posix())
-    require(found == SOURCE_PATHS, 'Temporary compiler source file list was changed')
+    require(found == set(expected), 'Temporary compiler source file list was changed')
     return {name: read_bounded(tree, name, 200_000) for name in found}
 
 
@@ -285,6 +319,7 @@ def verify_patches(lock, sources, temp_parent):
             destination.write_bytes(data)
         expected = {name: digest(data) for name, data in sources.items()}
         patches = []
+        applied = sources
         for name, record in lock['patches'].items():
             data = read_bounded(REPO, f'{PACKAGE}/patches/{name}', record['bytes'])
             require(len(data) == record['bytes'] and digest(data) == record['sha256'], f'Locked patch changed: {name}')
@@ -294,21 +329,24 @@ def verify_patches(lock, sources, temp_parent):
             git_apply(tree, patch, '--check')
             git_apply(tree, patch)
             expected.update(record['postimages'])
-            applied = snapshot(tree)
+            before_identity = applied
+            applied = snapshot(tree, expected)
             require({name: digest(data) for name, data in applied.items()} == expected,
                     'Applied patch postimages differ from the reviewed source lock')
-        source_contracts(sources, applied)
+            if name == IDENTITY_PATCH:
+                source_contracts(sources, before_identity)
+                identity_contracts(before_identity, applied)
         for patch in reversed(patches):
             git_apply(tree, patch, '--reverse', '--check')
             git_apply(tree, patch, '--reverse')
-        require(snapshot(tree) == sources, 'Reverse application did not restore the exact upstream bytes')
+        require(snapshot(tree, sources) == sources, 'Reverse application did not restore the exact upstream bytes')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--source-tree', type=Path, help='Read locked files from an exact Ardia source checkout offline')
-    mode.add_argument('--fetch', action='store_true', help='Fetch only the 15 locked public Ardia files over HTTPS')
+    mode.add_argument('--fetch', action='store_true', help='Fetch only the 19 locked public Ardia files over HTTPS')
     parser.add_argument('--engine-inputs', type=Path, help='Also verify an existing directory of eight preview inputs')
     args = parser.parse_args()
     try:

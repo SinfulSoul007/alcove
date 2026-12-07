@@ -8,8 +8,20 @@ let status: Int32 = MainActor.assumeIsolated {
         guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
             throw ChromiumPreviewConfigurationError.unavailableApplicationSupport
         }
+#if ALCOVE_DERIVED_ENGINE_IDENTITY
+        let storage = ChromiumPreviewEngineStorage.alcoveDerivedV1
+        let productRoot = support.appendingPathComponent(EngineDerivedIdentity.productDirectory, isDirectory: true)
+        let engineRoot = productRoot.appendingPathComponent(EngineDerivedIdentity.namespaceDirectory, isDirectory: true)
+            .appendingPathComponent("Chromium", isDirectory: true)
+        let metadataRoot = productRoot.appendingPathComponent("Metadata", isDirectory: true)
+#else
+        let storage = ChromiumPreviewEngineStorage.retainedArdiaPreview
         let configuration = try ChromiumPreviewConfiguration(applicationSupport: support)
-        let runtime = try ChromiumApplicationRuntime(arguments: CommandLine.arguments, dataRoot: configuration.engineRoot) { runtime in
+        let engineRoot = configuration.engineRoot
+        let metadataRoot = configuration.metadataRoot
+#endif
+        let runtime = try ChromiumApplicationRuntime(arguments: CommandLine.arguments, dataRoot: engineRoot,
+                                                      engineStorage: storage) { runtime in
             try ChromiumApplicationUIEvents(runtime: runtime,
                 makeServices: { ChromiumPreviewServices(runtime: runtime, ui: $0) },
                 openURLs: { ChromiumPreviewServices.open($0, in: $1) },
@@ -17,7 +29,7 @@ let status: Int32 = MainActor.assumeIsolated {
                     do { ChromiumPreviewServices.open(try ChromiumPreviewConfiguration.launchURLs(arguments), in: host) }
                     catch { (host.activeStore ?? host.normalOwner?.store)?.message = error.localizedDescription }
                 },
-                makeStore: { BrowserStore(isPrivate: $0, pageEngine: $1, dataRoot: configuration.metadataRoot) })
+                makeStore: { BrowserStore(isPrivate: $0, pageEngine: $1, dataRoot: metadataRoot) })
         }
         // The runtime owns argv and the blocking Chromium run loop. It does not
         // construct NSApplication/UI for helpers; their arguments stay unchanged.

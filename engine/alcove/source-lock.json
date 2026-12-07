@@ -93,6 +93,30 @@
       "gitBlob": "ef323806a5a4c05f70b6d7d91ddbf2150d1d9ad2",
       "sha256": "ef54527f24ae3fc20fe3226d0acb337d96865c24ecf46f7c918a461b9daaa9a1",
       "source": "https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/scripts/agent/engine-build"
+    },
+    "engine/chromium/src/chrome/browser/ardia/BUILD.gn": {
+      "size": 7300,
+      "gitBlob": "49a3237340b95c65871653a5ccb477f645f2c648",
+      "sha256": "8fcafbeb6593e3be51fb54f4fdff26e139799bb854d9ec593b47839cd04c8d9c",
+      "source": "https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/engine/chromium/src/chrome/browser/ardia/BUILD.gn"
+    },
+    "engine/chromium/src/chrome/browser/ardia/public/ac_engine.h": {
+      "size": 1570,
+      "gitBlob": "5272c5b2a7b58b2335975ad459ac7d35cb9d7806",
+      "sha256": "ffd195dce6886f629005ad4c5e23019581b861396de11023e0d2a075d0989b4c",
+      "source": "https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/engine/chromium/src/chrome/browser/ardia/public/ac_engine.h"
+    },
+    "engine/chromium/src/chrome/browser/ardia/ac_engine.exports": {
+      "size": 6,
+      "gitBlob": "acb942728af423ba6e5c19e3be4846d78ed2407b",
+      "sha256": "ceac5893a9c54714a28e7d313b712ed737de558edb7aca9bc507a85528a683c2",
+      "source": "https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/engine/chromium/src/chrome/browser/ardia/ac_engine.exports"
+    },
+    "engine/patches/chromium-ardia-layer.patch": {
+      "size": 400,
+      "gitBlob": "50ae5749ba15b1ad26ece13364457e70909ec2f2",
+      "sha256": "ff2ba606f7b8ef8ac9ae9a3da634d87496ef0e7ecac8b9b96f5ed1675d9ca937",
+      "source": "https://raw.githubusercontent.com/ardia-browser/ardia/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/engine/patches/chromium-ardia-layer.patch"
     }
   },
   "patches": {
@@ -111,6 +135,16 @@
       "bytes": 832,
       "postimages": {
         "engine/chromium/src/chrome/browser/ardia/ac_extensions.cc": "2068c0f168f87eb858a98e4599b60f24ea2393e9b5d51d2a14f9661fc65cb4e5"
+      }
+    },
+    "pre-start-engine-identity.patch": {
+      "sha256": "dcb61162fb548de5af153d22414027e7fd6eded43bdf71926a83786055e0064c",
+      "bytes": 6354,
+      "postimages": {
+        "engine/patches/chromium-safe-storage-name.patch": "59ecb43c7b4a8d0352cbe38ab792ca319086af04add6492c4329f4a1cff863b5",
+        "engine/chromium/src/chrome/browser/ardia/BUILD.gn": "bd7aee7986e4b2c40832dd9b3a013224ed21817bc8ae53aeb10947e5ab59b5a9",
+        "engine/chromium/src/chrome/browser/ardia/ac_engine_identity.cc": "1824cfd1cf08da94d4e1bc3d9d0f8b5628ba9691c90a5a0145ea69c725aafb6e",
+        "engine/chromium/src/chrome/browser/ardia/public/ac_engine.h": "dc0e9a0d032e70017f50eb3507bfbfba7fe3485106534e8710019d100516ccae"
       }
     }
   }
