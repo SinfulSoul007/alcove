@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Owned sidebar viewport preflight</title>
+<style>
+html { overflow-y: scroll }
+html, body { margin: 0; min-height: 3000px; background: #18cd78; font: 18px system-ui }
+body::-webkit-scrollbar, html::-webkit-scrollbar { width: 15px }
+body::-webkit-scrollbar-track, html::-webkit-scrollbar-track { background: #d1cebf }
+body::-webkit-scrollbar-thumb, html::-webkit-scrollbar-thumb { background: #385067 }
+input, button { position: absolute; box-sizing: border-box; margin: 0; left: 24px; width: 160px; height: 32px }
+#draft { top: 24px }
+#target { top: 84px }
+#typing { top: 129px }
+#right, #ruler, #bottom { position: fixed; pointer-events: none }
+#right, #ruler { top: 35%; height: 30%; width: 8px }
+#right { right: 12px; background: #ea2eac }
+#ruler { right: 160px; background: #245bff }
+#bottom { bottom: 12px; left: 35%; width: 30%; height: 8px; background: #ff9900 }
+#pattern { display: none; position: absolute; top: 180px; left: 0; right: 0; height: 24px; pointer-events: none }
+.pattern #pattern { display: block; background: linear-gradient(90deg, #dcc248 0 40%, #67a3c8 40% 100%) }
+@media (max-width: 800px) {
+  .pattern #pattern { background: linear-gradient(90deg, #bb9ac6 0 40%, #67a3c8 40% 100%) }
+}
+</style>
+<input id="draft" value="Initial" aria-label="Draft">
+<button id="target">Click target</button>
+<input id="typing" aria-label="Native input target">
+<div id="pattern"></div>
+<div id="right"></div>
+<div id="ruler"></div>
+<div id="bottom"></div>
+<script>
+const token = Date.now().toString(36) + Math.random();
+let presses = 0;
+let trustedPresses = 0;
+document.querySelector("#target").addEventListener("click", event => {
+    presses += 1;
+    if (event.isTrusted) trustedPresses += 1;
+});
+</script>
