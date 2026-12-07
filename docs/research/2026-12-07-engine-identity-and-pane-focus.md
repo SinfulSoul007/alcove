@@ -1,5 +1,8 @@
 # Engine identity, pane focus and archive preservation
 
+The later [hosted engine build checkpoint](2026-12-07-hosted-engine-build.md) records the verified
+Mac builder and the first full source-build run.
+
 This is a development checkpoint. The public download remains the unsigned
 [WebKit 0.24 preview](https://github.com/SinfulSoul007/alcove/releases/tag/v0.24.0-preview.1).
 The Chromium app has an optimized build, but its engine startup, actual sites,
