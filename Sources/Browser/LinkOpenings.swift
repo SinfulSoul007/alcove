@@ -77,6 +77,7 @@ extension BrowserStore {
         }
         guard QuickBrowseRouting.host(for: url) != nil else { throw QuickBrowseError.missing }
         let decision = try linkDecision(for:url,ownerProfileID:owner,preferredSpaceID:tab.archivedSpaceID,useExternalDefault:false)
+        if case .quick = decision.destination, pageEngine == .chromium { throw LinkRoutingError.nativeQuickUnavailable }
         records.archive.remove(at:position); candidate.setLibrary(records,for:owner)
         tab.id = UUID(); tab.lastAccessed = Date(); tab.pinned = false; tab.favorite = nil; tab.folder = nil; tab.homeURL = nil; tab.pinnedTitle = nil; tab.originalPinnedTitle = nil; tab.archiveSource = nil; tab.archivedSpaceID = nil
         if case .quick(let target) = decision.destination {
