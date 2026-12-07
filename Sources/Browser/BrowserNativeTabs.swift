@@ -253,18 +253,34 @@ extension BrowserStore {
             favorites(for:profileID).contains(where: { $0.id == id }) &&
             !session.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) })
     }
-    /// Shared controller composition for the manager's fixed external links.
+    /// Shared controller composition for validated manager and extension resource links.
     /// Kept outside the SDK adapter so its real profile-binding flow is testable.
     func browseNativeExtensionURL(_ url:URL,profileID:UUID,source:any BrowserPageSource,attachmentID:UUID,
                                   ownerID:UUID,isCurrent:@MainActor () -> Bool) -> Bool {
-        guard isCurrent(),pageEngine == .chromium,!isPrivate,activeProfileID == profileID,
-              nativeProfileBindingReady,nativeProfileAuthorityValid,pageSource === source,
+        guard BrowserNativeURLPolicy.permits(url),isCurrent(),pageEngine == .chromium,!isPrivate,
+              activeProfileID == profileID,nativeProfileBindingReady,nativeProfileAuthorityValid,pageSource === source,
               pageSourceAttachmentID == attachmentID,pageSourceOwnerID == ownerID else { return false }
-        // One target-bearing transaction avoids a transient blank selection
-        // withdrawing readiness before the fixed manager URL is submitted.
+        // A typed, validated resource URL must bypass the address bar's web-only
+        // search parser. Keep the same durable original-profile transaction.
         showCommand(new:true)
         guard commandVisible else { return false }
-        navigate(url.absoluteString)
+        let generation = tabSelectionGeneration
+        do {
+            let request = try nativeURLNavigationRequest()
+            let existingID = selectedTab?.url.isEmpty == true ? focusedID : nil
+            if let existingID {
+                if let windowGroup,!windowGroup.claimPresentation(tabID:existingID,in:self) {
+                    throw BrowserNativeURLNavigationError.unavailable
+                }
+                try existingEaselDrafts?.flush(tabID:existingID)
+            }
+            guard isCurrent() else { throw BrowserNativeURLNavigationError.unavailable }
+            try navigateNativePage(existingID,to:url,request:request,generation:generation)
+            commandVisible = false
+        } catch {
+            if tabSelectionGeneration == generation { commandError = error.localizedDescription }
+            return false
+        }
         return isCurrent() && nativeProfileAuthorityValid && activeProfileID == profileID &&
             pageSource === source && pageSourceAttachmentID == attachmentID && pageSourceOwnerID == ownerID &&
             !commandVisible && commandError == nil && selectedTab?.url == url.absoluteString &&

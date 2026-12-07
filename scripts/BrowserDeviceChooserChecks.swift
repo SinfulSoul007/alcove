@@ -51,6 +51,7 @@ import BrowserCore
               let title = control(NSTextField.self, "device-chooser-request") else { throw CocoaError(.coderInvalidValue) }
         check(table.selectedRow == -1 && !confirm.isEnabled && calls.isEmpty, "Opening native controls never selects or grants a device")
         check(title.stringValue == "frame.example wants to pair", "Visible title remains the engine's requesting controller title")
+        print("DIAGNOSTIC: chooser accessibility", "tableRole", String(describing:table.accessibilityRole()), "confirmRole", String(describing:confirm.accessibilityRole()), "tableLabel", String(describing:table.accessibilityLabel()))
         check(table.accessibilityRole() == .table && confirm.accessibilityRole() == .button && table.accessibilityLabel() == "Available devices", "Chooser uses semantic native table and button accessibility")
         table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         check(confirm.isEnabled, "Explicit native row selection enables confirmation")
@@ -89,6 +90,10 @@ import BrowserCore
         check(calls[4].0 == 4 && calls[4].1 == .cancel, "Mount, profile, document or window revocation cannot grant through an old control")
         current = true; receive(payload(5))
         try await wait("sheet close fixture") { window.attachedSheet != nil }
+        if let sheet = window.attachedSheet {
+            let close = sheet.standardWindowButton(.closeButton)
+            print("DIAGNOSTIC: sheet close", "style", sheet.styleMask.rawValue, "button", close != nil, "enabled", close?.isEnabled ?? false, "hidden", close?.isHidden ?? true, "delegate", String(describing:sheet.delegate))
+        }
         window.attachedSheet?.performClose(nil)
         try await wait("sheet close resolves cancellation") { window.attachedSheet == nil && calls.count == 6 }
         check(calls[5].0 == 5 && calls[5].1 == .cancel, "Closing the chooser window cancels its original request once")
