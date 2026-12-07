@@ -1,0 +1,5 @@
+# Helium settings behavior fixtures
+
+The preimage is the Helium settings behavior page materialized from the six selected patches at Helium commit `41a32da3ed31e0c4a550b7f317f5ab095deee1c9`. Its SHA-256 `2e7f77bcd273dd96351560829bd1403b32e2156fbf27d767e245f463ef22f7ff` matches the authenticated hosted post-Helium capture. This fixture retains the upstream source bytes and the GPL-3.0-only license. [Helium source](https://github.com/imputnet/helium-chromium/tree/41a32da3ed31e0c4a550b7f317f5ab095deee1c9) · [Hosted capture](https://github.com/SinfulSoul007/alcove/actions/runs/47806918849)
+
+The stock behavior-switches patch is from pinned Ardia commit `4a1798f6c0b6fed46834c88ca51e9c8c278074c2` and retains its original GPL-3.0-only attribution to the Helium Authors. The license is included in this directory. The fixture contains only source text. [Exact Ardia patch](https://github.com/ardia-browser/ardia/blob/4a1798f6c0b6fed46834c88ca51e9c8c278074c2/engine/patches/chromium-helium-behavior-switches-off.patch)
