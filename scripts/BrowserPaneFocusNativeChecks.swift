@@ -142,7 +142,7 @@ import SwiftUI
 
         var pending: Int?
         var deliveries: [Int: Int] = [:]
-        var number = 930_000
+        var number = 12_000
         var observations = EventReport(ownedWindowNumber: window.windowNumber,
                                        ownedWindowIdentity: String(describing: ObjectIdentifier(window)))
         observations.observations.reserveCapacity(observations.limit)
