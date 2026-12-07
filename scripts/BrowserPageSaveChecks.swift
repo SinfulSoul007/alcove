@@ -13,6 +13,8 @@ import BrowserCore
     var requests: [PageContext] = []
     var onCapabilityRead: (() -> Void)?
     var beforeSave: (() -> Void)?
+    var afterSaveDispatch: (() -> Void)?
+    var acceptsSave = true
     init(_ context: PageContext) { self.context = context }
     var nativeView: NSView? { view }
     var navigationSnapshot: PageNavigationSnapshot? {
@@ -27,7 +29,9 @@ import BrowserCore
     func savePage(expectedContext: PageContext, validating: @MainActor () -> Bool) -> Bool {
         let action = beforeSave; beforeSave = nil; action?()
         guard available, context == expectedContext, validating() else { return false }
-        requests.append(expectedContext); return true
+        requests.append(expectedContext)
+        let dispatched = afterSaveDispatch; afterSaveDispatch = nil; dispatched?()
+        return acceptsSave
     }
 }
 
@@ -233,6 +237,41 @@ private enum SavePageCheckError: Error { case missingWindow, missingMenu, focusT
         saveAction("overlays-dismissed")
         check(app.validateMenuItem(saveItem) && privateSource.page.requests.count == beforeRestored + 1,
               "Dismissing overlays restores Save Page for the same mounted native page")
+        let unrelatedNotice = "Existing notice in the normal window."
+        normal.store.message = unrelatedNotice
+        privateEntry.store.message = nil
+        let beforeAccepted = privateSource.page.requests.count
+        saveAction("accepted-stays-quiet")
+        check(privateSource.page.requests.count == beforeAccepted + 1 && privateEntry.store.message == nil &&
+              normal.store.message == unrelatedNotice, "Accepted native Save Page leaves both windows' notices alone")
+
+        privateSource.page.acceptsSave = false
+        let beforeRefusal = privateSource.page.requests.count
+        saveAction("native-refusal")
+        check(privateSource.page.requests.count == beforeRefusal + 1 &&
+              privateEntry.store.message == "Couldn’t save this page." && normal.store.message == unrelatedNotice,
+              "A native Save Page refusal reports to the original private window")
+
+        privateEntry.store.message = nil
+        privateSource.page.afterSaveDispatch = { privateEntry.store.clearingProfileID = BrowserProfile.defaultID }
+        let beforeRevocation = privateSource.page.requests.count
+        saveAction("refusal-after-profile-revocation")
+        check(privateSource.page.requests.count == beforeRevocation + 1 &&
+              privateEntry.store.clearingProfileID == BrowserProfile.defaultID &&
+              privateEntry.store.message == nil && normal.store.message == unrelatedNotice,
+              "Native Save Page refusal stays quiet when the original profile becomes unavailable")
+        privateEntry.store.clearingProfileID = nil
+
+        var focusChangedDuringDispatch = false
+        privateSource.page.afterSaveDispatch = {
+            normal.window.makeKeyAndOrderFront(nil)
+            focusChangedDuringDispatch = app.activeBrowserWindow === normal.window
+        }
+        let beforeFocusChange = privateSource.page.requests.count
+        saveAction("refusal-after-window-focus-change")
+        check(privateSource.page.requests.count == beforeFocusChange + 1 && focusChangedDuringDispatch &&
+              privateEntry.store.message == nil && normal.store.message == unrelatedNotice,
+              "Native Save Page refusal stays quiet after focus changes to another window")
         stage("all-assertions-completed")
         print("\(checks) native Save Page checks, \(failures) failures")
         return failures == 0 ? 0 : 1

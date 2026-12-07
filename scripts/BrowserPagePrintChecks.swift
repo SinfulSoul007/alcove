@@ -14,6 +14,8 @@ import BrowserCore
     var saveRequests: [PageContext] = []
     var onCapabilityRead: (() -> Void)?
     var beforePrint: (() -> Void)?
+    var afterPrintDispatch: (() -> Void)?
+    var acceptsPrint = true
     init(_ context: PageContext) { self.context = context }
     var nativeView: NSView? { view }
     var navigationSnapshot: PageNavigationSnapshot? {
@@ -28,7 +30,9 @@ import BrowserCore
     func printPage(expectedContext: PageContext, validating: @MainActor () -> Bool) -> Bool {
         let action = beforePrint; beforePrint = nil; action?()
         guard available, context == expectedContext, validating() else { return false }
-        requests.append(expectedContext); return true
+        requests.append(expectedContext)
+        let dispatched = afterPrintDispatch; afterPrintDispatch = nil; dispatched?()
+        return acceptsPrint
     }
     var canSavePage: Bool { available }
     func savePage(expectedContext: PageContext, validating: @MainActor () -> Bool) -> Bool {
@@ -239,6 +243,41 @@ private enum PrintCheckError: Error { case missingWindow, missingMenu, focusTime
         printAction("overlays-dismissed")
         check(app.validateMenuItem(printItem) && privateSource.page.requests.count == beforeRestored + 1,
               "Dismissing overlays restores Print for the same mounted native page")
+        let unrelatedNotice = "Existing notice in the normal window."
+        normal.store.message = unrelatedNotice
+        privateEntry.store.message = nil
+        let beforeAccepted = privateSource.page.requests.count
+        printAction("accepted-stays-quiet")
+        check(privateSource.page.requests.count == beforeAccepted + 1 && privateEntry.store.message == nil &&
+              normal.store.message == unrelatedNotice, "Accepted native Print leaves both windows' notices alone")
+
+        privateSource.page.acceptsPrint = false
+        let beforeRefusal = privateSource.page.requests.count
+        printAction("native-refusal")
+        check(privateSource.page.requests.count == beforeRefusal + 1 &&
+              privateEntry.store.message == "Couldn’t print this page." && normal.store.message == unrelatedNotice,
+              "A native Print refusal reports to the original private window")
+
+        privateEntry.store.message = nil
+        privateSource.page.afterPrintDispatch = { privateEntry.store.clearingProfileID = BrowserProfile.defaultID }
+        let beforeRevocation = privateSource.page.requests.count
+        printAction("refusal-after-profile-revocation")
+        check(privateSource.page.requests.count == beforeRevocation + 1 &&
+              privateEntry.store.clearingProfileID == BrowserProfile.defaultID &&
+              privateEntry.store.message == nil && normal.store.message == unrelatedNotice,
+              "Native Print refusal stays quiet when the original profile becomes unavailable")
+        privateEntry.store.clearingProfileID = nil
+
+        var focusChangedDuringDispatch = false
+        privateSource.page.afterPrintDispatch = {
+            normal.window.makeKeyAndOrderFront(nil)
+            focusChangedDuringDispatch = app.activeBrowserWindow === normal.window
+        }
+        let beforeFocusChange = privateSource.page.requests.count
+        printAction("refusal-after-window-focus-change")
+        check(privateSource.page.requests.count == beforeFocusChange + 1 && focusChangedDuringDispatch &&
+              privateEntry.store.message == nil && normal.store.message == unrelatedNotice,
+              "Native Print refusal stays quiet after focus changes to another window")
         stage("all-assertions-completed")
         print("\(checks) native Print checks, \(failures) failures")
         return failures == 0 ? 0 : 1

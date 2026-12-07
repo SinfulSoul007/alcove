@@ -2,6 +2,7 @@ import AppKit
 import BrowserCore
 
 struct BrowserNativePagePrintTarget {
+    let store: BrowserStore
     let backend: any BrowserPageBackend
     let context: PageContext
     let isCurrent: @MainActor () -> Bool
@@ -40,7 +41,7 @@ extension AppDelegate {
               context.ownerID == owner, context.profileID == profile, context.isPrivate == store.isPrivate,
               backend.canPrintPage, let view = backend.nativeView, view.window === window,
               current() else { return nil }
-        return BrowserNativePagePrintTarget(backend: backend, context: context,
+        return BrowserNativePagePrintTarget(store: store, backend: backend, context: context,
             isCurrent: { current() && view.window === window })
     }
 }

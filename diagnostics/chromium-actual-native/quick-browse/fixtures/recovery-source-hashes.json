@@ -2,8 +2,8 @@
   "binderStorageTypecheckSHA256": "069ef5a1b93104c3d2881bb77b32568218416e9a42f835f58e12c17f466e64a1",
   "changes": {
     "Sources/Browser/BrowserAppDelegate.swift": {
-      "afterSHA256": "e824c64a04ec43a48bbef9238996e4ca6ea2ce0be840b8c17709eb092762bb38",
-      "beforeSHA256": "e196122d42588758b0ec8bd4621e16367763f710eeb33800921edac9d99fc3e3"
+      "afterSHA256": "a44579630c38ce8147d3f9f9d364390cf6bcd8a2d62c0b1e427aa3dc3edb28cb",
+      "beforeSHA256": "ebcbbeecae6a8e1de7d98f0fca631d5853fe7f3a576f1d03c4007a0e5c024bd1"
     },
     "Sources/Browser/BrowserStore.swift": {
       "afterSHA256": "37d01cd5426b17990bc286050836bbe60199b6640a593fd2fb4d27d6315f3c1e",
@@ -34,8 +34,8 @@
       "beforeSHA256": "19f367ed27b65842b0983b4bdc25b0ba6aacf8c26a45384ab0efb0ddaba4da2e"
     }
   },
-  "gitBase": "4b89ec8630753532f38ecd21627899c6456e382e",
-  "gitBasePatchSHA256": "66214f41cfe04dcf7d2bfc6b6de803eeb39fec32e8cfaa5f71ea3289a283bc1d",
+  "gitBase": "2c67cb72d0325073dde83bff693b70372aebeb8a",
+  "gitBasePatchSHA256": "df021741ce2fadd06e6076bcffa99dabc6a79a0a2cf831e793a7af466dc4311d",
   "originalRecoveryGitBase": "5e1806fca8ec90a5c4443a567d458bf783080cb3",
   "originalRecoveryPatchSHA256": "3d306e87e2947a42066f051c8abb01490ab3c7b4c06cf745b87f5f2f277e7d06",
   "patchSHA256": "5d867f3c4e23fa62d288c1f63d95787a3e7791fd589c1b728450a77701d11298",

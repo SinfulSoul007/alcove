@@ -149,7 +149,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func performPageOutput(_ command: PageOutputCommand, in window: NSWindow?) {
         if pageEngine == .chromium, case .printPage = command {
             guard let target = nativePrintTarget(in: window) else { return }
-            _ = target.backend.printPage(expectedContext: target.context, validating: target.isCurrent)
+            if !target.backend.printPage(expectedContext: target.context, validating: target.isCurrent), target.isCurrent() {
+                target.store.message = "Couldn’t print this page."
+            }
             return
         }
         if pageEngine == .chromium, case .pdf = command, outputTarget(in: window) == nil {
@@ -158,7 +160,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if pageEngine == .chromium, case .webArchive = command, outputTarget(in: window) == nil {
             guard let target = nativeSaveTarget(in: window) else { return }
-            _ = target.backend.savePage(expectedContext: target.context, validating: target.isCurrent)
+            if !target.backend.savePage(expectedContext: target.context, validating: target.isCurrent), target.isCurrent() {
+                target.store.message = "Couldn’t save this page."
+            }
             return
         }
         guard let target = outputTarget(in: window) else { return }
