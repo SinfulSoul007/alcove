@@ -195,9 +195,17 @@ private struct SmokeReport: Encodable {
         try check("native-draft-input", normal.session.activePage === firstPage && draft.document == first.document &&
                   draft.serial == first.serial && report.draftMouseDeliveries == 1 && report.draftKeyDeliveries == 1)
 
-        normal.store.navigate(input.url("second").absoluteString)
+        let secondURL = input.url("second").absoluteString
+        normal.store.navigate(secondURL)
         let second = try await page("second", in: normal, cookie: "normal", local: "normal", after: first.document)
-        try check("navigate-in-tab", normal.store.focusedID == firstTab && normal.session.activePage === firstPage && second.serial == 1)
+        let committedURL = firstPage.navigationEntries.first { $0["committed"] as? Bool == true }?["url"] as? String
+        let normalHistoryRecorded = (try? await wait("committed native URL in Alcove Library", seconds: 4) {
+            normal.store.library(for: second.profile).history.contains { $0.url == secondURL } ? true : nil
+        }) == true
+        print("Alcove Library normal history: committedURLMatches=\(committedURL == secondURL) visitRecorded=\(normalHistoryRecorded)")
+        try check("navigate-in-tab", normal.store.focusedID == firstTab && normal.session.activePage === firstPage &&
+                  firstPage.committedDocumentCount == second.document && second.serial == 1 &&
+                  committedURL == secondURL && normalHistoryRecorded)
         try await menu(host, "back", key: "[", code: 33, in: normal.window)
         let back = try await page("first", in: normal, local: "normal", after: second.document)
         try check("history-back", normal.store.focusedID == firstTab && normal.session.activePage === firstPage &&
@@ -268,8 +276,13 @@ private struct SmokeReport: Encodable {
         try await focus(reopened.window)
         reopened.store.navigate(input.url("normal-after").absoluteString)
         let normalAfter = try await page("normal-after", in: reopened, cookie: "normal", local: "normal", after: normalState.document)
+        let privateURLs = Set(["private-read", "private-write", "private-check"].map { input.url($0).absoluteString })
+        let privateHistoryEmpty = privateBrowser.store.profileLibraries.allSatisfy { $0.library.history.isEmpty }
+        let normalHistoryIsolated = reopened.store.library(for: normalAfter.profile).history.allSatisfy { !privateURLs.contains($0.url) }
+        print("Alcove Library private history: privateLibraryEmpty=\(privateHistoryEmpty) normalLibraryIsolated=\(normalHistoryIsolated)")
         try check("normal-storage-unaffected", normalAfter.profileDirectory == normalState.profileDirectory &&
-                  normalAfter.owner == normalState.owner && normalAfter.tab == normalState.tab && !normalAfter.isPrivate)
+                  normalAfter.owner == normalState.owner && normalAfter.tab == normalState.tab && !normalAfter.isPrivate &&
+                  privateHistoryEmpty && normalHistoryIsolated)
         try await focus(privateBrowser.window)
         try await menu(host, "close-tab", key: "w", code: 13, in: privateBrowser.window)
         try await waitFor("old private owner fully retired") {
