@@ -19,9 +19,33 @@ Full build duration and memory use on the hosted runner remain to be measured.
 ## Full build lane
 
 The first [full source-build run](https://github.com/SinfulSoul007/alcove/actions/runs/47796500909)
-was dispatched at `69f9fb5190bc23d877e81331d5a679d842545da6`. Its result must
-be read from the run and retained artifacts; launching it is not evidence of
-a successful framework build.
+at `69f9fb5190bc23d877e81331d5a679d842545da6` completed source acquisition,
+dependency sync and hooks, then stopped at the driver’s PGO check. All 22
+recorded setup commands succeeded; the original evidence ZIP and all 979
+tracked files before and after were authenticated. Helium, GN, compilation and
+linking were not reached. The check compared the hook’s uncompressed profile
+with the publisher’s gzip-object size and MD5.
+
+The exact GCS object generation `1794357178183958` was independently retrieved
+with gzip transfer encoding preserved. Both the stored object and its streamed
+expansion were verified:
+
+| Representation | Bytes | SHA-256 |
+| --- | ---: | --- |
+| Stored gzip | 89,985,444 | `edd6ba4facde2cf6944d7ed4a7f7851d370b0ebaed131f7f1a70816bf7260cf9` |
+| Compiler profile | 318,905,408 | `7e57c60838e577ccf1e27993bfc320844892b1f990499342d36a22471b34ce2c` |
+
+At `750c5972f97b908016110535c2ebe9d538b31547`, the driver checks the decoded
+compiler input’s exact size and SHA-256 and records expected and observed
+values before refusal. Publisher transport metadata is labeled as reference
+evidence, not as an independently downloaded object in that CI run. Three
+offline regression tests cover decoded acceptance, compressed/wrong-length/
+same-size-changed input, missing input and changed markers. Existing unittest
+discovery includes them.
+
+The [corrected full build](https://github.com/SinfulSoul007/alcove/actions/runs/47801936038)
+was dispatched at `750c597`. Its result must be read from the run and retained
+artifacts; launching it is not evidence of a successful framework build.
 
 The manual `engine-source-build` suite in the existing CI workflow uses a fresh
 standard hosted Mac. It checks the actual OS, architecture, SDK, disk budget
