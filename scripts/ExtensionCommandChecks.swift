@@ -24,6 +24,18 @@ enum OwnedExtensionCommandError:Error {case missingFixture,timedOut}
         }
         return false
     }
+    @available(macOS 15.4,*) @MainActor static func backgroundWriteFinished(
+        _ context:WKWebExtensionContext, in web:WKWebView
+    ) async throws -> Bool {
+        guard let url = context.optionsPageURL, let controller = context.webExtensionController,
+              context.isLoaded else {throw OwnedExtensionCommandError.missingFixture}
+        let acknowledged = try await eventually(web,"""
+            const startup = await browser.storage.session.get('ownedStartupWriteFinished');
+            const menus = await browser.storage.local.get('ownedMenusReady');
+            return startup.ownedStartupWriteFinished === true && menus.ownedMenusReady === true;
+            """)
+        return acknowledged && web.url == url && context.isLoaded && context.webExtensionController === controller
+    }
     @MainActor static func jsCommandCount(_ web:WKWebView) async throws -> Any? {try await web.callAsyncJavaScript("return (await browser.storage.local.get('ownedCommandCount')).ownedCommandCount;",arguments:[:],in:nil,contentWorld:.page)}
     @MainActor static func main() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited);setbuf(stdout,nil)
@@ -59,7 +71,8 @@ enum OwnedExtensionCommandError:Error {case missingFixture,timedOut}
             browser.contextMenus.create({id:'owned-parent',title:'Owned parent',contexts:['tab']});
             browser.contextMenus.create({id:'owned-child',parentId:'owned-parent',title:'Owned child',contexts:['tab']});
             browser.contextMenus.create({id:'owned-disabled',title:'Owned disabled',contexts:['tab'],enabled:false});
-            browser.storage.local.set({ownedMenusReady:true});
+            browser.storage.local.set({ownedMenusReady:true}).then(()=>
+                browser.storage.session.set({ownedStartupWriteFinished:true}));
             """.utf8).write(to:source.appendingPathComponent("background.js"))
             let package = try ExtensionPackage.prepare(at:source,stagingRoot:root.appendingPathComponent("staging"))
             let approval = try store.extensionInstallApproval(for:package,profileID:profile,permissions:["storage","activeTab","contextMenus"],hostPatterns:["http://127.0.0.1/*"],allowPrivate:true,enable:true)
@@ -72,7 +85,7 @@ enum OwnedExtensionCommandError:Error {case missingFixture,timedOut}
             let optionsID = try await store.openExtensionOptions(id,profileID:profile),options = store.views[optionsID]!
             let host = store.extensionHosting as! NativeBrowserExtensionHost,context = host.profiles[profile]!.contexts[id]!
             try await ready(options,context.optionsPageURL!);store.select(tabID);host.synchronizeBrowserState()
-            check(try await eventually(options,"return (await browser.storage.local.get('ownedMenusReady')).ownedMenusReady === true;"),"The real owned background registers its native commands and tab menus")
+            check(try await backgroundWriteFinished(context,in:options),"The real owned background registers its native commands and tab menus")
             _ = try await web.evaluateJavaScript("document.getElementById('owned-form').value='keep command form';true")
             let before = try canonical(store.makeDocument()),summaries = store.extensionCommandSummaries(for:web)
             check(summaries.contains{$0.extensionID == id && $0.id == "owned-command" && $0.title == "Owned command" && $0.activationKey?.lowercased() == "y" && $0.modifiers.contains([.command,.shift])},"Command summaries expose actual native titles and shortcuts for the source account")
@@ -165,13 +178,40 @@ enum OwnedExtensionCommandError:Error {case missingFixture,timedOut}
             try Data(collisionManifest.utf8).write(to:collisionSource.appendingPathComponent("manifest.json"))
             let collisionPackage = try ExtensionPackage.prepare(at:collisionSource,stagingRoot:root.appendingPathComponent("collision-staging"))
             let collisionApproval = try store.extensionInstallApproval(for:collisionPackage,profileID:profile,permissions:["storage","activeTab","contextMenus"],hostPatterns:["http://127.0.0.1/*"],enable:true)
-            _ = try await store.installExtension(collisionPackage,approval:collisionApproval);try await store.prepareExtensions(profileID:profile)
-            check(try !store.performExtensionCommand(for:event([.command,.shift]),from:web,anchor:web),"A shortcut shared by two real loaded extensions is refused instead of choosing an arbitrary account action")
+            let collisionID = try await store.installExtension(collisionPackage,approval:collisionApproval)
+            try await store.prepareExtensions(profileID:profile)
+            guard let runtime = host.profiles[profile], let reloaded = runtime.contexts[id], reloaded !== context,
+                  let collision = runtime.contexts[collisionID] else {throw OwnedExtensionCommandError.missingFixture}
+            for (extensionID,current) in [(id,reloaded),(collisionID,collision)] {
+                let currentOptionsID = try await store.openExtensionOptions(extensionID,profileID:profile)
+                guard let currentOptions = store.views[currentOptionsID], let optionsURL = current.optionsPageURL else {
+                    throw OwnedExtensionCommandError.missingFixture
+                }
+                try await ready(currentOptions,optionsURL)
+                try await current.loadBackgroundContent()
+                guard try await backgroundWriteFinished(current,in:currentOptions),
+                      host.profiles[profile] === runtime, runtime.contexts[extensionID] === current else {
+                    print("INFO: Owned extension startup acknowledgement missing for \(current.uniqueIdentifier)")
+                    throw OwnedExtensionCommandError.timedOut
+                }
+                print("INFO: Owned extension startup write acknowledged for \(current.uniqueIdentifier)")
+            }
+            store.select(tabID);host.synchronizeBrowserState()
+            guard store.currentView === web, host.profiles[profile] === runtime,
+                  runtime.contexts[id] === reloaded, runtime.contexts[collisionID] === collision else {
+                throw OwnedExtensionCommandError.missingFixture
+            }
+            let matching = store.extensionCommandSummaries(for:web).filter {
+                $0.id == "owned-command" && $0.activationKey?.lowercased() == "y" &&
+                $0.modifiers.intersection([.command,.control,.option,.shift]) == [.command,.shift]
+            }
+            check(try Set(matching.map(\.extensionID)) == [id,collisionID] &&
+                  !store.performExtensionCommand(for:event([.command,.shift]),from:web,anchor:web),"A shortcut shared by two real loaded extensions is refused instead of choosing an arbitrary account action")
             try store.setExtensionEnabled(id,profileID:profile,enabled:false)
             check(privateStore.extensionCommandSummaries(for:privateWeb).isEmpty && privateStore.extensionContextMenuGroups(for:.view(privateWeb)).isEmpty,"Disabling the extension removes both private command and context-menu entry points")
         }
         do {try await exercise()} catch {check(false,"Owned command fixture failed: " + error.localizedDescription)}
-        check(await controllers.cleanup(),"Command fixtures erase only their owned native extension storage")
+        check(await controllers.cleanup(reportRecords:true),"Command fixtures erase only their owned native extension storage")
         check(await owned.cleanup(),"Command fixtures release only their owned named website stores")
         print("Extension command checks: \(failures) failures");exit(failures == 0 ? 0 : 1)
     }
