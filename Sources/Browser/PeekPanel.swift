@@ -69,6 +69,13 @@ extension BrowserStore {
         page.observations = [web.observe(\.url) { _, _ in changed() }, web.observe(\.isLoading) { _, _ in changed() },
                              web.observe(\.estimatedProgress) { _, _ in changed() },
                              web.observe(\.canGoBack) { _, _ in changed() }, web.observe(\.canGoForward) { _, _ in changed() },
+                             web.observe(\.underPageBackgroundColor, options: [.new]) { [weak self, weak web, weak page] _, _ in
+                                 Task { @MainActor in
+                                     guard let self, let web, let page, !self.isShuttingDown,
+                                           self.peekState(for: web) === page else { return }
+                                     web.needsDisplay = true
+                                 }
+                             },
                              web.observe(\.cameraCaptureState) { _, _ in changed() }, web.observe(\.microphoneCaptureState) { _, _ in changed() }]
         BoostRuntime.install(on: web)
     }
@@ -197,10 +204,11 @@ struct PeekPanel: View {
                 Spacer()
                 Text(store.primaryPeekView?.url?.host ?? "Loading…").font(.system(size: 12, weight: .medium)).lineLimit(1)
                 Spacer()
+                ConnectionInformationControl(store: store, web: store.primaryPeekView)
                 ReaderControl(store: store, web: store.primaryPeekView)
                 Button(store.peekOpenTitle(in: .primary)) { store.expandPeek(in: .primary) }
             }.buttonStyle(.plain).padding(14).background(.regularMaterial)
-            if let web = store.primaryPeekView { WebPane(webView: web,store:store) }
+            if let web = store.primaryPeekView { WebPane(webView: web,store:store,expectedPeekContext:.primary) }
         }.background(.background).clipShape(RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.12))).shadow(color: .black.opacity(0.4), radius: 35, y: 15)
     }
 }

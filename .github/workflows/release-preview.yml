@@ -2,7 +2,7 @@ name: Release unsigned preview
 
 on:
   push:
-    tags: ['v*-preview.*']
+    tags: ['v*-preview.*', '!v*-chromium-derived-preview.*']
 
 permissions:
   contents: read

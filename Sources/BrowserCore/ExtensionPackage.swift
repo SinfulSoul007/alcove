@@ -32,10 +32,23 @@ public struct InstalledExtensionPackage:Sendable {
     public let url:URL
     public let created:Bool
     public let digest:String
-    fileprivate let parent:ExtensionDirectory?
-    fileprivate let directory:ExtensionDirectory?
+    fileprivate let root:ExtensionDirectory
+    fileprivate let owner:ExtensionDirectory
+    fileprivate let parent:ExtensionDirectory
+    fileprivate let directory:ExtensionDirectory
+
+    /// Check the published directory chain against the original descriptors.
+    /// A new revision retains its staging descriptor after the atomic rename.
+    public func validatePublishedRevision() throws {
+        try root.verifyPath()
+        try root.verifyChild(owner.url.lastPathComponent,matching:owner)
+        try owner.verifyChild(parent.url.lastPathComponent,matching:parent)
+        try parent.verifyChild(digest,matching:directory)
+        try parent.verifyPath()
+    }
+
     public func removeIfCreated() throws {
-        guard created, let parent, let directory, try parent.existingChild(digest) != nil else { return }
+        guard created, try parent.existingChild(digest) != nil else { return }
         try parent.remove(digest,matching:directory)
     }
 }
@@ -163,7 +176,8 @@ public enum ExtensionPackage {
         if let existing = try record.existingChild(package.digest) {
             let contents = try snapshot(existing,limits:.default,totalLimit:ExtensionPackageLimits.default.expandedBytes,excludeMetadata:false)
             guard fingerprint(contents) == package.digest else { throw ExtensionValidationError.invalidArchive("installed resources changed; remove the damaged revision before retrying") }
-            return InstalledExtensionPackage(url:existing.url,created:false,digest:package.digest,parent:nil,directory:nil)
+            return InstalledExtensionPackage(url:existing.url,created:false,digest:package.digest,
+                                             root:root,owner:owner,parent:record,directory:existing)
         }
         guard renameatx_np(package.parent.fd,package.name,record.fd,package.digest,UInt32(RENAME_EXCL)) == 0 else {
             // Another install is never replaced or claimed as cleanup owned by this invocation.
@@ -176,7 +190,8 @@ public enum ExtensionPackage {
         } catch {
             try? record.remove(package.digest,matching:stage); throw error
         }
-        return InstalledExtensionPackage(url:record.url.appendingPathComponent(package.digest,isDirectory:true),created:true,digest:package.digest,parent:record,directory:stage)
+        return InstalledExtensionPackage(url:record.url.appendingPathComponent(package.digest,isDirectory:true),created:true,digest:package.digest,
+                                         root:root,owner:owner,parent:record,directory:stage)
     }
     /// Removal does not execute or trust resource contents. Missing resources are
     /// removable, while a replaced/symlinked ownership path still fails closed.

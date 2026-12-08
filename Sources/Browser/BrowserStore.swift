@@ -10,7 +10,21 @@ enum BrowserPanel: String, Identifiable { case library, settings, appearance, up
 @MainActor
 final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     let sidebarDragID = UUID()
+    let pageBackendOwnerID = UUID()
     private var miniPlayerController: SidebarMiniPlayerController?
+    let localTitleGenerator: any LocalTitleGenerating
+    let localTitleScheduler: LocalTitleTidyScheduler
+    private var retainedLocalTitleTidy: LocalTitleTidyController?
+    var localTitleTidyController: LocalTitleTidyController {
+        if let retainedLocalTitleTidy { return retainedLocalTitleTidy }
+        let controller = LocalTitleTidyController(store: self)
+        retainedLocalTitleTidy = controller; return controller
+    }
+    func reconcileLocalTitleTidy() {
+        retainedLocalTitleTidy?.reconcile()
+        let writer = metadataWriter
+        if writer !== self { writer.retainedLocalTitleTidy?.reconcile() }
+    }
     var sidebarMiniPlayer: SidebarMiniPlayerController {
         if let miniPlayerController { return miniPlayerController }
         let controller = SidebarMiniPlayerController(store: self)
@@ -20,9 +34,10 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func invalidateSidebarMiniPlayer(for web: WKWebView) { miniPlayerController?.invalidate(for: web) }
     let websiteProtection:WebsiteProtectionService
     var websiteProtectionTickets:[UUID:WebsiteProtectionTicket]=[:]
-    weak var windowGroup: BrowserWindowGroup?
-    var windowGroupID: UUID?
-    var extensionPopupProfileID: UUID?
+    weak var windowGroup: BrowserWindowGroup? { didSet { profileStateDidChange() } }
+    let profileStateNotifications = BrowserProfileStateNotifications()
+    var windowGroupID: UUID? { didSet { profileStateDidChange() } }
+    var extensionPopupProfileID: UUID? { didSet { profileStateDidChange() } }
     var savedWindowRestore: BrowserWindowRestoreState?
     var metadataWriter: BrowserStore { windowGroup?.root ?? self }
     private var cachedSidebarLists: SidebarSpaceLists?
@@ -33,6 +48,8 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             windowGroup?.sessionDidChange(from: self)
             if boostPicker != nil { reconcileBoostPicker() }
             extensionBrowserStateChanged()
+            scheduleNativePages()
+            profileStateDidChange()
         }
     }
     @Published var commandVisible = false {
@@ -77,6 +94,10 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var quickPagesDidChange: (() -> Void)?
     var quickPageRequested: ((UUID) -> Void)?
     var capturePageRequested: ((WKWebView) -> Void)?
+    var nativePageCaptureAvailable: (() -> Bool)?
+    var nativePageCaptureRequested: (() -> Void)?
+    var nativeReaderAvailable: (() -> Bool)?
+    var nativeReaderRequested: (() -> Void)?
     var liveCapturePreviewRequested: ((EaselLivePageKey, Bool) -> Void)?
     var liveCapturePreviewIsBusy: ((NSWindow) -> Bool)?
     var easelExportRequested: ((EaselExportFormat) -> Void)?
@@ -105,17 +126,19 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             if boostPicker != nil { reconcileBoostPicker() }
             extensionBrowserStateChanged()
             if windowGroupID != nil && extensionPopupProfileID == nil { save() }
+            scheduleNativePages()
+            profileStateDidChange()
         }
     }
     @Published var message: String? { didSet { boostFailureNotice = nil; navigationFailureNotice = nil } }
     var boostFailureNotice: BoostFailureNotice?
     var navigationFailureNotice: WebsiteNavigationNotice?
-    @Published var revision = 0 {didSet {extensionBrowserStateChanged()}}
+    @Published var revision = 0 {didSet {reconcileNativePageFind(); extensionBrowserStateChanged()}}
     @Published var profiles: [BrowserProfile] = [.defaultProfile] {
-        didSet { windowGroup?.sharedFieldDidChange(.profiles, from: self) }
+        didSet { windowGroup?.sharedFieldDidChange(.profiles, from: self); profileStateDidChange() }
     }
     @Published var profileLibraries: [ProfileLibrary] = [ProfileLibrary(profileID: BrowserProfile.defaultID)] {
-        didSet { windowGroup?.sharedFieldDidChange(.libraries, from: self) }
+        didSet { windowGroup?.sharedFieldDidChange(.libraries, from: self); reconcileLocalTitleTidy() }
     }
     var library: BrowserLibrary {
         get { library(for: activeProfileID) }
@@ -126,25 +149,39 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             siteSearchCatalogCache = nil
             linkRuleCatalogCache = nil
             windowGroup?.sharedFieldDidChange(.preferences, from: self)
+            reconcileLocalTitleTidy()
         }
     }
     var siteSearchCatalogCache: SiteSearchCatalog?
     var linkRuleCatalogCache: LinkRuleCatalog?
     var libraryVisible: Bool { get { presentedPanel == .library } set { if newValue { presentedPanel = .library } else if libraryVisible { presentedPanel = nil } } }
     var settingsVisible: Bool { get { presentedPanel == .settings } set { if newValue { presentedPanel = .settings } else if settingsVisible { presentedPanel = nil } } }
-    @Published var findVisible = false { didSet { if !findVisible { easelLiveFindTarget = nil } } }
+    @Published var findVisible = false {
+        didSet { if !findVisible { easelLiveFindTarget = nil; if pageEngine == .chromium { stopNativePageFind() } } }
+    }
+    var nativeTabAudio: [UUID: BrowserTabAudioSnapshot] = [:]
+    var nativeFindTarget: BrowserNativeFindTarget?
+    var nativeFindRequest = UUID()
     var easelLiveFindTarget: EaselLiveFindTarget?
-    @Published var findText = ""
+    @Published var findText = "" {
+        didSet { if findText != oldValue, pageEngine == .chromium, findVisible { findNativePage() } }
+    }
     @Published var findResult = ""
     @Published var downloads: [DownloadItem] = []
+    #if canImport(ArdiaCore)
+    @Published var chromiumDownloads: ChromiumDownloads?
+    #endif
     @Published var librarySection: LibrarySection = .bookmarks
-    @Published var clearingData = false
-    @Published var clearingProfileID: UUID?
-    @Published var deletingProfileID: UUID?
-    var isShuttingDown = false
+    @Published var clearingData = false { didSet { profileStateDidChange() } }
+    @Published var clearingProfileID: UUID? { didSet { profileStateDidChange() } }
+    @Published var deletingProfileID: UUID? { didSet { profileStateDidChange() } }
+    var isShuttingDown = false { didSet { profileStateDidChange() } }
+    private(set) var shutdownStarted = false { didSet { profileStateDidChange() } }
+    var acceptsNewRuntimeWork: Bool { !shutdownStarted && !isShuttingDown }
     @Published var peekPages: [PeekContext: PeekState] = [:] { didSet { reconcileSearchInputContext(); if boostPicker != nil { reconcileBoostPicker() };extensionBrowserStateChanged() } }
     @Published var siteIcons: [UUID: NSImage] = [:]
     let isPrivate: Bool
+    let pageEngine: BrowserPageEngine
     let privateDataStore: WKWebsiteDataStore?
     var privateUserContentController:WKUserContentController?
     var privateExtensionReopenJob:PrivateExtensionReopenJob?
@@ -158,12 +195,17 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     private var ownedExtensionHosting: (any BrowserExtensionHosting)? {
         didSet { if oldValue !== ownedExtensionHosting { oldValue?.shutdown() } }
     }
+    weak var nativeExtensionControls:(any BrowserNativeExtensionControlling)?
     var extensionHosting: (any BrowserExtensionHosting)? {
         get {
+            guard pageEngine == .webKit else { return nil }
             if let writer = windowGroup?.root, writer !== self, !isShuttingDown { return writer.ownedExtensionHosting }
             return ownedExtensionHosting
         }
-        set { ownedExtensionHosting = newValue }
+        set {
+            guard pageEngine == .webKit else { return }
+            ownedExtensionHosting = newValue
+        }
     }
     @Published var extensionStates: [UUID: ExtensionProfileState] = [:] {
         didSet { windowGroup?.extensionStatusDidChange(from: self) }
@@ -178,7 +220,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var extensionWindows:[ExtensionWindowKind:ExtensionBrowserWindow] = [:]
     var extensionManagers:[UUID:ExtensionManagerWindowController] = [:]
     var extensionPrimaryWindowRequested:(()->Void)?
-    var vault: MetadataStore?
+    var vault: MetadataStore? { didSet { profileStateDidChange() } }
     var retainedEaselDrafts: EaselDraftCoordinator?
     var easelAssetStores: [UUID: EaselAssetStore] = [:]
     var easelImageGenerations: [UUID: UUID] = [:]
@@ -187,13 +229,13 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var easelLiveFocusRequestID: UUID?
     var easelTabCloseRequests: [UUID: EaselTabCloseRequest] = [:]
     var retainedEaselImagePreviews: EaselImagePreviewCache?
-    @Published var savingEnabled = true { didSet { windowGroup?.writerStateDidChange(from: self) } }
+    @Published var savingEnabled = true { didSet { windowGroup?.writerStateDidChange(from: self); profileStateDidChange() } }
     @Published var unlocking = false { didSet { windowGroup?.writerStateDidChange(from: self) } }
-    @Published var awaitingInitialMetadata = false { didSet { windowGroup?.writerStateDidChange(from: self) } }
+    @Published var awaitingInitialMetadata = false { didSet { windowGroup?.writerStateDidChange(from: self); profileStateDidChange() } }
     var preparingFirstLaunch = false
     @Published var metadataLoadError: String? { didSet { windowGroup?.writerStateDidChange(from: self) } }
-    @Published var profileInUse = false { didSet { windowGroup?.writerStateDidChange(from: self) } }
-    var metadataOwnership: MetadataOwnershipLease?
+    @Published var profileInUse = false { didSet { windowGroup?.writerStateDidChange(from: self); profileStateDidChange() } }
+    var metadataOwnership: MetadataOwnershipLease? { didSet { profileStateDidChange() } }
     let metadataKeyAccess: MetadataKeyAccess
     var metadataDidLoad: (() -> Void)?
     var privateWindowRequested: (() -> Void)?
@@ -204,10 +246,34 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var archivingOldTabs = false
     @Published var clearingToday = false
     var views: [UUID: WKWebView] = [:]
+    var pageSource: (any BrowserPageSource)?
+    var pageSourceOwnerID: UUID?
+    var pageSourceAttachmentID: UUID?
+    var pageSourceObservation: UUID?
+    var nativeProfileBindingReady = true {
+        didSet { if !nativeProfileBindingReady { suspendNativePagePreparation() } }
+    }
+    var nativeProfileAuthorityValid = true {
+        didSet {
+            if !nativeProfileAuthorityValid {
+                if oldValue { nativeURLAuthorityEpoch &+= 1 }
+                pendingNativeURLNavigation = nil; suspendNativePagePreparation()
+            }
+        }
+    }
+    private(set) var nativeURLAuthorityEpoch: UInt64 = 0
+    var pendingNativeURLNavigation: BrowserPendingNativeURLNavigation?
+    var nativePagePreparationTask: Task<Void,Never>?
+    var nativePageWorkGeneration = UUID()
+    var nativeTabCloseRequests: [UUID:UUID] = [:]
+    var nativePreparingTabIDs: Set<UUID> = []
+    var pendingNativeInitialClaim: UUID?
+    var pendingNativeInitialSelection: UUID?
+    var nativeInitialClaimTask: Task<Void,Never>?
     @Published var websiteProcessRecoveries: [ObjectIdentifier: WebsiteProcessRecovery] = [:]
     var readerSessions: [ObjectIdentifier: ReaderSession] = [:]
     var websitePromptRequests: [UUID: WebsitePromptRequest] = [:]
-    private(set) var tabSelectionGeneration = UUID()
+    private(set) var tabSelectionGeneration = UUID() { didSet { reconcileNativePageFind() } }
     private var fullscreenSelectionRequests: [ObjectIdentifier: UUID] = [:]
     func cancelPendingFullscreenSelection(for web: WKWebView) {
         fullscreenSelectionRequests.removeValue(forKey: ObjectIdentifier(web))
@@ -314,7 +380,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var viewProfileIDs: [UUID: UUID] = [:]
     var namedDataStores: [UUID: WKWebsiteDataStore] = [:]
     var persistedProfileIDs: Set<UUID> = [BrowserProfile.defaultID] {
-        didSet { windowGroup?.writerStateDidChange(from: self) }
+        didSet { windowGroup?.writerStateDidChange(from: self); profileStateDidChange() }
     }
     var closingPages: [ClosingProfilePage] = []
     var accessOrder: [UUID] = []
@@ -341,6 +407,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var currentView: WKWebView? { focusedID.flatMap { views[$0] } }
     func focusPane(_ id: UUID) {
         guard visiblePaneIDs.contains(id), (windowGroup?.presentation(tabID: id, in: self) ?? .owned) == .owned else { return }
+        defer { scheduleNativePages() }
         let previous = focusedID
         if previous != id { tabSelectionGeneration = UUID() }
         activePaneID = id
@@ -351,15 +418,21 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
     }
 
-    init(isPrivate: Bool = false, dataRoot: URL? = nil, keyProvider: ((Bool) throws -> SymmetricKey)? = nil,
+    init(isPrivate: Bool = false, pageEngine: BrowserPageEngine? = nil, dataRoot: URL? = nil, keyProvider: ((Bool) throws -> SymmetricKey)? = nil,
          metadataKeyAccess: MetadataKeyAccess? = nil, windowGroup: BrowserWindowGroup? = nil,
-         websiteProtection:WebsiteProtectionService? = nil) {
+         websiteProtection:WebsiteProtectionService? = nil, localTitleGenerator: (any LocalTitleGenerating)? = nil,
+         localTitleScheduler: LocalTitleTidyScheduler? = nil) {
         self.isPrivate = isPrivate
+        let inheritedEngine = windowGroup?.root?.pageEngine
+        precondition(inheritedEngine == nil || pageEngine == nil || inheritedEngine == pageEngine,"A window group cannot mix browser engines")
+        self.pageEngine = inheritedEngine ?? pageEngine ?? .webKit
         self.windowGroup = windowGroup
         self.websiteProtection = websiteProtection ?? windowGroup?.root?.websiteProtection ?? .shared
+        self.localTitleGenerator = localTitleGenerator ?? windowGroup?.root?.localTitleGenerator ?? OnDeviceTitleModel()
+        self.localTitleScheduler = localTitleScheduler ?? windowGroup?.root?.localTitleScheduler ?? .shared
         self.metadataKeyAccess = metadataKeyAccess ?? .shared
-        privateDataStore = isPrivate ? .nonPersistent() : nil
-        privateUserContentController = isPrivate ? WKUserContentController() : nil
+        privateDataStore = isPrivate && self.pageEngine == .webKit ? .nonPersistent() : nil
+        privateUserContentController = isPrivate && self.pageEngine == .webKit ? WKUserContentController() : nil
         let requestedRoot = dataRoot ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("OpenBrowser", isDirectory: true)
         let root = isPrivate ? requestedRoot : requestedRoot.standardizedFileURL.resolvingSymlinksInPath()
         sessionURL = root.appendingPathComponent("session-v2.sealed")
@@ -381,6 +454,9 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
     }
     func startArchiveTimer() {
+        // Native lifecycle coordination must retire its actual pages before it
+        // owns an archive schedule; the WK scheduler cannot do that work.
+        guard pageEngine == .webKit else { return }
         let writer = metadataWriter
         if writer !== self { writer.startArchiveTimer(); return }
         guard !isShuttingDown, archiveTimer?.isValid != true, !isPrivate || !allQuickPages.isEmpty else { return }
@@ -426,8 +502,12 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         catch { savingEnabled = false; message = "Couldn’t save your data. Existing data is preserved. \(error.localizedDescription)" }
     }
     func shutdown() {
-        guard !isShuttingDown else { return }
+        guard acceptsNewRuntimeWork else { return }
+        shutdownStarted = true
+        objectWillChange.send()
+        detachPageSource()
         miniPlayerController?.invalidate()
+        retainedLocalTitleTidy?.invalidate()
         retainedEaselDrafts?.invalidate(); retainedEaselDrafts = nil
         closeEaselAssets()
         tabSelectionGeneration = UUID(); fullscreenSelectionRequests.removeAll()
@@ -447,9 +527,11 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func select(_ id: UUID) {
         guard session.spaces[spaceIndex].tabs.contains(where: { $0.id == id }) else { return }
         tabSelectionGeneration = UUID()
+        let selection = tabSelectionGeneration
         if deferFullscreenSelection(id) { return }
         if focusedID != id { dismissCommand(); cancelRecentTabSwitcher() }
         if let windowGroup, !windowGroup.claimPresentation(tabID: id, in: self) { return }
+        guard tabSelectionGeneration == selection else { return }
         if splitLayout?.tabIDs.contains(id) == true {
             focusPane(id)
             return
@@ -522,6 +604,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
     }
     @discardableResult func newTab(url: URL? = nil, in ownerID: UUID? = nil, activate: Bool = true) -> UUID {
+        if pageEngine == .chromium,let url { return createNativeURLTab(url,in:ownerID,activate:activate) }
         let tab = BrowserCore.Tab(title: url?.host ?? "New Tab", url: url?.absoluteString ?? "")
         let index = ownerID.flatMap { id in session.spaces.firstIndex(where: { $0.id == id }) } ?? spaceIndex
         session.spaces[index].tabs.append(tab); session.spaces[index].selected = tab.id
@@ -532,6 +615,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func close(_ id: UUID, afterClosing: (() -> Void)? = nil) {
         guard flushEaselDrafts(tabID: id) else { return }
         if beginEaselTabClose(id, afterClosing: afterClosing) { return }
+        if pageEngine == .chromium { closeNativeTab(id,afterClosing:afterClosing); return }
         for owner in pageStores {
             if let web = owner.views[id] { owner.fullscreenSelectionRequests.removeValue(forKey: ObjectIdentifier(web)) }
         }
@@ -557,6 +641,23 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             return
         }
         if quickPage(id) != nil { do { try closeQuickPage(id); afterClosing?() } catch { message = error.localizedDescription }; return }
+        commitClosedTab(id,afterClosing:afterClosing)
+    }
+    /// The native source calls this only after actual removal. WebKit reaches
+    /// it after its existing fullscreen/retirement gates above.
+    func commitClosedTab(_ id:UUID,removingFromSidebar:Bool = false,afterClosing:(() -> Void)? = nil) {
+        if removingFromSidebar {
+            if !session.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) }) {
+                guard let profile = profileID(for:id),var closed = favorites(for:profile).first(where: { $0.id == id }) else { return }
+                closed.pinned = false; closed.favorite = nil; closed.originalPinnedTitle = nil
+                mutateLibrary(for:profile) { value in
+                    value.favoriteTabs?.removeAll(where: { $0.id == id })
+                    if !closed.url.isEmpty { value.closedTabs.insert(closed,at:0); value.closedTabs = Array(value.closedTabs.prefix(30)) }
+                }
+                save(); afterClosing?(); return
+            }
+            update(id) { $0.pinned = false; $0.favorite = nil; $0.originalPinnedTitle = nil }
+        }
         if !session.spaces.contains(where: { $0.tabs.contains(where: { $0.id == id }) }), let favorite = tab(id), favorite.favorite == true {
             update(id) { $0.url = $0.homeURL ?? $0.url; $0.title = $0.pinnedTitle ?? $0.title }; discardSharedView(id); afterClosing?(); return
         }
@@ -588,8 +689,9 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         update(id) {
             $0.pinned.toggle()
             if $0.pinned { $0.homeURL = $0.url; $0.pinnedTitle = $0.title }
-            else { $0.favorite = nil; $0.folder = nil; $0.homeURL = nil; $0.pinnedTitle = nil }
+            else { $0.favorite = nil; $0.folder = nil; $0.homeURL = nil; $0.pinnedTitle = nil; $0.originalPinnedTitle = nil }
         }
+        if tab(id)?.pinned == true { requestLocalTitleTidy(id) }
     }
     func favorites(for profile: UUID) -> [BrowserCore.Tab] {
         library(for: profile).favoriteTabs ?? session.spaces.filter { isPrivate || $0.effectiveProfileID == profile }.flatMap(\.tabs).filter { $0.favorite == true }
@@ -624,15 +726,26 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         }
     }
     func toggleFavorite(_ id: UUID) {
+        let wasPinned = tab(id)?.pinned == true
         if favorites.contains(where: { $0.id == id }) { _ = materializeFavorite(id) }
         update(id) {
             $0.favorite = !($0.favorite ?? false)
             if $0.favorite == true { $0.pinned = true; $0.homeURL = $0.homeURL ?? $0.url; $0.pinnedTitle = $0.pinnedTitle ?? $0.title }
         }
+        if !wasPinned, tab(id)?.pinned == true { requestLocalTitleTidy(id) }
     }
     func removeFromSidebar(_ id: UUID) {
+        if pageEngine == .chromium {
+            guard flushEaselDrafts(tabID:id) else { return }
+            let profile = profileID(for:id)
+            if beginEaselTabClose(id,afterClosing: { [weak self] in
+                guard let self,self.acceptsNewRuntimeWork,self.profileID(for:id) == profile else { return }
+                self.commitClosedTab(id,removingFromSidebar:true)
+            }) { return }
+            closeNativeTab(id,removingFromSidebar:true); return
+        }
         if favorites.contains(where: { $0.id == id }) { _ = materializeFavorite(id) }
-        update(id) { $0.pinned = false; $0.favorite = nil }; close(id)
+        update(id) { $0.pinned = false; $0.favorite = nil; $0.originalPinnedTitle = nil }; close(id)
     }
     @discardableResult func move(_ id: UUID, to destination: UUID, allowProfileChange: Bool = false) -> Bool {
         guard let source = tab(id) else { return false }
@@ -649,11 +762,27 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     }
     func navigate(_ input: String) {
         let editing = commandVisible, new = commandOpensNewTab
+        let siteSearch = editing ? commandSiteSearch : nil
+        var nativeGeneration: UUID?
         do {
             if editing { guard let context = commandContext, matchesSearchInputContext(context) else { throw SearchInputError.contextChanged } }
             guard !profileUnavailable(activeProfileID), !isShuttingDown,
                   extensionPopupProfileID == nil || space.effectiveProfileID == extensionPopupProfileID else { throw ProfileError.pending }
-            let url = try resolveSearchInput(input, selection: editing ? commandSiteSearch : nil)
+            let url = try resolveSearchInput(input, selection: siteSearch)
+            if pageEngine == .chromium {
+                let generation = UUID(); tabSelectionGeneration = generation
+                nativeGeneration = generation
+                let request = try nativeURLNavigationRequest()
+                let reusableBlank = selectedTab?.url.isEmpty == true
+                let existingID = new && !reusableBlank ? nil : focusedID
+                if let existingID {
+                    if let windowGroup,!windowGroup.claimPresentation(tabID:existingID,in:self) { throw SearchInputError.contextChanged }
+                    try existingEaselDrafts?.flush(tabID:existingID)
+                }
+                try navigateNativePage(existingID,to:url,request:request,generation:generation)
+                commandVisible = false
+                return
+            }
             let peek = editing && !new ? primaryPeekView : nil
             if let peek {
                 guard !extensionOriginPopups.contains(peek) else { throw ExtensionHostError.unsupportedWebsitePopup }
@@ -671,7 +800,16 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             update(id) { $0.url = url.absoluteString; $0.title = url.host ?? "Page" }
             loadWebsite(view(for: id), to: url)
         } catch {
-            if editing { commandError = error.localizedDescription }
+            if let nativeGeneration,tabSelectionGeneration != nativeGeneration { return }
+            if editing {
+                if pageEngine == .chromium,!commandVisible {
+                    commandVisible = true; command = input; commandContext = searchInputContext()
+                    commandOpensNewTab = new; commandSiteSearch = siteSearch
+                    if let failure = error as? BrowserNativeURLNavigationError,
+                       case .retainedTab(let id) = failure,focusedID == id { commandOpensNewTab = false }
+                }
+                commandError = error.localizedDescription
+            }
             else { message = error.localizedDescription }
         }
     }
@@ -733,6 +871,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func view(for id: UUID, configuration: WKWebViewConfiguration? = nil,
               restoringInteractionState interactionState: Any? = nil, retaining sourceID: UUID? = nil,
               deferringInitialNavigation: Bool = false) -> WKWebView {
+        precondition(pageEngine == .webKit,"WebKit page creation requires a WebKit store")
         if EaselRoute.isNative(tab(id)?.url ?? "") {
             let isolated = WKWebViewConfiguration()
             isolated.websiteDataStore = .nonPersistent()
@@ -761,6 +900,7 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
         return web
     }
     func registerView(_ web: WKWebView, for id: UUID, profile: UUID) {
+        guard pageEngine == .webKit else { return }
         guard !EaselRoute.isNative(tab(id)?.url ?? "") else { return }
         if let previous = views[id], previous !== web { discardView(id) }
         accessOrder.removeAll { $0 == id }; accessOrder.append(id)
@@ -788,6 +928,12 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
                 Task { @MainActor in guard let self, self.views[id] === web else { return }; self.revision += 1 }
             },
             web.observe(\.estimatedProgress, options: [.new]) { [weak self] _, _ in Task { @MainActor in self?.revision += 1 } },
+            web.observe(\.underPageBackgroundColor, options: [.new]) { [weak self] web, _ in
+                Task { @MainActor in
+                    guard let self, !self.isShuttingDown, self.views[id] === web else { return }
+                    web.needsDisplay = true
+                }
+            },
             web.observe(\.isLoading, options: [.new]) { [weak self] _, _ in Task { @MainActor in self?.revision += 1 } }
         ]
         extensionBrowserStateChanged()

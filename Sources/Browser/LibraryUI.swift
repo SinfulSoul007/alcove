@@ -63,12 +63,31 @@ struct LibraryPanel: View {
                         }.padding(.vertical, 5)
                     }
                 }
-                if section == .history { Button("Clear History and Archive") { store.clearHistory() }.disabled(!store.canModifyLocalMetadata || (!store.isPrivate && store.profileUnavailable(store.activeProfileID))) }
+                if section == .history {
+                    Button(store.usesSeparateChromiumHistory ? "Clear Alcove History and Archive" : "Clear History and Archive") {
+                        store.clearHistory()
+                    }.disabled(!store.canModifyLocalMetadata || (!store.isPrivate && store.profileUnavailable(store.activeProfileID)))
+                    if store.usesSeparateChromiumHistory {
+                        ChromiumProfileControlButton(store: store, control: .history, panel: .library)
+                        Text("Chromium keeps its own history and visited-link records.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             } else if section == .archive {
                 Picker("Archive source", selection: $archiveFilter) { Text("All Tabs").tag("All"); Text("Quick Browse").tag("Quick Browse") }.pickerStyle(.segmented)
-                if let archiveError { Text(archiveError).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
+                if let archiveError {
+                    Text(archiveError).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                        .accessibilityIdentifier("AlcoveArchiveRestoreError")
+                }
                 if archivedTabs.isEmpty { empty(archiveFilter == "All" ? "Archived tabs will appear here." : "Archived Quick Browse pages will appear here.") }
                 else { List(archivedTabs) { tab in archiveRow(tab, profileID: store.activeProfileID) } }
+            } else if store.pageEngine == .chromium {
+                #if canImport(ArdiaCore)
+                if let downloads=store.chromiumDownloads {ChromiumDownloadsPanel(downloads:downloads,profileID:store.activeProfileID)}
+                else {NativeDownloadsUnavailable(isPrivate:store.isPrivate)}
+                #else
+                NativeDownloadsUnavailable(isPrivate:store.isPrivate)
+                #endif
             } else {
                 if let downloadError { Text(downloadError).font(.caption).foregroundStyle(.red) }
                 let downloads = store.downloadsForActiveProfile
@@ -141,6 +160,7 @@ struct LibraryPanel: View {
                     do { _ = try store.restoreQuickArchive(tab.id, profileID: profileID); store.libraryVisible = false }
                     catch { archiveError = error.localizedDescription }
                 }.help("Restore in a compact window")
+                    .accessibilityIdentifier("AlcoveRestoreQuickArchive-\(tab.id.uuidString)")
                 Button("Open in Space") {
                     do { _ = try store.restoreQuickArchiveInSpace(tab.id, profileID: profileID); store.libraryVisible = false }
                     catch { archiveError = error.localizedDescription }
@@ -151,8 +171,30 @@ struct LibraryPanel: View {
     private func empty(_ text: String) -> some View { VStack { Spacer(); Text(text).foregroundStyle(.secondary); Spacer() }.frame(maxWidth: .infinity) }
 }
 
+private struct ChromiumProfileControlButton: View {
+    @ObservedObject var store: BrowserStore
+    let control: ChromiumProfileControl
+    let panel: BrowserPanel
+    @State private var unavailable = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button("Open \(control.title)…") {
+                unavailable = !store.requestChromiumProfileControl(control, from: panel)
+            }
+            .accessibilityIdentifier(control == .history ? "open-chromium-history" : "open-chromium-browsing-data")
+            .disabled(!store.canModifyLocalMetadata || store.profileUnavailable(store.activeProfileID))
+            if unavailable {
+                Text("Couldn’t open \(control.title). Select a live tab in this profile and try again.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 struct SettingsPanel: View {
     @ObservedObject var store: BrowserStore
+    let updates: UpdateController
     var availableHeight: Double = 620
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -172,13 +214,18 @@ struct SettingsPanel: View {
                 Button("Welcome Tour") { store.presentedPanel = nil; store.onboardingVisible = true }.disabled(store.isPrivate || !store.savingEnabled)
                 Button("Updates…") { store.updatesVisible = true }
             }
+            GroupBox("Default Browser"){DefaultBrowserControl().padding(8)}
+            PinnedTitleSettings(store: store)
             GroupBox("Privacy") {
                 VStack(alignment: .leading, spacing: 12) {
                     if !store.savingEnabled && !store.isPrivate {
-                        Button(store.unlocking ? "Unlocking…" : "Unlock Local Data…") { store.unlockLocalData() }.disabled(store.unlocking)
-                        Text("Saving is paused. Existing data is preserved until Keychain access is restored.").foregroundStyle(.orange)
+                        let canRetry = store.metadataWriter.vault != nil
+                        Button(canRetry ? (store.unlocking ? "Retrying…" : "Retry Saving") : (store.unlocking ? "Unlocking…" : "Unlock Local Data…")) {
+                            store.unlockLocalData()
+                        }.disabled(store.unlocking)
+                        Text("Local saving is paused. Your existing data is preserved.").foregroundStyle(.orange)
                     }
-                    Text(store.isPrivate ? "Private window: cookies and website storage stay in memory. Sessions and history are not saved." : "Sessions, profile libraries and preferences are encrypted locally with a key held in macOS Keychain. Website storage is managed separately by WebKit.")
+                    Text(store.isPrivate ? "Private window: cookies and website storage stay in memory. Sessions and history are not saved." : "Sessions, profile libraries and preferences are encrypted locally with a key held in macOS Keychain. Website storage is managed separately by \(store.pageEngine == .chromium ? "Chromium" : "WebKit").")
                     if store.isPrivate {
                         Text("This window has temporary website storage, separate from normal profiles. Manage normal profiles using Alcove → Manage Profiles.")
                     } else {
@@ -188,9 +235,21 @@ struct SettingsPanel: View {
                     Text("No Alcove account, sync service or app analytics.")
                     Text("Camera and microphone requests require your permission. Location and notification features are not supported in this preview.")
                     HStack {
-                        Button("Clear History") { store.clearHistory() }.disabled(!store.canModifyLocalMetadata || (!store.isPrivate && store.profileUnavailable(store.activeProfileID)))
-                        Button(!store.isPrivate && store.activeProfile.isPendingClear ? "Retry Website Data Clear…" : "Clear Website Data…") { store.requestClearProfileData(store.activeProfileID) }
-                            .disabled(!store.canModifyLocalMetadata || store.profileDataOperationInProgress || (!store.isPrivate && (store.activeProfile.isPendingDeletion || (!store.activeProfile.isPendingClear && store.profileUnavailable(store.activeProfileID)))))
+                        Button(store.usesSeparateChromiumHistory ? "Clear Alcove History" : "Clear History") {
+                            store.clearHistory()
+                        }.disabled(!store.canModifyLocalMetadata || (!store.isPrivate && store.profileUnavailable(store.activeProfileID)))
+                        if store.supportsProfileDataErasure {
+                            Button(!store.isPrivate && store.activeProfile.isPendingClear ? "Retry Website Data Clear…" : "Clear Website Data…") { store.requestClearProfileData(store.activeProfileID) }
+                                .disabled(!store.canModifyLocalMetadata || store.profileDataOperationInProgress || (!store.isPrivate && (store.activeProfile.isPendingDeletion || (!store.activeProfile.isPendingClear && store.profileUnavailable(store.activeProfileID)))))
+                        }
+                    }
+                    if store.usesSeparateChromiumHistory {
+                        ChromiumProfileControlButton(store: store, control: .clearBrowsingData, panel: .settings)
+                        Text("Clear Alcove History removes Alcove history, recently closed tabs, and archive for this profile. Use Chromium Browsing Data to review Chromium’s own history and website data.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else if !store.supportsProfileDataErasure {
+                        Text("Clearing website data is unavailable in this build. Clear History removes the history, recently closed tabs, and archive for the current profile.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }.font(.system(size: 12)).padding(8).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -207,13 +266,18 @@ struct SettingsPanel: View {
             }.disabled(store.isPrivate || !store.savingEnabled)
             GroupBox("Quick Browse") {
                 VStack(alignment: .leading, spacing: 12) {
-                    Toggle("Open links from other apps in compact windows", isOn: Binding(get: { store.effectiveDefaultLinkDestination == .quickBrowse }, set: { value in do { try store.setDefaultLinkDestination(value ? .quickBrowse : .mostRecentSpace) } catch { store.message = error.localizedDescription } }))
-                        .disabled(!store.canEditLinkRules)
-                    Text("Uses your normal profile or the profile remembered for that exact hostname. Select Alcove as your default web browser in macOS to receive other apps’ web links.").font(.caption).foregroundStyle(.secondary)
-                    Picker("Auto-archive inactive quick pages", selection: Binding(get: { let value = store.preferences.quickBrowseArchiveHours ?? 6; return [0, 6, 12, 24].contains(value) ? value : 6 }, set: { store.preferences.quickBrowseArchiveHours = $0; store.save() })) {
-                        Text("Off").tag(0); Text("After 6 hours").tag(6); Text("After 12 hours").tag(12); Text("After 24 hours").tag(24)
+                    if store.supportsQuickLinkRouting {
+                        Toggle("Open links from other apps in compact windows", isOn: Binding(get: { store.effectiveDefaultLinkDestination == .quickBrowse }, set: { value in do { try store.setDefaultLinkDestination(value ? .quickBrowse : .mostRecentSpace) } catch { store.message = error.localizedDescription } }))
+                            .disabled(!store.canEditLinkRules)
+                        Text("Uses your normal profile or the profile remembered for that exact hostname. Select Alcove as your default web browser in macOS to receive other apps’ web links.").font(.caption).foregroundStyle(.secondary)
+                        Picker("Auto-archive inactive quick pages", selection: Binding(get: { let value = store.preferences.quickBrowseArchiveHours ?? 6; return [0, 6, 12, 24].contains(value) ? value : 6 }, set: { store.preferences.quickBrowseArchiveHours = $0; store.save() })) {
+                            Text("Off").tag(0); Text("After 6 hours").tag(6); Text("After 12 hours").tag(12); Text("After 24 hours").tag(24)
+                        }
+                        Text("Keeps focused or loading pages, active playback/capture and open dialogs. Archiving closes the live page and can discard unsaved forms. Restore it from Library → Archive → Quick Browse, or choose Off to keep pages open.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("Quick Browse is unavailable for links in this build. Choose a Space in Link Routing.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    Text("Keeps focused or loading pages, active playback/capture and open dialogs. Archiving closes the live page and can discard unsaved forms. Restore it from Library → Archive → Quick Browse, or choose Off to keep pages open.").font(.caption).foregroundStyle(.secondary)
                     if !store.isPrivate, let choices = store.preferences.quickDomainChoices, !choices.isEmpty {
                         Divider()
                         Text("Remembered profiles").font(.system(size: 12, weight: .medium))
@@ -231,8 +295,12 @@ struct SettingsPanel: View {
             }.disabled(!store.canModifyLocalMetadata)
             GroupBox("Updates") {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle("Check for updates automatically", isOn: Binding(get: { store.preferences.automaticUpdateChecks ?? false }, set: { store.setAutomaticUpdateChecks($0) }))
-                    Text("When enabled, Alcove contacts GitHub at most once a day. Browsing history is never sent, and installers are opened only when you choose.").font(.caption).foregroundStyle(.secondary)
+                    if updates.updatesEnabled {
+                        Toggle("Check for updates automatically", isOn: Binding(get: { store.preferences.automaticUpdateChecks ?? false }, set: { store.setAutomaticUpdateChecks($0) }))
+                        Text("When enabled, Alcove contacts GitHub at most once a day. Browsing history is never sent, and installers are opened only when you choose.").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text(updates.unavailableReason).font(.caption).foregroundStyle(.secondary)
+                    }
                 }.padding(8)
             }.disabled(store.isPrivate || !store.savingEnabled)
             Text("Unsigned preview · Not notarized by Apple · Security review and broader compatibility testing remain in progress.").font(.caption).foregroundStyle(.secondary)

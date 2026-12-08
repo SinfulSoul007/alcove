@@ -78,27 +78,29 @@ struct BrowserSidebar: View {
         let standardSpacing = 7.0
         let extensionsInTitlebar = availableChrome >= navigationButtonsWidth + extensionsWidth + 4 * standardSpacing
         let chromeSpacing = extensionsInTitlebar ? standardSpacing : max(0, min(standardSpacing, (availableChrome - navigationButtonsWidth) / 3))
+        let navigation = store.primaryPageBackend?.navigationSnapshot?.state
         let extensions = ExtensionControls(store: store, web: store.primaryWebsiteView)
             .frame(width: extensionsWidth, height: 26)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: chromeSpacing) {
                 mini("sidebar.left", "Hide Sidebar") { store.sidebarVisible = false }
-                mini("arrow.left", "Back") { store.primaryWebsiteView?.goBack() }.disabled(store.primaryWebsiteView?.canGoBack != true)
-                mini("arrow.right", "Forward") { store.primaryWebsiteView?.goForward() }.disabled(store.primaryWebsiteView?.canGoForward != true)
-                mini(store.primaryWebsiteView?.isLoading == true ? "xmark" : "arrow.clockwise", "Reload / Stop") { if store.primaryWebsiteView?.isLoading == true { store.primaryWebsiteView?.stopLoading() } else { store.primaryWebsiteView?.reload() } }
+                mini("arrow.left", "Back") { store.primaryPageBackend?.navigate(.back) }.disabled(navigation?.canGoBack != true)
+                mini("arrow.right", "Forward") { store.primaryPageBackend?.navigate(.forward) }.disabled(navigation?.canGoForward != true)
+                mini(navigation?.isLoading == true ? "xmark" : "arrow.clockwise", "Reload / Stop") { store.primaryPageBackend?.navigate(.reloadOrStop) }
                 if extensionsInTitlebar { extensions }
             }.padding(.leading, chromeLeading).padding(.trailing, chromeTrailing)
                 .frame(maxWidth: .infinity, alignment: .leading).frame(height: chrome.height)
                 .background(NativeChromeReader(chrome: chrome))
             HStack(spacing: 8) {
-                Button { store.showCommand() } label: {
+                HStack(spacing: 0) {
+                    ConnectionInformationControl(store: store, web: store.currentView).padding(.leading, 6)
+                    Button { store.showCommand() } label: {
                     HStack {
-                        if store.currentView?.url?.scheme == "https" && store.currentView?.hasOnlySecureContent == true { Image(systemName: "lock.fill").font(.system(size: 9)).opacity(0.5) }
                         Text(EaselRoute.isNative(store.sidebarAddressURL?.absoluteString ?? "") ? "Easel" : (store.sidebarAddressURL?.host ?? "Search or enter URL")).font(.system(size: 12, weight: .medium)).lineLimit(1)
                         Spacer(minLength: 0)
-                    }.padding(.horizontal, 12).frame(height: 36)
-                        .background(theme.tile, in: RoundedRectangle(cornerRadius: 10))
-                }.buttonStyle(.plain)
+                    }.padding(.horizontal, 8).frame(height: 36)
+                    }.buttonStyle(.plain)
+                }.background(theme.tile, in: RoundedRectangle(cornerRadius: 10))
                 ReaderControl(store: store, web: store.primaryPeekView ?? store.currentView)
                 if !extensionsInTitlebar { extensions }
             }.padding(.horizontal, 8).padding(.bottom, 8)
@@ -115,9 +117,11 @@ struct BrowserSidebar: View {
                                 .onDrag { store.beginSidebarTabDrag(tab.id) }.contextMenu {
                                     PinnedAddressMenu(store: store, tabID: tab.id, actions: actions)
                                     Button("Rename Tab…") { store.requestRenameSidebarTab(tab.id) }.disabled(!store.canModifyLocalMetadata)
+                                    LocalTitleRestoreAction(store: store, tabID: tab.id)
                                     if tab.customTitle != nil {
                                         Button("Restore Tab Name") { store.restoreSidebarTabName(tab.id) }.disabled(!store.canModifyLocalMetadata)
                                     }
+                                    SidebarTabAudioMenu(store:store,tabID:tab.id)
                                     Button("Duplicate Tab") { store.duplicateSidebarTab(tab.id) }.disabled(!store.canDuplicateSidebarTab(tab.id))
                                     TabFolderDestinations(store: store, tabID: tab.id, spaceID: store.space.id)
                                     Button("Remove from Favorites") { store.toggleFavorite(tab.id) }.disabled(!store.canModifyLocalMetadata)

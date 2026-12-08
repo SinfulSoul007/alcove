@@ -161,7 +161,8 @@ private struct EaselCapturePreview: View {
             }.controlSize(.small).disabled(saving)
                 Toggle("Live capture", isOn: $draft.isLive)
                     .disabled(!source.canCaptureLive || source.capturedViewport == nil || saving)
-                Text(source.canCaptureLive && source.capturedViewport != nil
+                Text(source.isNative ? "This capture is saved as an image of the displayed page."
+                     : source.canCaptureLive && source.capturedViewport != nil
                      ? "Play this webpage inside its Easel. It stays offline until you choose Play."
                      : "Live capture needs a stable webpage viewport. This preview can be saved as an image.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

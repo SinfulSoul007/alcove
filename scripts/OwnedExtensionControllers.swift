@@ -17,7 +17,14 @@ import BrowserCore
         try JSONEncoder().encode(ids).write(to:manifest,options:.atomic)
         try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:manifest.path)
     }
-    func cleanup() async -> Bool {
+    func cleanup(reportRecords:Bool = false) async -> Bool {
+        func report(_ stage:String,_ id:UUID,_ records:[WKWebExtension.DataRecord]) {
+            print("INFO: Owned extension controller \(id) \(stage) record count=\(records.count)")
+            for record in records.prefix(16) {
+                let errors = record.errors.prefix(8).map { ($0 as NSError).code }
+                print("INFO: Owned extension record id=\(record.uniqueIdentifier.prefix(128)) name=\(record.displayName.prefix(128)) total=\(record.totalSizeInBytes) local=\(record.sizeInBytes(ofTypes:[.local])) sync=\(record.sizeInBytes(ofTypes:[.synchronized])) errorCodes=\(errors)")
+            }
+        }
         for id in ids {
             let configuration = WKWebExtensionController.Configuration(identifier:id)
             configuration.defaultWebsiteDataStore = .nonPersistent()
@@ -28,13 +35,16 @@ import BrowserCore
             // an error if session storage is queried on a controller without that context.
             let types = WKWebExtensionController.allExtensionDataTypes.subtracting([.session])
             let records = await controller.dataRecords(ofTypes:types)
+            if reportRecords {report("before removal",id,records)}
             await controller.removeData(ofTypes:types,from:records)
             guard records.allSatisfy({$0.errors.isEmpty}) else {
+                if reportRecords {report("failed removal input",id,records)}
                 print("FAIL: Owned extension data removal reported errors: \(records.flatMap(\.errors))");return false
             }
             // The public API retains an empty State.plist (display name/ID), so an empty
             // record list is not the erasure contract. Actual extension storage must be zero.
             let remaining = await controller.dataRecords(ofTypes:types)
+            if reportRecords {report("after removal",id,remaining)}
             guard remaining.allSatisfy({$0.errors.isEmpty && $0.totalSizeInBytes == 0}) else {
                 print("FAIL: Owned extension data after removal: \(remaining.map { ($0.totalSizeInBytes,$0.errors) })");return false
             }

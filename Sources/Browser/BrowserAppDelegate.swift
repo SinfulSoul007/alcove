@@ -18,22 +18,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var pendingStartupQuickRequests:[UUID:Int] = [:]
     var quickWindows: [QuickWindowKey: QuickBrowseWindowController] = [:]
     let easelCapture = EaselCaptureCoordinator()
+    var nativeReaderSessions: [ObjectIdentifier: BrowserNativeReaderSession] = [:]
     let pageOutput: PageOutputCoordinator
+    lazy var nativePDFExports = BrowserNativePDFExportController(output: pageOutput)
     lazy var bookmarkExports = BookmarkExportController(output: pageOutput)
     lazy var easelExports = EaselExportController(output: pageOutput)
     let outputTermination: PageOutputTermination
-    let updates = UpdateController(installedTag: Bundle.main.object(forInfoDictionaryKey: "AlcoveReleaseTag") as? String ?? "unknown")
+    let updates: UpdateController
     var normalWindow: NSWindow?
     var spacesMenu: NSMenu?
+    private(set) var builtMainMenu: NSMenu?, builtWindowsMenu: NSMenu?
     var escapeMonitor: Any?
     var paneFocusMonitor: Any?
     var updateTimer: Timer?
     private var terminating = false
+    private var launched = false
+    private var terminationGeneration: UInt64 = 0
+    private struct HeldPrimaryClose {
+        let owner: BrowserWindowOwner
+        let store: BrowserStore
+        let closePages: Bool
+    }
+    private var heldPrimaryCloses: [UUID: HeldPrimaryClose] = [:]
+    private struct CancelledTermination {
+        let closes: [UUID: HeldPrimaryClose]
+        let dismiss: () -> Void
+    }
+    private var cancelledTerminations: [UUID: CancelledTermination] = [:]
+    var terminalCleanupComplete = false
+    let pageEngine: BrowserPageEngine
+    let primaryWindows: (any BrowserPrimaryWindowProviding)?
+    let makePrimaryStore: @MainActor (Bool, BrowserPageEngine) -> BrowserStore
+    let makeOpenFilePanel: @MainActor () -> NSOpenPanel
+    var localFileOpenRequests: [ObjectIdentifier: BrowserLocalFileOpenRequest] = [:]
+    var lastPrimaryWindowError: Error?
     private var fullscreenWindowCloseRequests: [ObjectIdentifier: UUID] = [:]
     override convenience init() { self.init(pageOutput: PageOutputCoordinator()) }
-    init(pageOutput: PageOutputCoordinator, quitPresenter: PageOutputQuitPresenter? = nil) {
-        self.pageOutput = pageOutput
-        outputTermination = PageOutputTermination(output: pageOutput, presenter: quitPresenter ?? PageOutputNative().quitPresenter)
+    init(pageOutput: PageOutputCoordinator? = nil, quitPresenter: PageOutputQuitPresenter? = nil,
+         primaryWindows: (any BrowserPrimaryWindowProviding)? = nil,
+         makeOpenFilePanel: @escaping @MainActor () -> NSOpenPanel = { NSOpenPanel() },
+         makeStore: (@MainActor (Bool, BrowserPageEngine) -> BrowserStore)? = nil) {
+        let resolvedOutput = pageOutput ?? PageOutputCoordinator()
+        self.pageOutput = resolvedOutput
+        self.primaryWindows = primaryWindows; pageEngine = primaryWindows?.engine ?? .webKit
+        self.makeOpenFilePanel = makeOpenFilePanel
+        updates = UpdateController(installedTag: Bundle.main.object(forInfoDictionaryKey: "AlcoveReleaseTag") as? String ?? "unknown", product: pageEngine == .chromium ? .chromiumPreview : .webKit)
+        makePrimaryStore = makeStore ?? { BrowserStore(isPrivate: $0, pageEngine: $1) }
+        outputTermination = PageOutputTermination(output: resolvedOutput, presenter: quitPresenter ?? PageOutputNative().quitPresenter)
         super.init()
     }
     var activeBrowserWindow: NSWindow? {
@@ -43,7 +74,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var activeQuick: QuickBrowseWindowController? { quickWindows.values.first { $0.window === activeBrowserWindow } }
     private func registeredBrowserStore(in window: NSWindow?) -> BrowserStore? {
         guard let window else { return nil }
-        return quickWindows.values.first { $0.window === window }?.store ?? windows[window]
+        if let quick = quickWindows.values.first(where: { $0.window === window }) { return quick.store }
+        guard !terminalCleanupComplete, let store = windows[window], !store.isShuttingDown else { return nil }
+        if store.pageEngine == .chromium, primaryWindows?.owns(window, store: store) != true { return nil }
+        return store
     }
     func fullscreenTarget(in window: NSWindow?) -> (store: BrowserStore, web: WKWebView, window: NSWindow, presentation: WebsiteFullscreen)? {
         guard let window else { return nil }
@@ -68,6 +102,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let quick = activeQuick { return quick.activeWebView }
         guard let store = activeStore else { return nil }
         return store.primaryPeekView ?? store.focusedEaselLivePage(in: activeBrowserWindow) ?? store.currentView
+    }
+    var activePageBackend: (any BrowserPageBackend)? {
+        guard let store = activeStore else { return nil }
+        if let web = activeWebView { return store.pageBackend(for: web) }
+        return store.pageEngine == .chromium ? store.primaryPageBackend : nil
     }
     func outputTarget(in window: NSWindow?) -> (store: BrowserStore, web: WKWebView, window: NSWindow)? {
         if let target = fullscreenTarget(in: window) { return (target.store, target.web, target.window) }
@@ -108,6 +147,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return true
     }
     func performPageOutput(_ command: PageOutputCommand, in window: NSWindow?) {
+        if pageEngine == .chromium, case .printPage = command {
+            guard let target = nativePrintTarget(in: window) else { return }
+            if !target.backend.printPage(expectedContext: target.context, validating: target.isCurrent), target.isCurrent() {
+                target.store.message = "Couldn’t print this page."
+            }
+            return
+        }
+        if pageEngine == .chromium, case .pdf = command, outputTarget(in: window) == nil {
+            guard let target = nativePDFTarget(in: window) else { return }
+            _ = nativePDFExports.start(target: target); return
+        }
+        if pageEngine == .chromium, case .webArchive = command, outputTarget(in: window) == nil {
+            guard let target = nativeSaveTarget(in: window) else { return }
+            if !target.backend.savePage(expectedContext: target.context, validating: target.isCurrent), target.isCurrent() {
+                target.store.message = "Couldn’t save this page."
+            }
+            return
+        }
         guard let target = outputTarget(in: window) else { return }
         if deferFullscreenCommand(in: window, documentBound: true, perform: { [weak self, weak window = target.window] in
             self?.performPageOutput(command, in: window)
@@ -119,7 +176,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
     func performPageCapture(in window: NSWindow?) {
-        guard let target = outputTarget(in: window) else { return }
+        let existing = outputTarget(in: window)
+        if existing == nil, performNativeEaselCapture(in: window) { return }
+        guard let target = existing else { return }
         if deferFullscreenCommand(in: window, documentBound: true, perform: { [weak self, weak window = target.window] in
             self?.performPageCapture(in: window)
         }) { return }
@@ -134,30 +193,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @objc func capturePage() { performPageCapture(in: activeBrowserWindow) }
     @objc func toggleReader() {
         if deferFullscreenCommand(documentBound: true, perform: { [weak self] in self?.toggleReader() }) { return }
+        if toggleNativeReader(in: activeBrowserWindow) { return }
         if let target = outputTarget(in: activeBrowserWindow) { target.store.toggleReader(target.web) }
     }
     @objc func printPage() { performPageOutput(.printPage, in: activeBrowserWindow) }
     @objc func exportPDF() { performPageOutput(.pdf, in: activeBrowserWindow) }
     @objc func savePage() { performPageOutput(.webArchive, in: activeBrowserWindow) }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !launched, !terminalCleanupComplete else { return }; launched = true
         NSApp.setActivationPolicy(.regular); buildMenu()
         let owner = ensureNormalOwner()
         if owner.store.awaitingInitialMetadata { openPrimary(owner, startupPlaceholder: true) }
-        else if owner.store.onboardingVisible || owner.store.savedWindowRestore != nil || owner.store.allQuickPages.isEmpty { openPrimary(owner) }
+        else if pageEngine == .chromium || owner.store.onboardingVisible || owner.store.savedWindowRestore != nil || owner.store.allQuickPages.isEmpty { openPrimary(owner) }
         else { syncQuickWindows(owner); quickWindows.values.first(where: { $0.windowOwner === owner })?.surface() }
         NSApp.activate(ignoringOtherApps: true)
-        updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.checkNormalWindowAutomatically() }
-        }
-        updateTimer?.tolerance = 60
-        paneFocusMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
-            guard let self, let window = event.window, let store = self.windows[window],
-                  store.primaryPeekView == nil, !store.commandVisible, store.visibleRecentTabSwitcher == nil else { return event }
-            for (id, web) in store.views where web.window === window {
-                if web.convert(web.bounds, to: nil).contains(event.locationInWindow) { store.focusPane(store.liveCapturePage(id)?.key.tabID ?? id); break }
+        if updates.updatesEnabled {
+            updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+                Task { @MainActor in self?.checkNormalWindowAutomatically() }
             }
-            return event
+            updateTimer?.tolerance = 60
         }
+        installPaneFocusMonitor()
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             if self.handleRecentTabInput(event) { return nil }
@@ -171,6 +227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @discardableResult func handleEscape(in window: NSWindow?) -> Bool {
         guard let window, !hasMarkedText(in: window) else { return false }
         if let target = fullscreenTarget(in: window) { target.presentation.exit { _ in }; return true }
+        if let manager=BrowserNativeExtensionManagerWindow.active {manager.escape();return true}
         if let manager=ExtensionManagerWindowController.active {manager.escape();return true}
         if SidebarResizeHandle.cancelActiveResize(in: window) { return true }
         if let pickerStore = browserStore(in: window), pickerStore.boostPicker?.source.window === window { pickerStore.cancelBoostPicker(); return true }
@@ -181,6 +238,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if store.presentedPanel == .boosts { Task { @MainActor [weak store] in _ = await store?.finishBoostEditor() } }
         else if store.presentedPanel != nil { store.presentedPanel = nil }
         else if store.commandVisible { store.dismissCommand() }
+        else if let reader = nativeReaderSession(in: window) {
+            if reader.searchVisible { reader.dismissFind() } else { reader.dismiss(restoringFocus: true) }
+        }
         else if store.findVisible { store.findVisible = false }
         else if store.primaryPeekView != nil { store.closePrimaryPeek() }
         else { return false }
@@ -201,7 +261,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         store.quickPagesDidChange = { [weak self, weak owner] in if let owner { self?.syncQuickWindows(owner) } }
         return owner
     }
-    private func configurePrimaryActions(_ store: BrowserStore, owner: BrowserWindowOwner) {
+    func configurePrimaryActions(_ store: BrowserStore, owner: BrowserWindowOwner) {
+        store.nativePageCaptureAvailable = { [weak self, weak store] in
+            guard let self, let store, let window = self.activeBrowserWindow,
+                  self.windows[window] === store else { return false }
+            return self.nativeEaselCaptureTarget(in: window, allowCommandPalette: true) != nil
+        }
+        store.nativePageCaptureRequested = { [weak self, weak store] in
+            guard let self, let store, let window = self.activeBrowserWindow,
+                  self.windows[window] === store else { return }
+            self.performPageCapture(in: window)
+        }
+        store.nativeReaderAvailable = { [weak self, weak store] in
+            guard let self, let store, let window = self.activeBrowserWindow,
+                  self.windows[window] === store else { return false }
+            return self.canShowNativeReader(in: window, allowCommandPalette: true)
+        }
+        store.nativeReaderRequested = { [weak self, weak store] in
+            guard let self, let store, let window = self.activeBrowserWindow,
+                  self.windows[window] === store else { return }
+            _ = self.toggleNativeReader(in: window)
+        }
         store.easelExportRequested = { [weak self, weak store] format in
             guard let self, let store, let window = self.activeBrowserWindow, self.windows[window] === store else { return }
             self.performEaselExport(format, in: window)
@@ -228,7 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func ensureNormalOwner() -> BrowserWindowOwner {
         if let normalOwner, !normalOwner.isClosed { return normalOwner }
-        let owner = makeOwner(BrowserStore()); normalOwner = owner
+        let owner = makeOwner(makePrimaryStore(false, pageEngine)); normalOwner = owner
         // Restored records have no native media yet; expire them before mounting windows.
         if !owner.store.awaitingInitialMetadata { owner.store.archiveInactiveQuickPages(); syncQuickWindows(owner) }
         return owner
@@ -266,7 +346,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         checkAutomaticallyIfNeeded(owner.store)
     }
     func syncQuickWindows(_ owner: BrowserWindowOwner, orderFront: Bool = true) {
-        guard !owner.isClosed, !owner.store.awaitingInitialMetadata, !preparingMetadataOwners.contains(owner.id) else { return }
+        guard pageEngine == .webKit, !terminalCleanupComplete, !owner.isClosed,
+              !owner.store.awaitingInitialMetadata, !preparingMetadataOwners.contains(owner.id) else { return }
         let pages = owner.store.allQuickPages
         let ids = Set(pages.map(\.id))
         let removed = quickWindows.values.filter { $0.windowOwner === owner && !ids.contains($0.pageID) }
@@ -292,7 +373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func openWindow(isPrivate: Bool) {
         if !isPrivate { openPrimary(ensureNormalOwner()); return }
-        let store = BrowserStore(isPrivate: true)
+        let store = makePrimaryStore(true, pageEngine)
         if let normal = normalOwner?.store {
             store.preferences.appearance = normal.preferences.appearance
             store.session.spaces[0].theme = normal.space.theme; store.session.spaces[0].customTheme = normal.space.customTheme
@@ -301,6 +382,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func openPrimary(_ owner: BrowserWindowOwner, startupPlaceholder: Bool = false, activate: Bool = true) {
         guard !owner.isClosed else { return }
+        let handoff = retainPrimaryHandoff(owner)
+        defer { if let handoff { owner.release(handoff) } }
         if startupPlaceholder { temporaryStartupOwners.insert(owner.id) } else { temporaryStartupOwners.remove(owner.id) }
         let existing = preferredPrimary(of: owner)
         let store = owner.store
@@ -309,15 +392,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 let restored = try owner.restorePrimaryStores(reusing: existing.flatMap { primaryLeases[$0] })
                 if !restored.isEmpty {
                     var focused: NSWindow?
+                    var first: NSWindow?
                     for entry in restored {
-                        let window: NSWindow
-                        if entry.store === store, let existing { window = existing }
-                        else { window = makePrimaryWindow(entry.store, owner: owner, lease: entry.lease) }
-                        applyRestoredFrame(entry.frame, to: window)
-                        if entry.focused { focused = window }
-                        if window !== existing { window.orderBack(nil) }
+                        do {
+                            let window: NSWindow
+                            if entry.store === store, let existing { window = existing }
+                            else { window = try makePrimaryWindow(entry.store, owner: owner, lease: entry.lease) }
+                            applyRestoredFrame(entry.frame, to: window)
+                            if first == nil { first = window }
+                            if entry.focused { focused = window }
+                            if window !== existing { window.orderBack(nil) }
+                        } catch { lastPrimaryWindowError = error; store.message = error.localizedDescription }
                     }
-                    if let focused {
+                    if let focused = focused ?? first {
                         normalWindow = focused
                         if activate { surfacePrimary(focused) }
                     }
@@ -328,7 +415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     if activate { surfacePrimary(existing) }
                 } else {
                     let member = try owner.acquirePrimaryStore()
-                    let window = makePrimaryWindow(member.store, owner: owner, lease: member.lease)
+                    let window = try makePrimaryWindow(member.store, owner: owner, lease: member.lease)
                     if activate { surfacePrimary(window) }
                 }
             } catch { store.message = error.localizedDescription }
@@ -336,18 +423,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         if let existing { if activate { surfacePrimary(existing) }; return }
         guard let lease = try? owner.acquirePrimary() else { return }
-        let window = makePrimaryWindow(store, owner: owner, lease: lease)
-        if activate { surfacePrimary(window) }
+        do {
+            let window = try makePrimaryWindow(store, owner: owner, lease: lease)
+            if activate { surfacePrimary(window) }
+        } catch { lastPrimaryWindowError = error; store.message = error.localizedDescription }
     }
-    private func preferredPrimary(of owner: BrowserWindowOwner) -> NSWindow? {
-        if let activeBrowserWindow, primaryOwners[activeBrowserWindow] === owner,
-           windows[activeBrowserWindow]?.extensionPopupProfileID == nil { return activeBrowserWindow }
+    func preferredPrimary(of owner: BrowserWindowOwner) -> NSWindow? {
+        func eligible(_ window: NSWindow) -> Bool {
+            primaryOwners[window] === owner && windows[window]?.extensionPopupProfileID == nil && canPresentPrimaryWindow(window)
+        }
+        if let activeBrowserWindow, eligible(activeBrowserWindow) { return activeBrowserWindow }
         if let window = owner.store.windowGroup?.focusedPrimary?.extensionWindows[.primary]?.window,
-           primaryOwners[window] === owner { return window }
-        if let normalWindow, primaryOwners[normalWindow] === owner { return normalWindow }
-        return primaryOwners.first(where: { $0.value === owner && windows[$0.key]?.extensionPopupProfileID == nil })?.key
+           eligible(window) { return window }
+        if let normalWindow, eligible(normalWindow) { return normalWindow }
+        return primaryOwners.keys.first(where: eligible)
     }
     private func surfacePrimary(_ window: NSWindow) {
+        guard canPresentPrimaryWindow(window) else { return }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         guard let primary = window as? ExtensionCommandWindow,
@@ -372,36 +464,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
               store.websiteProtectionTicket(for: web)?.canPresent != true else { return }
         window.makeFirstResponder(web)
     }
-    private func showExternalPresenter(of owner: BrowserWindowOwner, activate: Bool = true) {
+    func showExternalPresenter(of owner: BrowserWindowOwner, activate: Bool = true) {
         if let presenter = owner.store.windowGroup?.focusedPrimary,
            let window = presenter.extensionWindows[.primary]?.window, primaryOwners[window] === owner {
             if activate { surfacePrimary(window) }
         } else { openPrimary(owner, activate: activate) }
     }
-    private func makePrimaryWindow(_ store: BrowserStore, owner: BrowserWindowOwner, lease: UUID) -> NSWindow {
-        let compact = store.extensionPopupProfileID != nil
-        let frame = NSRect(x: 0, y: 0, width: compact ? 760 : 1260, height: compact ? 600 : 820)
-        let window = ExtensionCommandWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.needsInitialPageFocus = true
-        window.extensionStore=store;window.extensionCommandSource={[weak store, weak window] in store?.primaryPeekView ?? store?.focusedEaselLivePage(in: window) ?? store?.currentView}
-        window.title = store.isPrivate ? "Alcove — Private" : "Alcove"; window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
-        window.isReleasedWhenClosed = false; window.delegate = self
-        let minimum = compact ? NSSize(width: 440, height: 340) : NSSize(width: 800, height: 540)
-        window.minSize = minimum
-        // A top-level hosting view derives the window minimum from its content.
-        // Keep the browser's usable floor on that content as well as AppKit.
-        let hosting = NSHostingView(rootView: BrowserUI(store: store).environmentObject(updates)
-            .frame(minWidth: minimum.width, minHeight: minimum.height))
-        hosting.safeAreaRegions = []; hosting.sizingOptions = [.minSize]; window.contentView = hosting
-        windows[window] = store; primaryOwners[window] = owner; primaryLeases[window] = lease
-        if store !== owner.store { configurePrimaryActions(store, owner: owner) }
-        store.registerExtensionWindow(window,kind:.primary)
-        if !store.isPrivate, !compact { normalWindow = window }
-        window.center()
-        checkAutomaticallyIfNeeded(store)
-        return window
-    }
     private func applyRestoredFrame(_ frame: BrowserWindowFrame?, to window: NSWindow) {
+        guard canPresentPrimaryWindow(window) else { return }
         guard let frame else { return }
         let saved = CGRect(x: frame.x, y: frame.y, width: frame.width, height: frame.height)
         let screens = NSScreen.screens
@@ -413,7 +483,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @available(macOS 15.4, *)
     func openExtensionWindow(for writer: BrowserStore, profileID: UUID, configuration: WKWebExtension.WindowConfiguration,
                              moving tabIDs: [UUID]) throws -> BrowserStore {
-        guard let owner = normalOwner, owner.store === writer, !owner.isClosed, !writer.isPrivate else {
+        guard pageEngine == .webKit, let owner = normalOwner, owner.store === writer, !owner.isClosed, !writer.isPrivate else {
             throw ExtensionHostError.stale
         }
         let frame = configuration.frame
@@ -431,7 +501,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         do { try member.store.prepareExtensionWindowTabs(profileID: profileID, URLs: configuration.tabURLs, moving: tabIDs) }
         catch { owner.release(member.lease); throw error }
 
-        let window = makePrimaryWindow(member.store, owner: owner, lease: member.lease)
+        let window = try makePrimaryWindow(member.store, owner: owner, lease: member.lease)
         let defaultFrame = window.frame
         applyRestoredFrame(BrowserWindowFrame(x: frame.origin.x.isNaN ? defaultFrame.origin.x : frame.origin.x,
                                               y: frame.origin.y.isNaN ? defaultFrame.origin.y : frame.origin.y,
@@ -452,7 +522,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return member.store
     }
     func checkAutomaticallyIfNeeded(_ store: BrowserStore) {
-        guard !store.isPrivate, !store.onboardingVisible, store.savingEnabled, store.preferences.automaticUpdateChecks == true, !updates.checking else { return }
+        guard updates.updatesEnabled, !store.isPrivate, !store.onboardingVisible, store.savingEnabled, store.preferences.automaticUpdateChecks == true, !updates.checking else { return }
         let defaults = UserDefaults.standard; let now = Date()
         guard UpdateCheckSchedule.isDue(lastAttempt: defaults.object(forKey: "lastAutomaticUpdateAttempt") as? Date, now: now) else { return }
         defaults.set(now, forKey: "lastAutomaticUpdateAttempt")
@@ -527,56 +597,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         fullscreenWindowCloseRequests.removeValue(forKey: ObjectIdentifier(window))
+        nativeReaderSessions[ObjectIdentifier(window)]?.dismiss()
+        nativePDFExports.cancel(in: window)
         pageOutput.cancel(in: window)
         let owner = primaryOwners.removeValue(forKey: window); let lease = primaryLeases.removeValue(forKey: window)
-        let store = windows.removeValue(forKey: window); window.contentView = nil
-        store?.cancelRecentTabSwitcher()
-        store?.unregisterExtensionWindow(kind:.primary)
+        let store = windows.removeValue(forKey: window)
+        let registeredPrimary = store?.extensionWindows[.primary]?.window
+        let ownsStorePresentation = registeredPrimary == nil || registeredPrimary === window
+        if store?.pageEngine == .webKit { window.contentView = nil }
+        else if store?.pageEngine == .chromium {
+            if ownsStorePresentation { store?.detachPageSource() }
+            primaryWindows?.retireWindow(window)
+        }
+        if ownsStorePresentation {
+            store?.cancelRecentTabSwitcher()
+            store?.unregisterExtensionWindow(kind:.primary)
+        }
         if normalWindow === window { normalWindow = owner.flatMap { preferredPrimary(of: $0) } }
-        guard !terminating else { return }
-        if store?.windowGroupID == nil { store?.closePrimaryWindowPages() }
+        if terminating {
+            if let owner, let lease, let store {
+                heldPrimaryCloses[lease] = HeldPrimaryClose(owner: owner, store: store, closePages: ownsStorePresentation && store.windowGroupID == nil)
+            }
+            return
+        }
+        if ownsStorePresentation, store?.windowGroupID == nil { store?.closePrimaryWindowPages() }
         if let lease { owner?.release(lease) }
     }
     func applicationWillTerminate(_ notification: Notification) {
+        guard !terminalCleanupComplete else { return }; terminalCleanupComplete = true
+        for reader in Array(nativeReaderSessions.values) { reader.dismiss() }
+        nativeReaderSessions.removeAll()
+        nativePDFExports.cancelAll()
+        cancelLocalFileOpenChoices()
+        invalidateNativeTerminationReply(); outputTermination.cancelDecision()
+        for token in Array(cancelledTerminations.keys) { finishNativeTerminationCancellation(token) }
         updateTimer?.invalidate()
         for owner in Array(owners.values) { owner.shutdown() }
-        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }
-        if let paneFocusMonitor { NSEvent.removeMonitor(paneFocusMonitor) }
+        heldPrimaryCloses.removeAll()
+        primaryWindows?.shutdown()
+        if let escapeMonitor { NSEvent.removeMonitor(escapeMonitor) }; escapeMonitor = nil
+        removePaneFocusMonitor()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func terminationDecision(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply { outputTermination.decision(reply: reply) }
     func resurfaceQuitChoices() -> Bool { outputTermination.resurface() }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        applicationTerminationDecision { sender.reply(toApplicationShouldTerminate: $0) }
+    }
+    func applicationTerminationDecision(reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
+        guard !terminalCleanupComplete else { return .terminateNow }
         var seenDrafts = Set<ObjectIdentifier>()
         for store in windows.values {
             guard let drafts = store.existingEaselDrafts, seenDrafts.insert(ObjectIdentifier(drafts)).inserted else { continue }
             do { try drafts.flushAll() }
             catch { store.message = "This canvas has unsaved changes. " + error.localizedDescription; return .terminateCancel }
         }
+        let generation = terminationGeneration
         let decision = terminationDecision { [weak self] allowed in
-            if allowed { self?.terminating = true }
-            sender.reply(toApplicationShouldTerminate: allowed)
+            guard let self, !self.terminalCleanupComplete, self.terminationGeneration == generation else { return }
+            if allowed { self.terminating = true }
+            reply(allowed)
         }
         if decision == .terminateNow { terminating = true }
         return decision
     }
+    /// Cache-only revocation is safe even while a native event is delivering.
+    func invalidateNativeTerminationReply() { terminationGeneration &+= 1 }
+    func nativeTerminationCancelled() {
+        guard !terminalCleanupComplete else { return }
+        finishNativeTerminationCancellation(captureNativeTerminationCancellation())
+    }
+    /// Only cache state changes here, even if the engine is still delivering.
+    /// A new quit can now create its own choice without sharing the old reply.
+    func captureNativeTerminationCancellation() -> UUID {
+        invalidateNativeTerminationReply(); terminating = false
+        let token = UUID(), closes = heldPrimaryCloses; heldPrimaryCloses.removeAll()
+        cancelledTerminations[token] = CancelledTermination(closes: closes, dismiss: outputTermination.detachDecision())
+        return token
+    }
+    func finishNativeTerminationCancellation(_ token: UUID) {
+        guard let cancelled = cancelledTerminations.removeValue(forKey: token) else { return }
+        cancelled.dismiss()
+        for (lease, closed) in cancelled.closes {
+            if closed.closePages, !closed.store.isShuttingDown, closed.store.extensionWindows[.primary] == nil { closed.store.closePrimaryWindowPages() }
+            closed.owner.release(lease)
+        }
+    }
     func application(_ application: NSApplication, open urls: [URL]) {
-        let owner = ensureNormalOwner()
-        if !owner.store.awaitingInitialMetadata, owner.store.savedWindowRestore != nil, owner.store.windowGroup == nil {
-            openPrimary(owner, activate: false)
-        }
-        for url in urls where QuickBrowseRouting.host(for: url) != nil {
-            do {
-                switch try owner.dispatchExternal(url) {
-                case .space: showExternalPresenter(of: owner)
-                case .pending:
-                    let temporary = temporaryStartupOwners.contains(owner.id) || !primaryOwners.values.contains { $0 === owner }
-                    openPrimary(owner, startupPlaceholder: temporary)
-                case .quick: break
-                }
-            }
-            catch { openPrimary(owner); owner.store.message = "This link could not open. " + error.localizedDescription }
-        }
+        openIncomingHTTPLinks(urls)
     }
     func buildMenu() {
         let main = NSMenu()
@@ -584,7 +692,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             let item = NSMenuItem(); item.title = title; let menu = NSMenu(title: title); item.submenu = menu; main.addItem(item); return menu
         }
         func add(_ menu: NSMenu, _ title: String, _ action: Selector, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command) {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key); item.keyEquivalentModifierMask = modifiers; item.target = self; menu.addItem(item)
+            let shiftedLetter = modifiers.contains(.shift) && key.utf8.count == 1 &&
+                key.utf8.allSatisfy { (65...90).contains($0) || (97...122).contains($0) }
+            let equivalent = shiftedLetter ? key.uppercased() : key
+            let mask = shiftedLetter ? modifiers.subtracting(.shift) : modifiers
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: equivalent); item.keyEquivalentModifierMask = mask; item.target = self; menu.addItem(item)
         }
         let app = submenu("Alcove")
         add(app, "About Alcove", #selector(about), ""); add(app, "Settings…", #selector(settings), ",")
@@ -603,6 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add(file, "New Tab", #selector(newTab), "t"); add(file, "New Private Window", #selector(privateWindow), "n", [.command, .shift])
         add(file, "Duplicate Tab", #selector(duplicateTab), "")
         add(file, "New Space…", #selector(newSpace), "n", [.command, .control]); add(file, "Open Location…", #selector(location), "l")
+        add(file, "Open File…", #selector(openLocalFile), "o")
         add(file, "New Easel", #selector(newEasel), "")
         add(file, "Capture Page to Easel…", #selector(capturePage), "")
         add(file, "Export Easel as PNG…", #selector(exportEaselPNG), "")
@@ -619,13 +732,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add(file, "Close Tab", #selector(closeTab), "w"); add(file, "Reopen Closed Tab", #selector(reopen), "t", [.command, .shift])
         let edit = submenu("Edit")
         for (title, action, key) in [("Undo", "undo:", "z"), ("Cut", "cut:", "x"), ("Copy", "copy:", "c"), ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")] { edit.addItem(NSMenuItem(title: title, action: Selector(action), keyEquivalent: key)) }
-        let redo = NSMenuItem(title: "Redo", action: #selector(EaselCanvasDocumentView.redo(_:)), keyEquivalent: "z")
-        redo.keyEquivalentModifierMask = [.command, .shift]
+        let redo = NSMenuItem(title: "Redo", action: #selector(EaselCanvasDocumentView.redo(_:)), keyEquivalent: "Z")
+        redo.keyEquivalentModifierMask = .command
         edit.insertItem(redo, at: 1); edit.insertItem(.separator(), at: 2)
         add(edit, "Find in Page…", #selector(find), "f")
         let view = submenu("View")
         add(view, "Reload", #selector(reload), "r"); add(view, "Toggle Sidebar", #selector(sidebar), "s")
-        add(view, "Toggle Split View", #selector(split), "d", [.command, .shift]); add(view, "Pin / Unpin Tab", #selector(pin), "p", [.command, .shift])
+        add(view, "Toggle Split View", #selector(split), "D"); add(view, "Pin / Unpin Tab", #selector(pin), "p", [.command, .shift])
+        if pageEngine == .chromium {add(view,"Cast…",#selector(showCastDialog),"")}
         add(view, "Show Reader", #selector(toggleReader), "")
         add(view, "Close Peek", #selector(closePeek), "\u{1b}", [])
         add(view, "Next Recent Tab", #selector(nextTab), "\t", .control); add(view, "Previous Recent Tab", #selector(previousTab), "\t", [.control, .shift])
@@ -637,19 +751,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add(library, "Show Library", #selector(showLibrary), "b", [.command, .shift])
         add(library, "Show Downloads", #selector(showDownloads), "l", [.command, .option])
         add(library, "Bookmark This Page", #selector(bookmark), "d")
+        if pageEngine == .chromium {
+            let develop=submenu("Develop")
+            add(develop,"Show Developer Tools",#selector(showDeveloperTools),"i",[.command,.option])
+            add(develop,"Show JavaScript Console",#selector(showJavaScriptConsole),"j",[.command,.option])
+            add(develop,"Close Developer Tools",#selector(closeDeveloperTools),"")
+        }
         let history = submenu("History")
         add(history, "Back", #selector(back), "["); add(history, "Forward", #selector(forward), "]")
-        let window = submenu("Window"); NSApp.windowsMenu = window
+        let window = submenu("Window")
         window.addItem(NSMenuItem(title: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m"))
+        builtMainMenu = main; builtWindowsMenu = window
+        NSApp.windowsMenu = window
         NSApp.mainMenu = main
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if ExtensionManagerWindowController.active != nil {
+        if menuItem.action == #selector(openLocalFile) { return canOpenLocalFile(in: activeBrowserWindow) }
+        if menuItem.action == #selector(checkUpdates), !updates.updatesEnabled { return false }
+        if pageEngine == .chromium, menuItem.action == #selector(newQuick) { return false }
+        if ExtensionManagerWindowController.active != nil || BrowserNativeExtensionManagerWindow.active != nil {
             return [#selector(closeTab),#selector(quit),#selector(about),#selector(manageExtensions)].contains(menuItem.action)
         }
+        if menuItem.action == #selector(showCastDialog) {return nativeCastTarget(in:activeBrowserWindow) != nil}
         if menuItem.action == #selector(manageExtensions) {return activeStore != nil}
+        if [#selector(showDeveloperTools),#selector(showJavaScriptConsole),#selector(closeDeveloperTools)].contains(menuItem.action) {
+            return nativeDeveloperToolsTarget(in:activeBrowserWindow) != nil
+        }
         if menuItem.action == #selector(closePeek), hasMarkedText(in: NSApp.keyWindow) { return false }
         if menuItem.action == #selector(toggleReader) {
+            if browserStore(in: activeBrowserWindow)?.pageEngine == .chromium {
+                menuItem.title = nativeReaderSession(in: activeBrowserWindow) == nil ? "Show Reader" : "Exit Reader"
+                return canShowNativeReader(in: activeBrowserWindow)
+            }
             guard let target = outputTarget(in: activeBrowserWindow) else { return false }
             menuItem.title = target.store.readerSession(for: target.web) == nil ? "Show Reader" : "Exit Reader"
             return target.window.attachedSheet == nil && target.web.window?.attachedSheet == nil && target.store.canToggleReader(for: target.web)
@@ -659,11 +792,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return easelExports.canBegin(canvas: canvas)
         }
         if menuItem.action == #selector(capturePage) {
+            if outputTarget(in: activeBrowserWindow) == nil, browserStore(in: activeBrowserWindow)?.pageEngine == .chromium {
+                return nativeEaselCaptureTarget(in: activeBrowserWindow) != nil
+            }
             guard let target = outputTarget(in: activeBrowserWindow) else { return false }
             return target.window.attachedSheet == nil && !easelCapture.isBusy(in: target.window) && target.store.canCapturePage(target.web)
         }
         let outputActions: Set<Selector> = [#selector(printPage), #selector(exportPDF), #selector(savePage)]
         if let action = menuItem.action, outputActions.contains(action) {
+            if pageEngine == .chromium, action == #selector(exportPDF), outputTarget(in: activeBrowserWindow) == nil {
+                guard let window = activeBrowserWindow else { return false }
+                menuItem.title = nativeReaderSession(in: window) == nil ? "Export as PDF…" : "Export Original Page as PDF…"
+                return !nativePDFExports.isBusy(in: window) && nativePDFTarget(in: window) != nil
+            }
+            if pageEngine == .chromium, action == #selector(printPage) {
+                menuItem.title = "Print…"
+                return nativePrintTarget(in: activeBrowserWindow) != nil
+            }
+            if pageEngine == .chromium, action == #selector(savePage), outputTarget(in: activeBrowserWindow) == nil {
+                menuItem.title = "Save Page As…"
+                return nativeSaveTarget(in: activeBrowserWindow) != nil
+            }
             guard let target = outputTarget(in: activeBrowserWindow) else { return false }
             let reading = target.store.readerSession(for: target.web) != nil
             if action == #selector(printPage) { menuItem.title = reading ? "Print Original Page…" : "Print…" }
@@ -704,19 +853,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(newQuick), #selector(newSpace), #selector(newFolder), #selector(newEasel): return store.canModifyLocalMetadata && !store.profileDataOperationInProgress && available
         case #selector(pin), #selector(reopen): return store.canModifyLocalMetadata && available
         case #selector(duplicateTab): return quick == nil && (store.focusedID.map(store.canDuplicateSidebarTab) ?? false)
-        case #selector(bookmark): return !store.isPrivate && store.savingEnabled && available && activeWebView?.url != nil
+        case #selector(bookmark):
+            if store.pageEngine == .chromium { return nativeBookmarkAction(in: activeBrowserWindow) != nil }
+            return !store.isPrivate && store.savingEnabled && available && activeWebView?.url != nil
         case #selector(importBookmarks): return store.canImportBookmarkHTML
         case #selector(exportBookmarks): return activeBrowserWindow.map { bookmarkExports.canBegin(store: store, window: $0) } ?? false
         case #selector(importSession): return !store.isPrivate && store.savingEnabled && available
         case #selector(welcome): return !store.isPrivate && store.savingEnabled
-        case #selector(back): return activeWebView?.canGoBack == true && available
-        case #selector(forward): return activeWebView?.canGoForward == true && available
-        case #selector(reload), #selector(find): return activeWebView != nil && available
-        case #selector(zoomIn), #selector(zoomOut), #selector(resetZoom): return available && (activeWebView != nil || easelCanvas(in: activeBrowserWindow) != nil)
+        case #selector(back): return activePageBackend?.navigationSnapshot?.state.canGoBack == true && available
+        case #selector(forward): return activePageBackend?.navigationSnapshot?.state.canGoForward == true && available
+        case #selector(reload): return activePageBackend != nil && available
+        case #selector(find):
+            if let reader = nativeReaderSession(in: activeBrowserWindow) { return available && reader.state == .ready }
+            return available && (activeWebView != nil || activePageBackend?.findDocumentID != nil)
+        case #selector(zoomIn), #selector(zoomOut), #selector(resetZoom): return available && (activeWebView != nil || easelCanvas(in: activeBrowserWindow) != nil || activePageBackend?.zoomFactor != nil)
         default: return true
         }
     }
-    @objc func about() { NSApp.orderFrontStandardAboutPanel(options: [.applicationName: "Alcove", .applicationVersion: updates.installedTag + " · Unsigned Preview", .credits: NSAttributedString(string: "An independent, open-source WebKit browser for Mac. Not notarized by Apple.")]) }
+    @objc func about() {
+        let chromium = pageEngine == .chromium
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: chromium ? "Alcove Chromium Preview" : "Alcove", .applicationVersion: updates.installedTag + " · Unsigned Preview", .credits: NSAttributedString(string: chromium ? "An experimental, open-source Chromium browser for Mac. Runtime and distribution remain unqualified." : "An independent, open-source WebKit browser for Mac. Not notarized by Apple.")])
+    }
     @objc func quit() { if !resurfaceQuitChoices() { NSApp.terminate(nil) } }
     @objc func openMain() { openWindow(isPrivate: false) }
     @objc func newBrowserWindow() {
@@ -729,10 +886,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let source = preferredPrimary(of: owner).flatMap { windows[$0] }
         do {
             let member = try owner.acquirePrimaryStore(copying: source)
-            surfacePrimary(makePrimaryWindow(member.store, owner: owner, lease: member.lease))
-        } catch { (source ?? owner.store).message = error.localizedDescription }
+            surfacePrimary(try makePrimaryWindow(member.store, owner: owner, lease: member.lease))
+        } catch { lastPrimaryWindowError = error; (source ?? owner.store).message = error.localizedDescription }
     }
     @objc func newQuick() {
+        guard pageEngine == .webKit else {
+            (activeStore ?? normalOwner?.store)?.message = "Quick Browse isn’t available in this preview yet."
+            return
+        }
         if let quick = activeQuick { quick.newQuick(); return }
         let owner = activeBrowserWindow.flatMap { primaryOwners[$0] } ?? ensureNormalOwner()
         if owner.store.awaitingInitialMetadata {
@@ -747,7 +908,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         catch { openPrimary(owner); owner.store.message = error.localizedDescription }
     }
     @objc func newTab() {
-        guard ExtensionManagerWindowController.active == nil else {return}
+        guard ExtensionManagerWindowController.active == nil, BrowserNativeExtensionManagerWindow.active == nil else {return}
         if deferFullscreenCommand(perform: { [weak self] in self?.newTab() }) { return }
         if let quick = activeQuick { quick.newQuick(); return }
         if activeStore == nil { openMain() }
@@ -765,7 +926,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func stepTab(_ delta: Int) {
         guard activeQuick == nil, NSApp.keyWindow?.sheetParent == nil,
-              ExtensionManagerWindowController.active == nil else { return }
+              ExtensionManagerWindowController.active == nil, BrowserNativeExtensionManagerWindow.active == nil else { return }
         if deferFullscreenCommand(perform: { [weak self] in self?.stepTab(delta) }) { return }
         guard let store = activeStore, store.advanceRecentTab(delta) else { return }
         store.chooseRecentTab()
@@ -788,7 +949,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         store.duplicateSidebarTab(id)
     }
     @objc func location() {
-        guard ExtensionManagerWindowController.active == nil else {return}
+        guard ExtensionManagerWindowController.active == nil, BrowserNativeExtensionManagerWindow.active == nil else {return}
         if deferFullscreenCommand(perform: { [weak self] in self?.location() }) { return }
         if let quick = activeQuick { quick.requestLocation(); return }
         if activeStore == nil { openMain() }
@@ -796,6 +957,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         store.presentedPanel = nil; if store.onboardingVisible { store.finishOnboarding() }; store.showCommand()
     }
     @objc func closeTab() {
+        if let manager=BrowserNativeExtensionManagerWindow.active {manager.closeFrontmost();return}
         if let manager=ExtensionManagerWindowController.active {manager.closeFrontmost();return}
         if deferFullscreenCommand(perform: { [weak self] in self?.closeTab() }) { return }
         if let quick = activeQuick { quick.window?.performClose(nil); return }
@@ -803,6 +965,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if store.awaitingInitialMetadata {window.performClose(nil);return}
         if store.presentedPanel != nil {store.presentedPanel = nil;return}
         if store.primaryPeekView != nil {store.closePrimaryPeek();return}
+        if store.pageEngine == .chromium, store.pageSource == nil { window.performClose(nil); return }
         func isLocal(_ id: UUID) -> Bool {
             (store.windowGroup?.presentation(tabID: id, in: store) ?? .owned) == .owned
         }
@@ -829,7 +992,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         else { finishClose() }
     }
     @objc func reopen() { guard activeQuick == nil, let store = activeStore, store.canModifyLocalMetadata, !store.profileUnavailable(store.activeProfileID) else { return }; store.reopenClosed() }
-    @objc func reload() { activeWebView?.reload() }
+    @objc func reload() { activePageBackend?.navigate(.reload) }
     @objc func sidebar() {
         guard activeQuick == nil, let store = activeStore, store.extensionPopupProfileID == nil else { return }
         if deferFullscreenCommand(perform: { [weak self] in self?.sidebar() }) { return }
@@ -841,10 +1004,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         activeStore?.toggleSplit()
     }
     @objc func pin() { if activeQuick == nil, let store = activeStore, store.canModifyLocalMetadata, !store.profileUnavailable(store.activeProfileID), let id = store.focusedID { store.togglePin(id) } }
-    @objc func back() { activeWebView?.goBack() }
-    @objc func forward() { activeWebView?.goForward() }
+    @objc func back() { activePageBackend?.navigate(.back) }
+    @objc func forward() { activePageBackend?.navigate(.forward) }
     @objc func find() {
         if deferFullscreenCommand(documentBound: true, perform: { [weak self] in self?.find() }) { return }
+        if let reader = nativeReaderSession(in: activeBrowserWindow) { reader.requestFind(); return }
         if let source = activeWebView, let reader = activeStore?.readerSession(for: source) { reader.requestFind(); return }
         if let quick = activeQuick { quick.state.showFind() } else { activeStore?.beginPageFind() }
     }
@@ -867,14 +1031,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return true
     }
     func zoom(_ amount: Double) {
+        if let reader = nativeReaderSession(in: activeBrowserWindow) {
+            guard amount.isFinite else { return }
+            reader.reader.pageZoom = min(3, max(0.5, reader.reader.pageZoom + amount)); return
+        }
         if zoomEasel(amount, in: activeBrowserWindow) { return }
-        if let source = activeWebView { let web = activeStore?.readerSession(for: source)?.reader ?? source; web.pageZoom = min(3, max(0.5, web.pageZoom + amount)) }
+        if let source = activeWebView { let web = activeStore?.readerSession(for: source)?.reader ?? source; web.pageZoom = min(3, max(0.5, web.pageZoom + amount)); return }
+        guard amount.isFinite, let page = activePageBackend, let context = page.navigationSnapshot?.context,
+              let factor = page.zoomFactor else { return }
+        page.setZoomFactor(min(3, max(0.5, factor + amount)), expectedContext: context)
     }
     @objc func zoomIn() { zoom(0.1) }
     @objc func zoomOut() { zoom(-0.1) }
     @objc func resetZoom() {
+        if let reader = nativeReaderSession(in: activeBrowserWindow) { reader.reader.pageZoom = 1; return }
         if zoomEasel(0, in: activeBrowserWindow, reset: true) { return }
-        if let source = activeWebView { (activeStore?.readerSession(for: source)?.reader ?? source).pageZoom = 1 }
+        if let source = activeWebView { (activeStore?.readerSession(for: source)?.reader ?? source).pageZoom = 1; return }
+        guard let page = activePageBackend, let context = page.navigationSnapshot?.context,
+              page.zoomFactor != nil else { return }
+        page.setZoomFactor(1, expectedContext: context)
     }
     func primaryForActive() -> BrowserStore {
         let owner = activeQuick?.windowOwner ?? activeBrowserWindow.flatMap { primaryOwners[$0] } ?? ensureNormalOwner()
@@ -894,6 +1069,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         } catch { store.message = error.localizedDescription }
     }
     @objc func bookmark() {
+        if pageEngine == .chromium { nativeBookmarkAction(in: activeBrowserWindow)?(); return }
         guard let store = activeStore, let web = activeWebView else { return }
         do { try store.bookmarkWebsite(web) } catch { store.message = error.localizedDescription }
     }
@@ -910,6 +1086,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         do { try store.requestBoostEditor(for: web) } catch { store.message = error.localizedDescription }
     }
     @objc func manageExtensions() {
+        if let manager=BrowserNativeExtensionManagerWindow.active {manager.surface();return}
         if let manager=ExtensionManagerWindowController.active {manager.surface();return}
         guard let store=activeStore,let window=activeBrowserWindow else {return}
         store.requestExtensionManager(from:window,profileID:activeQuick.flatMap{store.quickProfileID($0.pageID)})
@@ -929,6 +1106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if !store.isPrivate && store.savingEnabled { store.presentedPanel = nil; store.onboardingVisible = true }
     }
     @objc func checkUpdates() {
+        guard updates.updatesEnabled else { return }
         let store = primaryForActive(); store.updatesVisible = true
         let channel = UpdateChannel(rawValue: store.preferences.updateChannel ?? "preview") ?? .preview
         Task { await updates.check(channel: channel) }

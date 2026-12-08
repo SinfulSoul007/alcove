@@ -20,7 +20,7 @@ extension BrowserStore {
     var pageStores: [BrowserStore] { windowGroup?.stores ?? [self] }
 
     func primaryPageView(for id: UUID) -> WKWebView? {
-        guard !isShuttingDown, !EaselRoute.isNative(tab(id)?.url ?? "") else { return nil }
+        guard pageEngine == .webKit, pageSource == nil, !isShuttingDown, !EaselRoute.isNative(tab(id)?.url ?? "") else { return nil }
         if let windowGroup, windowGroup.presentation(tabID: id, in: self) != .owned { return nil }
         return view(for: id)
     }

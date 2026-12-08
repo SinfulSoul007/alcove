@@ -3,10 +3,63 @@ import WebKit
 import BrowserCore
 
 class EdgeToEdgeWebHost: NSView {
+#if ALCOVE_SIDEBAR_INSET_MOTION
+    var sidebarInsetExperiment: SidebarInsetMotionExperiment?
+#endif
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+    var sidebarPersistentInsets: SidebarPersistentInsetExperiment?
+
+    override func setFrameOrigin(_ newOrigin: NSPoint) {
+        let changed = frame.origin != newOrigin
+        super.setFrameOrigin(newOrigin)
+        if changed, sidebarPersistentInsets != nil { fitContent() }
+    }
+#endif
+#if ALCOVE_SIDEBAR_INSET_MOTION || ALCOVE_SIDEBAR_PERSISTENT_INSETS
+    private var hasDiagnosticFit: Bool {
+#if ALCOVE_SIDEBAR_INSET_MOTION
+        if sidebarInsetExperiment != nil { return true }
+#endif
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        if sidebarPersistentInsets != nil { return true }
+#endif
+        return false
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        if hasDiagnosticFit { fitContent() }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        if hasDiagnosticFit, let superview, !bounds.contains(convert(point, from: superview)) { return nil }
+        return super.hitTest(point)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+#if ALCOVE_SIDEBAR_INSET_MOTION
+        sidebarInsetExperiment?.stop("window-changed", restoreFrame: false)
+#endif
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        sidebarPersistentInsets?.hostMoved(in: self)
+#endif
+    }
+#endif
     private let fullscreenRestorations = NSHashTable<WebsiteFullscreen>.weakObjects()
     func trackFullscreenRestoration(_ presentation: WebsiteFullscreen) { fullscreenRestorations.add(presentation) }
     func untrackFullscreenRestoration(_ presentation: WebsiteFullscreen) { fullscreenRestorations.remove(presentation) }
     override func willRemoveSubview(_ subview: NSView) {
+#if ALCOVE_SIDEBAR_INSET_MOTION
+        if sidebarInsetExperiment?.removes(subview) == true {
+            sidebarInsetExperiment?.stop("view-departing", restoreFrame: false)
+        }
+#endif
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        if sidebarPersistentInsets?.owns(subview) == true {
+            sidebarPersistentInsets?.invalidate("view-departing", restoreFrame: false)
+        }
+#endif
         super.willRemoveSubview(subview)
         // WebKit removes its temporary placeholder after returning the real view.
         // Let the owner inspect completion after this native operation finishes.
@@ -81,7 +134,19 @@ class EdgeToEdgeWebHost: NSView {
         if let protection { addSubview(protection, positioned: .above, relativeTo: overlay) }
     }
     func setContent(_ view: NSView) {
-        if let web = view as? SplitDropWebView, web.websiteFullscreen?.deferMount(in: self) == true { return }
+        if let web = view as? SplitDropWebView, web.websiteFullscreen?.deferMount(in: self) == true {
+#if ALCOVE_SIDEBAR_INSET_MOTION
+            if sidebarInsetExperiment?.removes(view) == true {
+                sidebarInsetExperiment?.stop("fullscreen-borrow", restoreFrame: false)
+            }
+#endif
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+            if sidebarPersistentInsets?.owns(view) == true {
+                sidebarPersistentInsets?.invalidate("fullscreen-borrow", restoreFrame: false)
+            }
+#endif
+            return
+        }
         guard subviews.first !== view else { fitContent();return }
         reader?.rootView.session.dismiss()
         reader?.removeFromSuperview(); reader = nil; readerWebView = nil
@@ -89,22 +154,48 @@ class EdgeToEdgeWebHost: NSView {
         // SwiftUI can replace a split pane between AppKit layout passes. Give WebKit
         // its actual viewport immediately so its remote drawing surface cannot stay zero-sized.
         view.translatesAutoresizingMaskIntoConstraints = true
-        view.autoresizingMask = [.width,.height];addSubview(view);fitContent()
+        view.autoresizingMask = [.width,.height]
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        sidebarPersistentInsets?.prepareNativeMount(view, in: self)
+#endif
+        addSubview(view);fitContent()
         func removeTitlebarInset(_ view: NSView) {
             if let scroll = view as? NSScrollView { scroll.automaticallyAdjustsContentInsets = false; scroll.contentInsets = .init(top: 0, left: 0, bottom: 0, right: 0) }
             for child in view.subviews { removeTitlebarInset(child) }
         }
         removeTitlebarInset(view)
     }
-    private func fitContent() {if let view = subviews.first,view.frame != bounds {view.frame = bounds}}
+    private func fitContent() {
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        if sidebarPersistentInsets?.fit(in: self) == true { return }
+#endif
+#if ALCOVE_SIDEBAR_INSET_MOTION
+        if sidebarInsetExperiment?.fit() == true { return }
+#endif
+#if ALCOVE_PANE_FOCUS_FIXTURE
+        if let view = subviews.first {
+            let targetFrame = paneFocusFixtureFrame(for: view)
+            if view.frame != targetFrame { view.frame = targetFrame }
+        }
+#else
+        if let view = subviews.first, view.frame != bounds { view.frame = bounds }
+#endif
+    }
+#if ALCOVE_PANE_FOCUS_FIXTURE
+    func paneFocusFixtureFrame(for view: NSView) -> NSRect { bounds }
+#endif
     override func layout() {super.layout();fitContent();layoutRecovery()}
     override var safeAreaInsets: NSEdgeInsets { .init(top: 0, left: 0, bottom: 0, right: 0) }
 }
 struct WebPane: NSViewRepresentable {
     let webView: WKWebView
     var store:BrowserStore?=nil
+    var expectedPeekContext: PeekContext? = nil
     var splitDestination: BrowserSplitDropTarget?
     var splitAccent: NSColor = .controlAccentColor
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+    var sidebarPersistentInsets: (experiment: SidebarPersistentInsetExperiment, padding: CGFloat, sidebarWidth: Double)?
+#endif
 
     func makeNSView(context: Context) -> EdgeToEdgeWebHost {
         let host = SplitDropWebHost()
@@ -116,12 +207,20 @@ struct WebPane: NSViewRepresentable {
     func mount(in host: EdgeToEdgeWebHost) {
         let splitHost = host as? SplitDropWebHost
         if let store {
-            guard !store.isShuttingDown, webView.navigationDelegate === store, store.profileID(for: webView) != nil else {
+            // A retiring Peek subtree can update after its page has become a tab.
+            let matchesPeek = expectedPeekContext.map { store.peekContext(for: webView) == $0 } ?? true
+            guard matchesPeek, !store.isShuttingDown, webView.navigationDelegate === store, store.profileID(for: webView) != nil else {
                 host.removeContent(webView)
                 splitHost?.bindDrop(store: nil, destination: nil, color: splitAccent)
                 return
             }
             (webView as? SplitDropWebView)?.websiteFullscreen?.bind(store: store, host: host)
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+            if let sidebarPersistentInsets {
+                sidebarPersistentInsets.experiment.stage(in: host, pagePadding: sidebarPersistentInsets.padding,
+                                                        sidebarWidth: sidebarPersistentInsets.sidebarWidth)
+            }
+#endif
             host.setContent(webView)
             host.setRecovery(store: store, webView: webView)
             host.setReader(store: store, webView: webView)
@@ -137,12 +236,19 @@ struct BrowserUI: View {
     @EnvironmentObject private var updates: UpdateController
     @AppStorage("sidebarWidth") private var savedSidebarWidth = SidebarSizing.defaultWidth
     private let initialSidebarWidth: Double
+    private let nativeExtensionSidePanel:BrowserNativeExtensionSidePanelModel?
+    private let pagePadding: CGFloat = 8
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+    var sidebarPersistentInsets: SidebarPersistentInsetExperiment?
+#endif
     @StateObject private var reveal = SidebarRevealController()
-    @StateObject private var chrome = NativeWindowChrome()
+    @StateObject private var chrome: NativeWindowChrome
     @State private var resize = SidebarResizeState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    init(store: BrowserStore, sidebarDefaults: UserDefaults? = nil) {
+    init(store: BrowserStore, sidebarDefaults: UserDefaults? = nil, windowChrome: NativeWindowChrome? = nil, nativeExtensionSidePanel:BrowserNativeExtensionSidePanelModel? = nil) {
         self.store = store
+        self.nativeExtensionSidePanel=nativeExtensionSidePanel
+        _chrome = StateObject(wrappedValue:windowChrome ?? NativeWindowChrome())
         _savedSidebarWidth = AppStorage(wrappedValue: SidebarSizing.defaultWidth, "sidebarWidth", store: sidebarDefaults)
         let savedWidth = (sidebarDefaults ?? .standard).object(forKey: "sidebarWidth") as? Double
         initialSidebarWidth = SidebarSizing.validSavedWidth(savedWidth) ?? SidebarSizing.defaultWidth
@@ -176,6 +282,9 @@ struct BrowserUI: View {
         if store.awaitingInitialMetadata { MetadataStartupView(store: store) }
         else { browserBody }
     }
+    @ViewBuilder private var nativeContent:some View {
+        if let panel=nativeExtensionSidePanel{BrowserNativeExtensionSidePanelLayout(model:panel){content}}else{content}
+    }
     private var browserBody: some View {
         GeometryReader { geometry in
             let compact = store.extensionPopupProfileID != nil
@@ -186,7 +295,7 @@ struct BrowserUI: View {
             let floatingAllowed = !compact && !store.sidebarVisible && !sidebarInteractionBlocked
             ZStack(alignment: .leading) {
                 // Keep web content and sidebar mounted; transitions change layout, not view ownership.
-                content.padding(8).padding(.leading, managerShown ? managerWidth : (!compact && store.sidebarVisible ? width : 0))
+                nativeContent.padding(pagePadding).padding(.leading, managerShown ? managerWidth : (!compact && store.sidebarVisible ? width : 0))
                     .animation(resize.temporaryWidth == nil ? motion : nil, value: store.sidebarVisible)
                     .animation(motion,value:managerShown)
                 if !compact {
@@ -250,7 +359,7 @@ struct BrowserUI: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .transition(.opacity)
                 }
-                if store.onboardingVisible { OnboardingView(store: store).transition(.opacity).zIndex(10) }
+                if store.onboardingVisible { OnboardingView(store: store, updates: updates).transition(.opacity).zIndex(10) }
             }
             .background { theme.surface }.foregroundStyle(theme.ink)
             .frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea()
@@ -268,7 +377,7 @@ struct BrowserUI: View {
                 Group {
                     switch panel {
                     case .library: LibraryPanel(store: store, availableHeight: geometry.size.height - 40)
-                    case .settings: SettingsPanel(store: store, availableHeight: geometry.size.height - 40)
+                    case .settings: SettingsPanel(store: store, updates: updates, availableHeight: geometry.size.height - 40)
                     case .siteSearch: SiteSearchPanel(store: store, availableHeight: geometry.size.height - 40)
                     case .links: LinkRoutingPanel(store: store, availableHeight: geometry.size.height - 40)
                     case .boosts: BoostPanel(store: store, availableHeight: geometry.size.height - 40)
@@ -296,7 +405,7 @@ struct BrowserUI: View {
         VStack(spacing: 0) {
             if store.extensionPopupProfileID != nil { popupControls }
             else {
-                let clearance = store.sidebarVisible ? chrome.pageTopInset : max(chrome.height, chrome.pageTopInset)
+                let clearance = store.sidebarVisible ? 0 : max(chrome.height, chrome.pageTopInset)
                 Color.clear.frame(height: max(0, clearance - 8)).accessibilityHidden(true)
             }
             if !store.savingEnabled && !store.isPrivate {
@@ -315,7 +424,7 @@ struct BrowserUI: View {
                     .foregroundStyle(theme.ink).background { theme.surface }
             }
             if store.findVisible { FindBar(store: store) }
-            if let web = store.currentView, web.isLoading { ProgressView(value: web.estimatedProgress).progressViewStyle(.linear).tint(.purple).frame(height: 2) }
+            if let progress = store.primaryLoadingProgress { ProgressView(value: progress).progressViewStyle(.linear).tint(.purple).frame(height: 2) }
             if let layout = store.splitLayout {
                 splitControls(layout)
                 splitContent(layout)
@@ -398,10 +507,13 @@ struct BrowserUI: View {
         else if let id, let tab = store.tab(id), EaselRoute.isNative(tab.url) {
             EaselPane(store: store, tabID: id).id(EaselPaneIdentity(tabID: id, profileID: store.profileID(for: id), easelID: EaselRoute.parse(tab.url)?.id))
         }
+        else if let id, let tab = store.tab(id), !tab.url.isEmpty, store.pageEngine == .chromium {
+            if let page = store.pagePresentation(forTabID:id) { NativePagePane(presentation:page).id(id) }
+            else { Text("This page is unavailable.").foregroundStyle(.secondary).frame(maxWidth:.infinity,maxHeight:.infinity) }
+        }
         else if let id, let tab = store.tab(id), !tab.url.isEmpty,
                 let webView = store.primaryPageView(for: id) {
-            WebPane(webView: webView, store: store, splitDestination: store.splitDropTarget(id),
-                    splitAccent: NSColor(theme.accent)).id(id)
+            primaryWebPane(webView, tabID: id).id(id)
         }
         else {
             VStack(spacing: 10) {
@@ -411,6 +523,19 @@ struct BrowserUI: View {
                 Spacer()
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func primaryWebPane(_ web: WKWebView, tabID: UUID) -> WebPane {
+        let pane = WebPane(webView: web, store: store, splitDestination: store.splitDropTarget(tabID),
+                           splitAccent: NSColor(theme.accent))
+#if ALCOVE_SIDEBAR_PERSISTENT_INSETS
+        if let sidebarPersistentInsets, sidebarPersistentInsets.matches(store: store, tabID: tabID, web: web) {
+            var configured = pane
+            configured.sidebarPersistentInsets = (sidebarPersistentInsets, pagePadding, sidebarWidth)
+            return configured
+        }
+#endif
+        return pane
     }
 }
 
@@ -527,6 +652,7 @@ struct SidebarTabRow: View {
                         .onDrag { store.beginSidebarTabDrag(tab.id) }
                 }
             }
+            SidebarTabAudioButton(store:store,tabID:tab.id)
             Button { store.close(tab.id) } label: { Image(systemName: "xmark").font(.system(size: 9)).frame(width: 18, height: 22) }.buttonStyle(.plain).opacity(hovered || appearance.alwaysShowCloseButtons ? 0.65 : 0).help(tab.pinned ? "Close page and keep pin" : "Close tab").accessibilityLabel(tab.pinned ? "Close pinned page" : "Close tab")
         }.padding(.horizontal, 10).frame(height: appearance.rowHeight)
         .background(store.focusedID == tab.id ? theme.selected : (hovered || hasSplitPane ? theme.tile : .clear),
@@ -545,9 +671,11 @@ struct SidebarTabRow: View {
         .contextMenu {
             PinnedAddressMenu(store: store, tabID: tab.id, actions: actions)
             Button("Rename Tab") { startRename() }.disabled(!store.canModifyLocalMetadata || tab.url.isEmpty)
+            LocalTitleRestoreAction(store: store, tabID: tab.id)
             if tab.customTitle != nil {
                 Button("Restore Tab Name") { store.restoreSidebarTabName(tab.id) }.disabled(!store.canModifyLocalMetadata)
             }
+            SidebarTabAudioMenu(store:store,tabID:tab.id)
             Button("Duplicate Tab") { store.duplicateSidebarTab(tab.id) }.disabled(!store.canDuplicateSidebarTab(tab.id))
             Button(tab.pinned ? "Unpin Tab" : "Pin Tab") { store.togglePin(tab.id) }.disabled(!store.canModifyLocalMetadata)
             Button("Add to Favorites") { store.toggleFavorite(tab.id) }.disabled(!store.canModifyLocalMetadata)

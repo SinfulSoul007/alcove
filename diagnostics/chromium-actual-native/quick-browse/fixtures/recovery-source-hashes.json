@@ -1,0 +1,44 @@
+{
+  "binderStorageTypecheckSHA256": "069ef5a1b93104c3d2881bb77b32568218416e9a42f835f58e12c17f466e64a1",
+  "changes": {
+    "Sources/Browser/BrowserAppDelegate.swift": {
+      "afterSHA256": "a44579630c38ce8147d3f9f9d364390cf6bcd8a2d62c0b1e427aa3dc3edb28cb",
+      "beforeSHA256": "ebcbbeecae6a8e1de7d98f0fca631d5853fe7f3a576f1d03c4007a0e5c024bd1"
+    },
+    "Sources/Browser/BrowserStore.swift": {
+      "afterSHA256": "37d01cd5426b17990bc286050836bbe60199b6640a593fd2fb4d27d6315f3c1e",
+      "beforeSHA256": "9e31441cf283f05cbbc538057f61a6625aa67746f993a55f5b1ecbad982cbdf5"
+    },
+    "Sources/Browser/ChromiumPrimaryWindows.swift": {
+      "afterSHA256": "4806f581c128d519a49c544f192e6e8d6772a61adf6ebbe740f5b90eb497447c",
+      "beforeSHA256": "da8c8ef646c2205b455c5019b301ddd3a9e4caeef1973acf31fbd4cbbb58fb09"
+    },
+    "Sources/Browser/ChromiumQuickBrowse.swift": {
+      "afterSHA256": "9f8b68940de2e0c864cab9c83087da099070eb096309dc9616cd801c7e96eba9",
+      "beforeSHA256": null
+    },
+    "Sources/Browser/ChromiumQuickWindow.swift": {
+      "afterSHA256": "81e04907a07e8358a6653b46e0e324851b2950ee3fda3e4fa7658b7b819c554e",
+      "beforeSHA256": "0e8f46bab003fd13a6c3ab204559ecd661ce2c62546da126164c368c7a60764a"
+    },
+    "Sources/Browser/ChromiumStoredPages.swift": {
+      "afterSHA256": "c4512c70cee9541d466777012a39f7143fe9d97f585127925d3f75dcc169e40f",
+      "beforeSHA256": "c88bcd37f81e8cab0136931d58b423189a0ba7933e1077391cce79921d56428f"
+    },
+    "Sources/Browser/LibraryUI.swift": {
+      "afterSHA256": "66dd5d66a7ba0b09369ac79a05810da4a25c67f77da84b8f4569b38fe9ed1e56",
+      "beforeSHA256": "d72eeeb8270c4483055442ae5166cd53f58ef2652909d1f1e3c318b09eb6461b"
+    },
+    "Sources/Browser/QuickBrowseStore.swift": {
+      "afterSHA256": "930540ecc5c25f0cfadfc19b3e81b09155b359b183ebdf7611f286e52e3c6c63",
+      "beforeSHA256": "19f367ed27b65842b0983b4bdc25b0ba6aacf8c26a45384ab0efb0ddaba4da2e"
+    }
+  },
+  "gitBase": "2c67cb72d0325073dde83bff693b70372aebeb8a",
+  "gitBasePatchSHA256": "df021741ce2fadd06e6076bcffa99dabc6a79a0a2cf831e793a7af466dc4311d",
+  "originalRecoveryGitBase": "5e1806fca8ec90a5c4443a567d458bf783080cb3",
+  "originalRecoveryPatchSHA256": "3d306e87e2947a42066f051c8abb01490ab3c7b4c06cf745b87f5f2f277e7d06",
+  "patchSHA256": "5d867f3c4e23fa62d288c1f63d95787a3e7791fd589c1b728450a77701d11298",
+  "qualifiedNativeRun": null,
+  "sdkTypecheckSHA256": "b80e32103bb1e5e8983ae03bc3ba955839e4bd3b7b1a690a694b6993589a23fc"
+}

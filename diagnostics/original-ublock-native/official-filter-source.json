@@ -1,0 +1,18 @@
+{
+  "releaseTag": "1.77.0",
+  "archiveBytes": 6225338,
+  "archiveSHA256": "914f33995161f6c931a07390cd8d5985bf23f10299369c642a8bfb8e298ec8ab",
+  "releaseURL": "https://github.com/gorhill/uBlock/releases/tag/1.77.0",
+  "assetsJSONSHA256": "e994253fe9987f987149bec99bf366e1e3636f166e6acf444bfe0702fc15cfcc",
+  "enabledByDefaultSource": "assets/thirdparties/easylist/easylist.txt",
+  "filterListSHA256": "2e50ea88e45f13ab0826c3cb699dddba41b212ca687eff2b5ef610360751ea00",
+  "scriptRule": "/ads/custom_ads.js$script",
+  "line": 201,
+  "observedLoopbackCosmeticExceptions": [
+    "@@://127.0.0.1$generichide",
+    "@@://localhost/$generichide",
+    "@@://localhost:$generichide"
+  ],
+  "sameTargetExceptionCount": 0,
+  "extensionExecuted": false
+}

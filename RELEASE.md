@@ -29,6 +29,12 @@ The `alcove-release-signing` environment accepts only tag refs matching `v*-prev
 
 The first public signed-metadata release, `v0.20.0-preview.1`, passed that transition on 2026-11-24. The downloaded manifest authenticated both actual installers with the pinned key; altered payloads and a different publisher key were rejected. The production update client discovered the public offer, verified its installer, rejected a same-size modified file and reported the current version up to date. See the [release verification record](docs/releases/0.20.0-preview-verification.md). Older previews without the pinned key do not gain publisher authentication until upgraded.
 
+## Source-built Chromium updates
+
+Alcove Chromium Derived has its own preview tags `vMAJOR.MINOR.PATCH-chromium-derived-preview.NUMBER` and ARM64 installers `AlcoveChromiumDerived-VERSION-arm64-preview.{dmg,zip}`. The publisher metadata is `AlcoveChromiumDerived-update-manifest-v1.{json,sig}`. The publisher’s signature covers the installer name, release tag and product. The WebKit and retained Chromium updater products have their own installer names and signed metadata.
+
+The derived compiler-only packager records the release identity with runtime qualification set to false. Its updater remains disabled. Future derived distribution requires a qualified installed application and an eligible signed installer before publication. `scripts/sign-preview-update.sh` accepts the explicit product `dev.openbrowser.chromium-derived-preview` for its matching installer checksums and tag. The existing WebKit tag workflow excludes that tag family. Publisher metadata signing does not provide Apple code signing or notarization.
+
 ## Future trusted releases
 
 A Developer ID Application certificate, supported signing environment and Apple notarization are needed for the normal trusted direct-distribution path. Then replace ad hoc signing with Developer ID signing, retain Hardened Runtime, notarize with `notarytool`, staple the ticket and verify Gatekeeper acceptance on the actual download. Keep Apple signing credentials in a secure, narrowly scoped environment outside the repository.

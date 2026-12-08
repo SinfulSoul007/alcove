@@ -40,7 +40,7 @@ enum LinkRoutingInputError: Error { case failed, timeout }
         store.showCommand(); store.runCommand(.linkRouting)
         check(store.presentedPanel == .links && !store.commandVisible, "Routing command closes input and opens Links settings")
         store.presentedPanel = .settings
-        let settingsWindow = window(NSSize(width:720,height:620)), settingsHost = NSHostingView(rootView:SettingsPanel(store:store))
+        let settingsWindow = window(NSSize(width:720,height:620)), settingsHost = NSHostingView(rootView:SettingsPanel(store:store, updates: UpdateController(installedTag: "test")))
         settingsHost.safeAreaRegions = []; settingsHost.sizingOptions = []; settingsWindow.contentView = settingsHost
         settingsHost.layoutSubtreeIfNeeded()
         check(settingsHost.fittingSize.width <= 601, "The Settings entry host retains its bounded panel width")

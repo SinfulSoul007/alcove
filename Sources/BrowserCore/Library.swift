@@ -33,6 +33,7 @@ public struct BrowserLibrary: Codable {
 }
 public struct Preferences: Codable {
     public var boostsEnabled: Bool?
+    public var localTitleTidyEnabled: Bool?
     public var suspendTabs = false
     public var archiveAfterDays = 0
     public var appearance: AppearanceSettings?
