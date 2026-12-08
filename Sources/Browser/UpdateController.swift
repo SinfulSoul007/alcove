@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import CryptoKit
+import CoreFoundation
 import BrowserCore
 
 enum UpdateCheckResult: Equatable {
@@ -43,18 +44,29 @@ final class UpdateController: ObservableObject {
     private enum SigningTrust {
         case catalogOnly, required(Curve25519.Signing.PublicKey), invalid, disabled
 
-        static func from(bundle: Bundle, product: UpdateProduct) -> Self {
-            let chromiumBundle = bundle.bundleIdentifier == UpdateProduct.chromiumPreview.rawValue || bundle.object(forInfoDictionaryKey: "AlcoveChromiumEngineSource") != nil
-            if product == .webKit && chromiumBundle { return .disabled }
-            if product == .chromiumPreview {
-                guard bundle.bundleIdentifier == product.rawValue,
+        static func from(bundle: Bundle, installedTag: String, product: UpdateProduct) -> Self {
+            let bundleProduct = bundle.bundleIdentifier.flatMap(UpdateProduct.init(rawValue:))
+            let engineSource = bundle.object(forInfoDictionaryKey: "AlcoveChromiumEngineSource")
+            if product == .webKit {
+                if (bundleProduct != nil && bundleProduct != .webKit) || engineSource != nil { return .disabled }
+            } else {
+                guard bundleProduct == product,
                       bundle.object(forInfoDictionaryKey: "AlcoveUpdateProduct") as? String == product.rawValue else { return .disabled }
             }
+            if product == .chromiumDerivedPreview {
+                guard let qualified = bundle.object(forInfoDictionaryKey: "AlcovePreviewRuntimeQualified"),
+                      CFGetTypeID(qualified as CFTypeRef) == CFBooleanGetTypeID(), qualified as? Bool == true,
+                      let source = engineSource as? String, source.utf8.count == 40,
+                      source.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                      product.version(forReleaseTag: installedTag) != nil else { return .disabled }
+            }
             guard let value = bundle.object(forInfoDictionaryKey: "AlcoveUpdateSigningPublicKey") else {
-                return product == .chromiumPreview ? .disabled : .catalogOnly
+                return product == .webKit ? .catalogOnly : .disabled
             }
             guard let text = value as? String, text.utf8.count == 44, let bytes = Data(base64Encoded: text),
-                  let key = try? Curve25519.Signing.PublicKey(rawRepresentation: bytes) else { return .invalid }
+                  let key = try? Curve25519.Signing.PublicKey(rawRepresentation: bytes) else {
+                return product == .chromiumDerivedPreview ? .disabled : .invalid
+            }
             return .required(key)
         }
     }
@@ -71,14 +83,17 @@ final class UpdateController: ObservableObject {
         let trust: SigningTrust
         if !updatesEnabled { trust = .disabled }
         else if let trustedSigningKey { trust = .required(trustedSigningKey) }
-        else { trust = product == .chromiumPreview ? .disabled : .catalogOnly }
+        else { trust = product == .webKit ? .catalogOnly : .disabled }
         self.init(installedTag: installedTag, signingTrust: trust, product: product, transport: transport)
     }
     convenience init(installedTag: String, session: URLSession? = nil,
                      product: UpdateProduct = .webKit, bundle: Bundle = .main, updatesEnabled: Bool = true) {
+        let bundleIsDerived = bundle.bundleIdentifier == UpdateProduct.chromiumDerivedPreview.rawValue
+        let selectedProduct: UpdateProduct = product == .chromiumPreview && bundleIsDerived ? .chromiumDerivedPreview : product
+        let trust: SigningTrust = updatesEnabled ? .from(bundle: bundle, installedTag: installedTag, product: selectedProduct) : .disabled
         let session = session ?? Self.makeSession()
-        self.init(installedTag: installedTag, signingTrust: updatesEnabled ? .from(bundle: bundle, product: product) : .disabled,
-                  product: product, transport: { try await UpdateHTTP.load($0, using: session) })
+        self.init(installedTag: installedTag, signingTrust: trust,
+                  product: selectedProduct, transport: { try await UpdateHTTP.load($0, using: session) })
     }
     private static func makeSession() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral

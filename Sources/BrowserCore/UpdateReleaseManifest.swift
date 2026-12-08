@@ -11,10 +11,18 @@ public enum UpdateReleaseManifest {
     public static let signatureFilename = "Alcove-update-manifest-v1.sig"
     public static let maximumPayloadBytes = 64 * 1024
     public static func payloadFilename(for product: UpdateProduct) -> String {
-        product == .webKit ? payloadFilename : "AlcoveChromium-update-manifest-v1.json"
+        switch product {
+        case .webKit: payloadFilename
+        case .chromiumPreview: "AlcoveChromium-update-manifest-v1.json"
+        case .chromiumDerivedPreview: "AlcoveChromiumDerived-update-manifest-v1.json"
+        }
     }
     public static func signatureFilename(for product: UpdateProduct) -> String {
-        product == .webKit ? signatureFilename : "AlcoveChromium-update-manifest-v1.sig"
+        switch product {
+        case .webKit: signatureFilename
+        case .chromiumPreview: "AlcoveChromium-update-manifest-v1.sig"
+        case .chromiumDerivedPreview: "AlcoveChromiumDerived-update-manifest-v1.sig"
+        }
     }
 
     public struct Installer: Codable, Sendable {
@@ -84,7 +92,7 @@ public enum UpdateReleaseManifest {
     }
 
     private static func validate(_ manifest: Payload, product: UpdateProduct) throws {
-        guard manifest.version == 1, manifest.tag.utf8.count <= 128, let version = SemanticVersion(manifest.tag),
+        guard manifest.version == 1, manifest.tag.utf8.count <= 128, let version = product.version(forReleaseTag: manifest.tag),
               manifest.commit.utf8.count == 40,
               manifest.commit.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
             throw InvalidManifest.malformed

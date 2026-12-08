@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import plistlib
 import shutil
 import tempfile
 from types import SimpleNamespace
@@ -77,6 +78,29 @@ class DerivedAppPackagingChecks(unittest.TestCase):
         self.assertFalse(info['AlcovePreviewRuntimeQualified'])
         self.assertNotIn('AlcoveUpdateProduct', info)
         self.assertNotIn('AlcoveUpdateSigningPublicKey', info)
+
+    def test_distribution_identity_is_product_specific_and_development_stays_disabled(self):
+        base = plistlib.loads((PACKAGER.REPO / 'scripts/Info.plist').read_bytes())
+        info = PACKAGER.package_info(base, '2' * 40, '14.0', include_release_identity=True)
+        self.assertEqual(info['AlcoveUpdateProduct'], info['CFBundleIdentifier'])
+        self.assertEqual(info['AlcoveUpdateSigningPublicKey'], base['AlcoveUpdateSigningPublicKey'])
+        self.assertEqual(info['AlcoveReleaseTag'], base['AlcoveReleaseTag'].replace('-preview.', '-chromium-derived-preview.'))
+        self.assertFalse(info['AlcovePreviewRuntimeQualified'])
+        for bad in (dict(base, AlcoveReleaseTag='v1.0.0-preview.1'),
+                    dict(base, AlcoveReleaseTag=base['AlcoveReleaseTag'].replace('-preview.', '-preview.extra.')),
+                    dict(base, AlcoveUpdateSigningPublicKey='invalid'),
+                    dict(base, CFBundleIdentifier='dev.openbrowser.chromium-preview')):
+            with self.assertRaises(ValueError):
+                PACKAGER.package_info(bad, '2' * 40, '14.0', include_release_identity=True)
+
+    def test_compile_only_identity_does_not_require_a_publisher_key(self):
+        base = plistlib.loads((PACKAGER.REPO / 'scripts/Info.plist').read_bytes())
+        base.pop('AlcoveUpdateSigningPublicKey')
+        info = PACKAGER.package_info(base, '2' * 40, '14.0', include_release_identity=True)
+        self.assertEqual(info['AlcoveUpdateProduct'], 'dev.openbrowser.chromium-derived-preview')
+        self.assertEqual(info['AlcoveReleaseTag'], base['AlcoveReleaseTag'].replace('-preview.', '-chromium-derived-preview.'))
+        self.assertNotIn('AlcoveUpdateSigningPublicKey', info)
+        self.assertFalse(info['AlcovePreviewRuntimeQualified'])
 
     def test_modules_copy_only_the_verified_headers_and_frozen_adapters(self):
         private = self.root / 'verified'

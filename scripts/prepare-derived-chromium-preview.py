@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build an unsealed derived Chromium preview from separately approved inputs."""
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -87,7 +88,7 @@ def freeze_app_source(commit, destination, additional_scripts=()):
     return hashes
 
 
-def package_info(base, derived_commit, minimum):
+def package_info(base, derived_commit, minimum, *, include_release_identity=False):
     info = dict(base, CFBundleExecutable=EXECUTABLE, CFBundleIdentifier=BUNDLE_ID,
                 CFBundleName=PRODUCT, CFBundleDisplayName=PRODUCT, NSPrincipalClass='BrowserCrApplication',
                 AlcoveChromiumEngineSource=derived_commit, AlcovePreviewRuntimeQualified=False,
@@ -98,10 +99,26 @@ def package_info(base, derived_commit, minimum):
                 NSLocationUsageDescription='Websites can request your location. Alcove asks before sharing it.',
                 NSLocationWhenInUseUsageDescription='Websites can request your location. Alcove asks before sharing it.',
                 NSAudioCaptureUsageDescription='Websites you share a tab, window or screen with may request its audio.')
-    # The existing updater rejects non-WebKit identities and never trusts a
-    # Chromium product whose bundle identifier differs from the retained one.
     for key in ('AlcoveUpdateProduct', 'AlcoveUpdateSigningPublicKey', 'CFBundleIconFile'):
         info.pop(key, None)
+    if include_release_identity:
+        tag = base.get('AlcoveReleaseTag')
+        number = r'(?:0|[1-9][0-9]*)'
+        canonical = rf'v({number}\.{number}\.{number})-preview\.({number})'
+        match = re.fullmatch(canonical, tag) if isinstance(tag, str) else None
+        require(base.get('CFBundleIdentifier') == 'dev.openbrowser.mac' and match is not None
+                and match[1] == base.get('CFBundleShortVersionString'), 'Invalid source preview version or tag')
+        info.update(AlcoveReleaseTag=f'v{match[1]}-chromium-derived-preview.{match[2]}',
+                    AlcoveUpdateProduct=BUNDLE_ID)
+        if 'AlcoveUpdateSigningPublicKey' in base:
+            key = base['AlcoveUpdateSigningPublicKey']
+            try:
+                decoded = base64.b64decode(key, validate=True)
+            except (TypeError, ValueError):
+                decoded = b''
+            require(len(decoded) == 32 and base64.b64encode(decoded).decode('ascii') == key,
+                    'Invalid source publisher public key')
+            info['AlcoveUpdateSigningPublicKey'] = key
     return info
 
 
@@ -247,7 +264,7 @@ def package(bundle, manifest_path, manifest_hash, output, sdk, source_commit, *,
             linkage[owner.relative_to(app).as_posix()] = compiled
             copy_resources(source, app, verified, approval, manifest)
             info = package_info(plistlib.loads((source / 'scripts/Info.plist').read_bytes()),
-                                approval['provenance']['derivedCommit'], minimum)
+                                approval['provenance']['derivedCommit'], minimum, include_release_identity=True)
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info, sort_keys=True))
             shutil.copyfile(source / 'scripts/Entitlements.plist', publish / 'owner-existing-sandbox.entitlements')
             role_plan, images = PREVIEW.signing_inventory(app, verified.policies)
@@ -263,6 +280,7 @@ def package(bundle, manifest_path, manifest_hash, output, sdk, source_commit, *,
                 'sdk': str(sdk), 'sdkSettingsSHA256': SOURCE.digest(settings), 'minimumMacOS': minimum,
                 'compilerExits': [0, 0], 'compilerCommands': commands, 'compilerModuleSHA256': module_hashes,
                 'bundleIdentifier': BUNDLE_ID, 'derivedIdentityGate': True, 'updatesEnabled': False,
+                'updateProduct': info['AlcoveUpdateProduct'], 'updateReleaseTag': info['AlcoveReleaseTag'],
                 'ownerSHA256': PREVIEW.digest(owner), 'infoSHA256': PREVIEW.digest(app / 'Contents/Info.plist'),
                 'nativeImages': images, 'nativeImageLinkage': linkage, 'ownerLinkage': owner_report,
                 'frameworkInventory': verified.inventory, 'frameworkExports': sorted(verified.exports),

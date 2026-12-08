@@ -28,8 +28,8 @@ import CryptoKit
         check(try UpdateCatalog.latest(in: [webkitOnly], installedTag: "v0.25.0", channel: .preview, product: .chromiumPreview) == nil, "A WebKit-only catalog supplies no Chromium update")
         check(try UpdateCatalog.latest(in: [mixed], installedTag: "v0.25.0", channel: .preview)?.asset.filename == webkitName, "Existing WebKit callers retain their installer selection")
         let signer = Curve25519.Signing.PrivateKey()
-        func payload(product: String, filename: String) throws -> Data {
-            try JSONSerialization.data(withJSONObject: ["version": 1, "product": product, "tag": tag, "commit": commit, "installers": [["filename": filename, "size": 3, "sha256": digest]]], options: .sortedKeys)
+        func payload(product: String, filename: String, releaseTag: String? = nil) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["version": 1, "product": product, "tag": releaseTag ?? tag, "commit": commit, "installers": [["filename": filename, "size": 3, "sha256": digest]]], options: .sortedKeys)
         }
         let chromePayload = try payload(product: "dev.openbrowser.chromium-preview", filename: chromeName)
         let wkPayload = try payload(product: "dev.openbrowser.mac", filename: webkitName)
@@ -43,6 +43,45 @@ import CryptoKit
         check((try? UpdateReleaseManifest.makePayload(tag: tag, commit: commit, installers: [.init(filename: webkitName, size: 3, sha256: digest)], product: .chromiumPreview)) == nil, "Chromium publication refuses an installer from the other product")
         check((try? UpdateReleaseManifest.makePayload(tag: tag, commit: commit, installers: [.init(filename: "AlcoveChromium-0.26.0-x86_64-preview.dmg", size: 3, sha256: digest)], product: .chromiumPreview)) == nil, "The ARM64 Chromium preview does not accept an unqualified architecture")
         check(try UpdateCatalog.latest(in: [mixed], installedTag: tag, channel: .preview, product: .chromiumPreview) == nil, "Chromium still rejects equal-version updates")
+        if let derived = UpdateProduct(rawValue: "dev.openbrowser.chromium-derived-preview") {
+            let installed = "v0.25.0-chromium-derived-preview.1"
+            let derivedTag = "v0.26.0-chromium-derived-preview.1"
+            let derivedName = "AlcoveChromiumDerived-0.26.0-arm64-preview.dmg"
+            let exact = try release(derivedTag, [derivedName, chromeName, webkitName])
+            let mislabeled = try release("v99.0.0-preview.1", ["AlcoveChromiumDerived-99.0.0-arm64-preview.dmg"])
+            let derivedOffer = try UpdateCatalog.latest(in: [mislabeled, mixed, exact], installedTag: installed, channel: .preview, product: derived)
+            check(derivedOffer?.asset.filename == derivedName && derivedOffer?.tag == derivedTag, "Derived updates select the exact product and canonical derived tag")
+            check(try UpdateCatalog.latest(in: [mislabeled, mixed], installedTag: installed, channel: .preview, product: derived) == nil,
+                  "Retained and WebKit tags cannot advertise a derived installer")
+            check(try UpdateCatalog.latest(in: [exact], installedTag: "v0.25.0-preview.1", channel: .preview, product: .chromiumPreview) == nil &&
+                  (try UpdateCatalog.latest(in: [exact], installedTag: "v0.25.0-preview.1", channel: .preview)) == nil,
+                  "A derived release tag cannot advertise WebKit or retained Chromium installers")
+            check((try? UpdateCatalog.latest(in: [exact], installedTag: "v0.25.0-preview.1", channel: .preview, product: derived)) == nil,
+                  "A derived catalog refuses an installed tag from a different channel")
+            check(try UpdateCatalog.latest(in: [exact], installedTag: derivedTag, channel: .preview, product: derived) == nil &&
+                  (try UpdateCatalog.latest(in: [exact], installedTag: installed, channel: .stable, product: derived)) == nil,
+                  "Derived updates reject equal versions and respect the stable filter")
+            let installer = UpdateReleaseManifest.Installer(filename: derivedName, size: 3, sha256: digest)
+            let signed = try UpdateReleaseManifest.makePayload(tag: derivedTag, commit: commit, installers: [installer], product: derived)
+            let signature = try signer.signature(for: signed)
+            check((try? UpdateReleaseManifest.authenticate(derivedOffer ?? offer(derivedName), payload: signed, signature: signature, trustedKey: signer.publicKey, product: derived))?.asset.verify(Data("abc".utf8)) == true,
+                  "A genuine signed derived manifest verifies the exact downloaded bytes")
+            let impostorChrome = try payload(product: UpdateProduct.chromiumPreview.rawValue, filename: derivedName, releaseTag: derivedTag)
+            let impostorWebKit = try payload(product: UpdateProduct.webKit.rawValue, filename: derivedName, releaseTag: derivedTag)
+            check((try? UpdateReleaseManifest.authenticate(derivedOffer ?? offer(derivedName), payload: impostorChrome, signature: signer.signature(for: impostorChrome), trustedKey: signer.publicKey, product: derived)) == nil &&
+                  (try? UpdateReleaseManifest.authenticate(derivedOffer ?? offer(derivedName), payload: impostorWebKit, signature: signer.signature(for: impostorWebKit), trustedKey: signer.publicKey, product: derived)) == nil &&
+                  (try? UpdateReleaseManifest.authenticate(derivedOffer ?? offer(derivedName), payload: signed, signature: signature, trustedKey: signer.publicKey, product: .chromiumPreview)) == nil,
+                  "A shared publisher key cannot authenticate another product's manifest")
+            check((try? UpdateReleaseManifest.makePayload(tag: tag, commit: commit, installers: [installer], product: derived)) == nil &&
+                  (try? UpdateReleaseManifest.makePayload(tag: derivedTag, commit: commit, installers: [.init(filename: chromeName, size: 3, sha256: digest)], product: derived)) == nil &&
+                  (try? UpdateReleaseManifest.makePayload(tag: derivedTag, commit: commit, installers: [.init(filename: webkitName, size: 3, sha256: digest)], product: .webKit)) == nil,
+                  "Manifest generation rejects other product installer names and tag lanes")
+            check(UpdateReleaseManifest.payloadFilename(for: derived) == "AlcoveChromiumDerived-update-manifest-v1.json" &&
+                  UpdateReleaseManifest.signatureFilename(for: derived) == "AlcoveChromiumDerived-update-manifest-v1.sig",
+                  "Derived release manifests use their own public asset names")
+        } else {
+            check(false, "The derived engine has its own update product")
+        }
         print("Update products: \(checks) checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
     }

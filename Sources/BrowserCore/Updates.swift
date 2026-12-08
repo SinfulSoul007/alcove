@@ -61,11 +61,23 @@ public struct SemanticVersion: Comparable, Hashable, Sendable, CustomStringConve
 public enum UpdateProduct: String, Codable, CaseIterable, Sendable {
     case webKit = "dev.openbrowser.mac"
     case chromiumPreview = "dev.openbrowser.chromium-preview"
+    case chromiumDerivedPreview = "dev.openbrowser.chromium-derived-preview"
+
+    public func version(forReleaseTag tag: String) -> SemanticVersion? {
+        guard let version = SemanticVersion(tag) else { return nil }
+        let derived = version.prerelease.first == "chromium-derived-preview"
+        if self != .chromiumDerivedPreview { return derived ? nil : version }
+        guard derived, version.prerelease.count == 2, version.buildMetadata.isEmpty,
+              version.prerelease[1].utf8.allSatisfy({ (48...57).contains($0) }),
+              tag == "v\(version)" else { return nil }
+        return version
+    }
 
     public func installerFilename(version: SemanticVersion, suffix: String) -> String {
         switch self {
         case .webKit: "Alcove-\(version.base)-universal-unsigned-preview.\(suffix)"
         case .chromiumPreview: "AlcoveChromium-\(version.base)-arm64-preview.\(suffix)"
+        case .chromiumDerivedPreview: "AlcoveChromiumDerived-\(version.base)-arm64-preview.\(suffix)"
         }
     }
 }
@@ -135,9 +147,9 @@ public enum UpdateCatalog {
     public static let apiURL = URL(string: "https://api.github.com/repos/SinfulSoul007/alcove/releases?per_page=100")!
 
     public static func latest<S: Sequence>(in releases: S, installedTag: String, channel: UpdateChannel, product: UpdateProduct = .webKit) throws -> UpdateOffer? where S.Element == Release {
-        guard let installed = SemanticVersion(installedTag) else { throw CatalogError.invalidInstalledVersion }
+        guard let installed = product.version(forReleaseTag: installedTag) else { throw CatalogError.invalidInstalledVersion }
         return releases.compactMap { release -> UpdateOffer? in
-            guard !release.isDraft, let version = SemanticVersion(release.tagName), version > installed,
+            guard !release.isDraft, let version = product.version(forReleaseTag: release.tagName), version > installed,
                   channel == .preview || (!release.isPrerelease && version.prerelease.isEmpty),
                   let asset = installer(for: release, version: version, product: product),
                   let releaseURL = URL(string: releasesURL.absoluteString + "/tag/" + release.tagName) else { return nil }

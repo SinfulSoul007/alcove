@@ -22,16 +22,17 @@ import CryptoKit
         let chrome = root.appendingPathComponent("AlcoveChromium-0.26.0-arm64-preview.dmg")
         let wk = root.appendingPathComponent("Alcove-0.26.0-universal-unsigned-preview.dmg")
         try Data("abc".utf8).write(to: chrome); try Data("abc".utf8).write(to: wk)
-        func run(_ product: String?, installer: URL, output: URL) throws -> Int32 {
+        func run(_ product: String?, installer: URL, output: URL, releaseTag: String? = nil) throws -> Int32 {
             let task = Process(), pipe = Pipe()
             task.executableURL = executable
             task.environment = ["ALCOVE_EXPECTED_UPDATE_SIGNING_PUBLIC_KEY": signer.publicKey.rawRepresentation.base64EncodedString()]
-            task.arguments = (product.map { ["--product", $0] } ?? []) + [tag, commit, key.path, output.path, installer.path]
+            task.arguments = (product.map { ["--product", $0] } ?? []) + [releaseTag ?? tag, commit, key.path, output.path, installer.path]
             task.standardOutput = pipe; task.standardError = pipe
             try task.run(); task.waitUntilExit(); _ = pipe.fileHandleForReading.readDataToEndOfFile()
             return task.terminationStatus
         }
-        func authenticated(_ output: URL, _ product: UpdateProduct, _ installer: URL) -> Bool {
+        func authenticated(_ output: URL, _ product: UpdateProduct, _ installer: URL, releaseTag: String? = nil) -> Bool {
+            let tag = releaseTag ?? tag
             let name = installer.lastPathComponent, digest = SHA256.hash(data: Data("abc".utf8)).map { String(format: "%02x", $0) }.joined()
             let offer = UpdateOffer(version: SemanticVersion(tag)!, tag: tag, title: tag, notes: "", releaseURL: UpdateCatalog.releasesURL, asset: UpdateAsset(filename: name, downloadURL: URL(string: "https://github.com/SinfulSoul007/alcove/releases/download/\(tag)/\(name)")!, size: 3, sha256: digest))
             guard let payload = try? Data(contentsOf: output.appendingPathComponent(UpdateReleaseManifest.payloadFilename(for: product))),
@@ -47,6 +48,22 @@ import CryptoKit
         check(try run("dev.openbrowser.chromium-preview", installer: wk, output: wrong) != 0 && !FileManager.default.fileExists(atPath: wrong.path), "Chromium publisher refuses another engine's installer before publishing files")
         let unknown = root.appendingPathComponent("unknown")
         check(try run("dev.other.browser", installer: chrome, output: unknown) != 0 && !FileManager.default.fileExists(atPath: unknown.path), "Publisher rejects an unknown product")
+        let derivedID = "dev.openbrowser.chromium-derived-preview"
+        if let derivedProduct = UpdateProduct(rawValue: derivedID) {
+            let derivedTag = "v0.26.0-chromium-derived-preview.1"
+            let derived = root.appendingPathComponent("AlcoveChromiumDerived-0.26.0-arm64-preview.dmg")
+            let derivedOutput = root.appendingPathComponent("derived")
+            try Data("abc".utf8).write(to: derived)
+            check(try run(derivedID, installer: derived, output: derivedOutput, releaseTag: derivedTag) == 0 &&
+                  authenticated(derivedOutput, derivedProduct, derived, releaseTag: derivedTag),
+                  "Publisher CLI signs and verifies a distinct derived installer")
+            check(try run(derivedID, installer: derived, output: wrong) != 0 &&
+                  run(derivedID, installer: chrome, output: wrong, releaseTag: derivedTag) != 0 &&
+                  !FileManager.default.fileExists(atPath: wrong.path),
+                  "Publisher CLI rejects a base tag or retained installer before producing derived metadata")
+        } else {
+            check(false, "Publisher CLI exposes the derived update product")
+        }
         check(try Data(contentsOf: key) == bytes, "Publisher never changes its supplied synthetic signing key")
         print("Update publisher products: \(checks) checks, \(failures) failures")
         exit(failures == 0 ? 0 : 1)
