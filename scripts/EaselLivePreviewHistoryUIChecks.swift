@@ -99,6 +99,102 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
         func require(_ label: String, _ condition: () async -> Bool) async throws {
             guard await eventually(condition) else { throw PreviewHistoryUIError.timeout(label) }
         }
+        func enterFullscreen(_ web: WKWebView, store: BrowserStore, window: NSWindow, phase: String) async throws {
+            guard let pageID = store.liveCaptureID(for: web), let record = store.liveCapturePage(pageID),
+                  let url = web.url else {
+                print("EASEL_FULLSCREEN_ENTRY", phase, "original live page identity unavailable")
+                throw PreviewHistoryUIError.fixture
+            }
+            let document = store.documentIdentity(for: web)
+            let requestID = UUID().uuidString
+            func ownsDocument() -> Bool {
+                store.liveCapturePage(pageID) === record && record.web === web && store.liveCaptureID(for: web) == pageID &&
+                    store.documentIdentity(for: web) === document && web.url == url
+            }
+            func readyWindow() -> Bool {
+                ownsDocument() && store.isCurrentLiveCapture(web, focused: false) && web.window === window &&
+                    NSApp.isActive && window.isKeyWindow && window.isVisible && window.isOnActiveSpace &&
+                    !web.isHiddenOrHasHiddenAncestor && !web.bounds.isEmpty && !web.isLoading &&
+                    web.fullscreenState == .notInFullscreen && web.configuration.preferences.isElementFullscreenEnabled
+            }
+            func nativeState() -> [String: Any] {
+                [
+                    "pageID": pageID.uuidString, "documentID": document.uuidString, "ownsDocument": ownsDocument(),
+                    "appActive": NSApp.isActive, "ownerWindow": window.windowNumber,
+                    "viewWindow": web.window?.windowNumber ?? -1, "key": window.isKeyWindow,
+                    "visible": window.isVisible, "activeSpace": window.isOnActiveSpace,
+                    "mounted": store.isCurrentLiveCapture(web, focused: false), "viewHidden": web.isHiddenOrHasHiddenAncestor,
+                    "frame": NSStringFromRect(web.frame), "bounds": NSStringFromRect(web.bounds), "pageZoom": web.pageZoom,
+                    "loading": web.isLoading, "elementFullscreenEnabled": web.configuration.preferences.isElementFullscreenEnabled,
+                    "state": Int(web.fullscreenState.rawValue), "borrowed": (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed ?? false
+                ]
+            }
+            func report(_ stage: String, native: [String: Any], dom: [String: Any]?) {
+                let values: [String: Any] = ["phase": phase, "stage": stage, "native": native, "dom": dom as Any? ?? NSNull()]
+                let json = (try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]))
+                    .flatMap { String(data: $0, encoding: .utf8) }
+                print("EASEL_FULLSCREEN_ENTRY", json ?? "observation unavailable")
+            }
+            let observeDOM = """
+                (() => {
+                    const element = document.getElementById('element');
+                    const bounds = element?.getBoundingClientRect();
+                    return {token: window.ownedDocument ?? null, visibility: document.visibilityState,
+                        focused: document.hasFocus(), fullscreenEnabled: document.fullscreenEnabled,
+                        connected: element?.isConnected ?? false,
+                        fullscreenElement: document.fullscreenElement?.id ?? null,
+                        bounds: bounds ? [bounds.x, bounds.y, bounds.width, bounds.height] : null};
+                })()
+                """
+            var visibleDocument: [String: Any]?
+            let ready = await eventually(seconds: 12) {
+                guard ownsDocument(), !web.isLoading else { return false }
+                visibleDocument = (try? await web.evaluateJavaScript(observeDOM)) as? [String: Any]
+                return readyWindow() && visibleDocument?["visibility"] as? String == "visible" &&
+                    visibleDocument?["connected"] as? Bool == true && visibleDocument?["fullscreenEnabled"] as? Bool == true &&
+                    visibleDocument?["token"] as? String != nil
+            }
+            guard ready, readyWindow(), let token = visibleDocument?["token"] as? String else {
+                report("readiness-failed", native: nativeState(), dom: visibleDocument)
+                throw PreviewHistoryUIError.timeout("visible owned fullscreen document: " + phase)
+            }
+            report("before-request", native: nativeState(), dom: visibleDocument)
+            func requestObservation(_ probe: [String: Any]?) -> [String: Any]? {
+                let before = probe?["before"] as? [String: Any]
+                let after = probe?["after"] as? [String: Any]
+                guard ownsDocument(), probe?["requestID"] as? String == requestID,
+                      before?["token"] as? String == token, after?["token"] as? String == token else { return nil }
+                return probe
+            }
+            let result: [String: Any]?
+            do {
+                result = try await web.callAsyncJavaScript("""
+                    const snapshot = () => ({...\(observeDOM),
+                        userActivation: navigator.userActivation?.isActive ?? null});
+                    const probe = {requestID, before: snapshot()};
+                    if (probe.before.token !== expectedToken) throw new Error('Owned fullscreen document changed');
+                    window.ownedEaselFullscreenRequest = probe;
+                    try {
+                        await document.getElementById('element').requestFullscreen();
+                        return probe;
+                    } catch (error) {
+                        probe.rejection = {name: error.name, message: error.message};
+                        throw error;
+                    } finally {
+                        probe.after = snapshot();
+                    }
+                    """, arguments: ["expectedToken": token, "requestID": requestID], in: nil, contentWorld: .page) as? [String: Any]
+            } catch {
+                let native = nativeState()
+                let probe = ownsDocument() ?
+                    (try? await web.evaluateJavaScript("window.ownedEaselFullscreenRequest ?? null")) as? [String: Any] : nil
+                report("request-rejected", native: native, dom: requestObservation(probe))
+                throw error
+            }
+            let observed = requestObservation(result)
+            report("request-returned", native: nativeState(), dom: observed)
+            guard observed != nil else { throw PreviewHistoryUIError.fixture }
+        }
         func nativeHistoryAction(_ window: NSWindow, redo: Bool = false) -> Bool {
             let edit = NSApp.mainMenu?.items.first { $0.title == "Edit" }?.submenu
             let redoItem = edit?.items.first { $0.action == #selector(EaselCanvasDocumentView.redo(_:)) }
@@ -196,7 +292,7 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
                   "\(scope) uses independent registered pages in two real windows of one normal group")
             window.makeKeyAndOrderFront(nil)
             try await require("source fullscreen window") { window.isKeyWindow }
-            _ = try await web.callAsyncJavaScript("await document.getElementById('element').requestFullscreen();return true;", contentWorld: .page)
+            try await enterFullscreen(web, store: store, window: window, phase: "initial")
             try await require("actual borrowed item fullscreen") { web.fullscreenState == .inFullscreen && (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed == true }
             let presentationWindow = web.window
             check(presentationWindow !== window && web.navigationDelegate === store,
@@ -303,7 +399,7 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
                         return (try? await replay.evaluateJavaScript("window.ownedDocument")) as? String != nil
                     }
                     let replayID = store.liveCaptureID(for: replay)!
-                    _ = try await replay.callAsyncJavaScript("await document.getElementById('element').requestFullscreen();return true;", contentWorld: .page)
+                    try await enterFullscreen(replay, store: store, window: window, phase: operation + " replay")
                     try await require("real replayed history fullscreen") { replay.fullscreenState == .inFullscreen && (replay as? SplitDropWebView)?.websiteFullscreen?.isBorrowed == true }
                     let replayWindow = replay.window
                     editWindow.makeKeyAndOrderFront(nil)
