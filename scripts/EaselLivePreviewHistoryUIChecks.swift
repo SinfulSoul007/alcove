@@ -117,20 +117,26 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
                     !web.isHiddenOrHasHiddenAncestor && !web.bounds.isEmpty && !web.isLoading &&
                     web.fullscreenState == .notInFullscreen && web.configuration.preferences.isElementFullscreenEnabled
             }
+            func ownsFirstResponder() -> Bool {
+                guard web.window === window, let responder = window.firstResponder as? NSView else { return false }
+                return responder === web || responder.isDescendant(of: web)
+            }
             func nativeState() -> [String: Any] {
                 [
                     "pageID": pageID.uuidString, "documentID": document.uuidString, "ownsDocument": ownsDocument(),
                     "appActive": NSApp.isActive, "ownerWindow": window.windowNumber,
                     "viewWindow": web.window?.windowNumber ?? -1, "key": window.isKeyWindow,
                     "visible": window.isVisible, "activeSpace": window.isOnActiveSpace,
+                    "ownsFirstResponder": ownsFirstResponder(),
                     "mounted": store.isCurrentLiveCapture(web, focused: false), "viewHidden": web.isHiddenOrHasHiddenAncestor,
                     "frame": NSStringFromRect(web.frame), "bounds": NSStringFromRect(web.bounds), "pageZoom": web.pageZoom,
                     "loading": web.isLoading, "elementFullscreenEnabled": web.configuration.preferences.isElementFullscreenEnabled,
                     "state": Int(web.fullscreenState.rawValue), "borrowed": (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed ?? false
                 ]
             }
-            func report(_ stage: String, native: [String: Any], dom: [String: Any]?) {
-                let values: [String: Any] = ["phase": phase, "stage": stage, "native": native, "dom": dom as Any? ?? NSNull()]
+            func report(_ stage: String, native: [String: Any], dom: [String: Any]?, focusAccepted: Bool? = nil) {
+                var values: [String: Any] = ["phase": phase, "stage": stage, "native": native, "dom": dom as Any? ?? NSNull()]
+                if let focusAccepted { values["focusAccepted"] = focusAccepted }
                 let json = (try? JSONSerialization.data(withJSONObject: values, options: [.sortedKeys]))
                     .flatMap { String(data: $0, encoding: .utf8) }
                 print("EASEL_FULLSCREEN_ENTRY", json ?? "observation unavailable")
@@ -147,17 +153,27 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
                 })()
                 """
             var visibleDocument: [String: Any]?
+            var focusAttempt: (token: String, accepted: Bool)?
             let ready = await eventually(seconds: 12) {
-                guard ownsDocument(), !web.isLoading else { return false }
+                guard ownsDocument(), !web.isLoading, focusAttempt?.accepted != false else { return false }
                 visibleDocument = (try? await web.evaluateJavaScript(observeDOM)) as? [String: Any]
-                return readyWindow() && visibleDocument?["visibility"] as? String == "visible" &&
-                    visibleDocument?["connected"] as? Bool == true && visibleDocument?["fullscreenEnabled"] as? Bool == true &&
-                    visibleDocument?["token"] as? String != nil
+                guard readyWindow(), visibleDocument?["visibility"] as? String == "visible",
+                      visibleDocument?["connected"] as? Bool == true, visibleDocument?["fullscreenEnabled"] as? Bool == true,
+                      let token = visibleDocument?["token"] as? String else { return false }
+                if let focusAttempt {
+                    return focusAttempt.token == token && ownsFirstResponder() && visibleDocument?["focused"] as? Bool == true
+                }
+                report("before-focus", native: nativeState(), dom: visibleDocument)
+                let accepted = window.makeFirstResponder(web)
+                focusAttempt = (token, accepted)
+                report("focus-operation", native: nativeState(), dom: nil, focusAccepted: accepted)
+                return false
             }
-            guard ready, readyWindow(), let token = visibleDocument?["token"] as? String else {
+            guard ready, readyWindow(), ownsFirstResponder(), let focusAttempt, focusAttempt.accepted else {
                 report("readiness-failed", native: nativeState(), dom: visibleDocument)
-                throw PreviewHistoryUIError.timeout("visible owned fullscreen document: " + phase)
+                throw PreviewHistoryUIError.timeout("visible focused owned fullscreen document: " + phase)
             }
+            let token = focusAttempt.token
             report("before-request", native: nativeState(), dom: visibleDocument)
             func requestObservation(_ probe: [String: Any]?) -> [String: Any]? {
                 let before = probe?["before"] as? [String: Any]
@@ -171,10 +187,12 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
                 result = try await web.callAsyncJavaScript("""
                     const snapshot = () => ({...\(observeDOM),
                         userActivation: navigator.userActivation?.isActive ?? null});
-                    const probe = {requestID, before: snapshot()};
+                    const probe = {requestID, before: snapshot(), requested: false};
                     if (probe.before.token !== expectedToken) throw new Error('Owned fullscreen document changed');
                     window.ownedEaselFullscreenRequest = probe;
                     try {
+                        if (!probe.before.focused) throw new Error('Owned fullscreen document lost focus before the request');
+                        probe.requested = true;
                         await document.getElementById('element').requestFullscreen();
                         return probe;
                     } catch (error) {
@@ -188,7 +206,9 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
                 let native = nativeState()
                 let probe = ownsDocument() ?
                     (try? await web.evaluateJavaScript("window.ownedEaselFullscreenRequest ?? null")) as? [String: Any] : nil
-                report("request-rejected", native: native, dom: requestObservation(probe))
+                let observed = requestObservation(probe)
+                let stage = observed?["requested"] as? Bool == false ? "focus-lost-before-request" : "request-rejected"
+                report(stage, native: native, dom: observed)
                 throw error
             }
             let observed = requestObservation(result)
