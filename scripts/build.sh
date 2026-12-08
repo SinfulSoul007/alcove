@@ -13,6 +13,7 @@ if [[ "${1:-}" == "easel-live-composed-input-test" ]]; then exec bash scripts/ru
 if [[ "${1:-}" == "easel-live-shared-preview-test" ]]; then exec bash scripts/run-easel-live-shared-preview.sh; fi
 if [[ "${1:-}" == "easel-live-shared-preview-cancellation-test" ]]; then exec bash scripts/run-easel-live-shared-preview-cancellation.sh; fi
 if [[ "${1:-}" == "easel-live-preview-history-ui-test" ]]; then exec bash scripts/run-easel-live-preview-history-ui.sh; fi
+if [[ "${1:-}" == "easel-live-preview-history-cold-tab-test" ]]; then exec bash scripts/run-easel-live-preview-history-ui.sh cold-tab; fi
 if [[ "${1:-}" == "easel-live-focus-test" ]]; then exec bash scripts/run-easel-live-focus.sh; fi
 SDK="${BROWSER_SDK:-$(xcrun --show-sdk-path)}"
 if [[ -d /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk ]]; then

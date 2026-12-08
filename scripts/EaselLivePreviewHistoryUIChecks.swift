@@ -89,6 +89,7 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
         let websites = try OwnedWebsiteStores(); guard await websites.cleanup() else { exit(1) }
         guard let screenshots = ProcessInfo.processInfo.environment["ALCOVE_PREVIEW_HISTORY_SCREENSHOT_DIR"] else { throw PreviewHistoryUIError.fixture }
         let historyMode = CommandLine.arguments.dropFirst().first == "history"
+        let coldTabMode = CommandLine.arguments.dropFirst().first == "cold-tab"
         var checks = 0, failures = 0
         func check(_ value: Bool, _ message: String) { checks += 1; print("\(value ? "PASS" : "FAIL"): \(message)"); if !value { failures += 1 } }
         func eventually(seconds: Int = 15, _ condition: () async -> Bool) async -> Bool {
@@ -99,20 +100,36 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
         func require(_ label: String, _ condition: () async -> Bool) async throws {
             guard await eventually(condition) else { throw PreviewHistoryUIError.timeout(label) }
         }
-        func enterFullscreen(_ web: WKWebView, store: BrowserStore, window: NSWindow, phase: String) async throws {
-            guard let pageID = store.liveCaptureID(for: web), let record = store.liveCapturePage(pageID),
+        func enterFullscreen(_ web: WKWebView, store: BrowserStore, window: NSWindow, phase: String,
+                             ordinaryTab: (id: UUID, profile: UUID)? = nil) async throws {
+            guard let pageID = ordinaryTab?.id ?? store.liveCaptureID(for: web),
                   let url = web.url else {
-                print("EASEL_FULLSCREEN_ENTRY", phase, "original live page identity unavailable")
+                print("EASEL_FULLSCREEN_ENTRY", phase, "original page identity unavailable")
                 throw PreviewHistoryUIError.fixture
             }
+            let record = store.liveCapturePage(pageID)
+            guard ordinaryTab != nil || record != nil else { throw PreviewHistoryUIError.fixture }
             let document = store.documentIdentity(for: web)
             let requestID = UUID().uuidString
             func ownsDocument() -> Bool {
-                store.liveCapturePage(pageID) === record && record.web === web && store.liveCaptureID(for: web) == pageID &&
+                if let ordinaryTab {
+                    return store.views[pageID] === web && web.navigationDelegate === store &&
+                        store.focusedID == pageID && store.profileID(for: pageID) == ordinaryTab.profile &&
+                        store.profileID(for: web) == ordinaryTab.profile &&
+                        store.documentIdentity(for: web) === document && web.url == url
+                }
+                guard let record else { return false }
+                return store.liveCapturePage(pageID) === record && record.web === web && store.liveCaptureID(for: web) == pageID &&
                     store.documentIdentity(for: web) === document && web.url == url
             }
+            func isMounted() -> Bool {
+                if ordinaryTab != nil {
+                    return web.superview is SplitDropWebHost && store.isVisibleWebsite(web)
+                }
+                return store.isCurrentLiveCapture(web, focused: false)
+            }
             func readyWindow() -> Bool {
-                ownsDocument() && store.isCurrentLiveCapture(web, focused: false) && web.window === window &&
+                ownsDocument() && isMounted() && web.window === window &&
                     NSApp.isActive && window.isKeyWindow && window.isVisible && window.isOnActiveSpace &&
                     !web.isHiddenOrHasHiddenAncestor && !web.bounds.isEmpty && !web.isLoading &&
                     web.fullscreenState == .notInFullscreen && web.configuration.preferences.isElementFullscreenEnabled
@@ -128,7 +145,7 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
                     "viewWindow": web.window?.windowNumber ?? -1, "key": window.isKeyWindow,
                     "visible": window.isVisible, "activeSpace": window.isOnActiveSpace,
                     "ownsFirstResponder": ownsFirstResponder(),
-                    "mounted": store.isCurrentLiveCapture(web, focused: false), "viewHidden": web.isHiddenOrHasHiddenAncestor,
+                    "mounted": isMounted(), "viewHidden": web.isHiddenOrHasHiddenAncestor,
                     "frame": NSStringFromRect(web.frame), "bounds": NSStringFromRect(web.bounds), "pageZoom": web.pageZoom,
                     "loading": web.isLoading, "elementFullscreenEnabled": web.configuration.preferences.isElementFullscreenEnabled,
                     "state": Int(web.fullscreenState.rawValue), "borrowed": (web as? SplitDropWebView)?.websiteFullscreen?.isBorrowed ?? false
@@ -215,6 +232,42 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
             report("request-returned", native: nativeState(), dom: observed)
             guard observed != nil else { throw PreviewHistoryUIError.fixture }
         }
+        func exerciseColdTab(store: BrowserStore, window: NSWindow, profile: UUID) async throws {
+            guard !store.isPrivate, store.activeProfileID == profile else { throw PreviewHistoryUIError.fixture }
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate()
+            let id = store.newTab(url: address)
+            try await require("cold ordinary tab mounted in the original browser window") {
+                guard let web = store.views[id] else { return false }
+                return web.window === window && web.superview is SplitDropWebHost &&
+                    store.profileID(for: web) == profile && web.url == address && !web.isLoading
+            }
+            guard let web = store.views[id] as? SplitDropWebView, let fullscreen = web.websiteFullscreen else {
+                throw PreviewHistoryUIError.fixture
+            }
+            let document = store.documentIdentity(for: web)
+            let observation = web.observe(\.fullscreenState, options: [.initial, .new]) { view, _ in
+                print("EASEL_COLD_TAB_FULLSCREEN_STATE", view.fullscreenState.rawValue)
+            }
+            defer { observation.invalidate() }
+            print("EASEL_COLD_TAB_OWNER", window.windowNumber, profile.uuidString)
+            try await enterFullscreen(web, store: store, window: window, phase: "cold ordinary tab",
+                                      ordinaryTab: (id, profile))
+            try await require("cold ordinary tab physically borrowed into fullscreen") {
+                web.fullscreenState == .inFullscreen && fullscreen.isBorrowed &&
+                    web.window != nil && web.window !== window &&
+                    store.views[id] === web && store.documentIdentity(for: web) === document
+            }
+            print("EASEL_COLD_TAB_BORROWED", web.window?.windowNumber ?? -1)
+            let restored = await withCheckedContinuation { continuation in
+                fullscreen.exitForRetirement { continuation.resume(returning: $0) }
+            }
+            guard restored, web.fullscreenState == .notInFullscreen, !fullscreen.isBorrowed,
+                  web.window === window, web.superview is SplitDropWebHost, store.views[id] === web,
+                  store.documentIdentity(for: web) === document, web.url == address,
+                  store.profileID(for: web) == profile else { throw PreviewHistoryUIError.fixture }
+            print("EASEL_COLD_TAB_RESTORED", window.windowNumber)
+        }
         func nativeHistoryAction(_ window: NSWindow, redo: Bool = false) -> Bool {
             let edit = NSApp.mainMenu?.items.first { $0.title == "Edit" }?.submenu
             let redoItem = edit?.items.first { $0.action == #selector(EaselCanvasDocumentView.redo(_:)) }
@@ -251,7 +304,8 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
             })
             writer.preferences.onboardingCompleted = true; writer.onboardingVisible = false
             writer.preferences.archiveAfterDays = 0; writer.preferences.suspendTabs = false; writer.preferences.automaticUpdateChecks = false
-            try websites.register(try writer.createProfile(name: "Owned fullscreen item"))
+            let profile = try writer.createProfile(name: "Owned fullscreen item")
+            try websites.register(profile)
             let delegate = AppDelegate(), owner = delegate.makeOwner(writer)
             delegate.normalOwner = owner; delegate.buildMenu(); delegate.openPrimary(owner)
             guard let window = delegate.primaryOwners.first(where: { $0.value === owner })?.key,
@@ -265,6 +319,10 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
             delegate.newBrowserWindow()
             guard let editWindow = delegate.primaryOwners.first(where: { $0.value === owner && $0.key !== window })?.key,
                   let editing = delegate.windows[editWindow], editing !== store else { throw PreviewHistoryUIError.fixture }
+            if coldTabMode {
+                try await exerciseColdTab(store: store, window: window, profile: profile)
+                return
+            }
             let scope = "Native-preview" + (failedSave ? " failed-save" : " save")
             let raster = try EaselRaster(data: Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPQyAv4DwADjgHmDCzF+wAAAABJRU5ErkJggg==")!)
             let geometry = EaselCaptureGeometry(viewport: try EaselCaptureViewport(width: 800, height: 600, scrollX: 0, scrollY: 0, pageZoom: 1), crop: try EaselCaptureCrop(x: 0, y: 0, width: 1, height: 1))
@@ -476,6 +534,10 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
         let failedSheetMode = CommandLine.arguments.dropFirst().first == "failed-sheet"
         try await exercise(failedSave: failedSheetMode)
         guard await websites.cleanup() else { exit(1) }
+        if coldTabMode {
+            print("EASEL_COLD_TAB_PROBE_COMPLETE")
+            exit(0)
+        }
         print("Easel live preview \(historyMode ? "history UI" : failedSheetMode ? "failed sheet UI" : "sheet UI") checks: \(checks) checked, \(failures) failed")
         exit(failures == 0 ? 0 : 1)
     }
