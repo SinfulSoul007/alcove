@@ -40,7 +40,7 @@ SOURCE_PATHS = (
 SERVICES = ('extension_catalog.h', 'downloads.h', 'module.modulemap')
 
 
-def freeze_app_source(commit, destination):
+def freeze_app_source(commit, destination, additional_scripts=()):
     require(SOURCE.hex_digest(commit, 40), 'Supply the exact Alcove app source commit')
     git = ['/usr/bin/git', '--no-replace-objects']
     # A partial checkout may otherwise fetch missing compiler inputs on read.
@@ -48,7 +48,7 @@ def freeze_app_source(commit, destination):
     actual = subprocess.check_output([*git, 'rev-parse', '--verify', commit + '^{commit}'],
                                      cwd=REPO, env=environment, text=True, timeout=15).strip()
     require(actual == commit, 'App source must identify a Git commit')
-    listing = subprocess.check_output([*git, 'ls-tree', '-rz', '--full-tree', commit, '--', *SOURCE_PATHS],
+    listing = subprocess.check_output([*git, 'ls-tree', '-rz', '--full-tree', commit, '--', *SOURCE_PATHS, *additional_scripts],
                                       cwd=REPO, env=environment, timeout=15)
     entries = []
     for record in listing.split(b'\0')[:-1]:
@@ -81,7 +81,7 @@ def freeze_app_source(commit, destination):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             hashes[name] = hashlib.sha256(data).hexdigest()
-    for name in (*BUILD_SCRIPTS, 'engine/alcove/source-lock.json'):
+    for name in (*BUILD_SCRIPTS, *additional_scripts, 'engine/alcove/source-lock.json'):
         require(hashes.get(name) == PREVIEW.digest(REPO / name),
                 'Run the packager from the selected source version: ' + name)
     return hashes
@@ -189,23 +189,38 @@ def copy_resources(source, app, verified, approval, manifest):
     (engine / 'approved-inputs.json').write_bytes(manifest)
 
 
-def package(bundle, manifest_path, manifest_hash, output, sdk, source_commit):
+def package(bundle, manifest_path, manifest_hash, output, sdk, source_commit, *, local_producer=False):
     output = output.parent.resolve(strict=True) / output.name
     require(not output.exists() and not output.is_symlink(), 'Require a fresh derived output directory')
-    approval = VERIFIER.read_approval(manifest_path, manifest_hash)
+    verifier = VERIFIER
+    additional_scripts = ()
+    if local_producer:
+        verifier = VERIFIER.load_repo_script('verify-local-derived-chromium-inputs.py')
+        additional_scripts = ('scripts/verify-local-derived-chromium-inputs.py',
+                              'scripts/build-local-derived-engine.py', 'scripts/local-engine-compiler-readiness.py')
+    approval = verifier.read_approval(manifest_path, manifest_hash)
     manifest = SOURCE.read_bounded(manifest_path.parent, manifest_path.name, 64_000)
     require(SOURCE.digest(manifest) == manifest_hash, 'Approval file changed before packaging')
-    with VERIFIER.verified_inputs(bundle, approval, inspect_macho=True) as verified:
+    with verifier.verified_inputs(bundle, approval, inspect_macho=True) as verified:
         require(platform.system() == 'Darwin' and platform.machine() == 'arm64',
                 'Derived app packaging requires an ARM64 macOS build environment')
         sdk = sdk.resolve(strict=True)
         settings = SOURCE.read_bounded(sdk, 'SDKSettings.json', 64_000)
         require(SOURCE.object_from_json(settings).get('CanonicalName') == 'macosx26.5', 'Require the macOS 26.5 SDK')
+        if local_producer:
+            local = verified.report['localCompiler']
+            require(SOURCE.digest(settings) == local['sdkSettingsSHA256'],
+                    'App SDK settings differ from the approved local compiler receipt')
+            xcode = PREVIEW.inspect(['/usr/bin/xcodebuild', '-version'])
+            selected = PREVIEW.inspect(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path'])
+            require(xcode['exit'] == selected['exit'] == 0 and xcode['output'].strip() == local['xcode']
+                    and Path(selected['output'].strip()).resolve(strict=True) == sdk,
+                    'Select the matching full Xcode and SDK for local app packaging')
         output.mkdir(mode=0o700)
         with tempfile.TemporaryDirectory(prefix='.derived-app-', dir=output) as temporary:
             work = Path(temporary)
             source = work / 'source'
-            inputs = freeze_app_source(source_commit, source)
+            inputs = freeze_app_source(source_commit, source, additional_scripts)
             build = work / 'compile'
             build.mkdir()
             module_hashes = stage_modules(verified, source, build)
@@ -267,12 +282,13 @@ def main():
     parser.add_argument('--approval-sha256', required=True)
     parser.add_argument('--app-source-commit', required=True)
     parser.add_argument('--sdk', required=True, type=Path)
+    parser.add_argument('--local-producer', action='store_true', help='Require separately approved local compiler inputs')
     parser.add_argument('--output', required=True, type=Path)
     args = parser.parse_args()
     try:
         result = package(args.derived_inputs.absolute(), args.approval_manifest.absolute(), args.approval_sha256,
-                         args.output.absolute(), args.sdk, args.app_source_commit)
-    except (OSError, ValueError, TypeError, KeyError, tarfile.TarError,
+                         args.output.absolute(), args.sdk, args.app_source_commit, local_producer=args.local_producer)
+    except (OSError, ValueError, TypeError, KeyError, IndexError, tarfile.TarError,
             plistlib.InvalidFileException, subprocess.SubprocessError) as error:
         print(f'Derived Chromium app packaging failed: {error}', file=sys.stderr)
         return 1

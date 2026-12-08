@@ -113,7 +113,7 @@ def copy_approved(bundle, snapshot, name, pin):
             raise
 
 
-def check_receipt(snapshot, approval):
+def checked_source_lock(snapshot, approval):
     data = (snapshot / SOURCE_LOCK).read_bytes()
     require(data == SOURCE.read_bounded(REPO, 'engine/alcove/source-lock.json', FILE_LIMITS[SOURCE_LOCK]),
             'Derived source lock differs from this source package')
@@ -131,11 +131,23 @@ def check_receipt(snapshot, approval):
     require(files[C_HEADER]['sha256'] == expected_c_header,
             'Derived public C header differs from the locked additive ABI')
 
+    return lock
+
+
+def check_receipt(snapshot, approval):
+    lock = checked_source_lock(snapshot, approval)
     receipt = SOURCE.object_from_json((snapshot / PUBLISHER_RECEIPT).read_bytes())
     provenance = approval['provenance']
     require(receipt['schema'] == 1 and receipt['phase'] == 'full' and receipt['status'] == 'linked-and-packaged'
             and receipt['source'] == provenance['sourceCommit'] and HOSTED.qualification(receipt['runtime']),
             'Publisher receipt does not match the expected successful hosted build')
+    check_published_inputs(receipt, approval, lock)
+    return receipt
+
+
+def check_published_inputs(receipt, approval, lock):
+    files = approval['files']
+    provenance = approval['provenance']
     require(receipt['checkouts']['ardia']['commit'] == HOSTED.ARDIA_COMMIT
             and receipt['checkouts']['chromium']['commit'] == HOSTED.CHROMIUM_COMMIT,
             'Publisher receipt source checkouts differ from the engine pins')
@@ -157,7 +169,6 @@ def check_receipt(snapshot, approval):
     require(image['architecture'] == 'arm64'
             and {key: image[key] for key in ('bytes', 'sha256')} == approval['image'],
             'Published framework image does not match the approved ARM64 image')
-    return receipt
 
 
 def check_corresponding_source(snapshot, approval):
@@ -314,15 +325,23 @@ class VerifiedInputs(NamedTuple):
     report: dict
 
 
-@contextmanager
 def verified_inputs(bundle, approval, inspect_macho):
+    def check_hosted(snapshot, approved):
+        check_receipt(snapshot, approved)
+        return {}
+
+    return _verified_inputs(bundle, approval, inspect_macho, check_hosted)
+
+
+@contextmanager
+def _verified_inputs(bundle, approval, inspect_macho, check_publisher):
     # Package consumers keep this owner alive through every copy and compiler
     # invocation. They never reopen the supplied artifact paths after approval.
     with tempfile.TemporaryDirectory(prefix='alcove-derived-inputs-') as directory:
         snapshot = Path(directory).resolve()
         for name, pin in approval['files'].items():
             copy_approved(bundle, snapshot, name, pin)
-        check_receipt(snapshot, approval)
+        details = check_publisher(snapshot, approval)
         policies = check_corresponding_source(snapshot, approval)
         archive = snapshot / FRAMEWORK_ARCHIVE
         check_archive_limits(archive)
@@ -345,7 +364,7 @@ def verified_inputs(bundle, approval, inspect_macho):
             'machoInspection': 'passed' if inspect_macho else 'not-requested',
             'runtimeQualified': False,
         }
-        yield VerifiedInputs(snapshot, framework, typed, policies, exports, report)
+        yield VerifiedInputs(snapshot, framework, typed, policies, exports, report | details)
 
 
 def verify(bundle, approval, inspect_macho):

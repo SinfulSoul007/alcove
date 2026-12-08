@@ -32,3 +32,27 @@ After a recorded interruption or failure, use the explicit `resume` phase. It ch
 ## Validate the framework
 
 Run `package` after the compiler finishes. The shared framework archive checks retain the linked arm64 image, exports, headers, framework inventory, and matching corresponding source. The local bundle also includes the prepared and compiled receipts and their hashes. The corresponding source archive uses the exact prepared Ardia commit and tree and is checked against the commit recorded in the archive itself. Local evidence carries explicit compiler provenance. Any hosted qualification of those bytes requires a separately reviewed consumer. Browser execution, installed release signing and runtime qualification remain separate.
+
+### Verify local inputs and compile the app
+
+Point the local verifier at the bundle printed by the package phase. It checks the pinned source, original framework archive, prepared and compiled receipts, and exact producer Git objects in the current Alcove repository. It can write a proposed approval with the path, byte count and SHA-256 of every input. The approval reports local compiler provenance and contains no hosted run or artifact IDs.
+
+```sh
+python3 scripts/verify-local-derived-chromium-inputs.py \
+  --derived-inputs /absolute/alcove-engine-source-build-bundle \
+  --approval-manifest /absolute/reviewed-local-approval.json \
+  --write-local-approval
+```
+
+After reviewing the approval and its SHA-256, use the exact digest for the app packager. Keep the producer commit available to the local Git checkout. Set `DEVELOPER_DIR` for the installed full Xcode 26.5 used to package the app.
+
+```sh
+python3 scripts/prepare-derived-chromium-preview.py --local-producer \
+  --derived-inputs /absolute/alcove-engine-source-build-bundle \
+  --approval-manifest /absolute/reviewed-local-approval.json \
+  --approval-sha256 REVIEWED_SHA256 \
+  --app-source-commit ALCOVE_APP_COMMIT \
+  --sdk /absolute/MacOSX26.5.sdk --output /absolute/fresh-derived-app
+```
+
+The app build uses the verified private framework snapshot, the matching SDK settings, and the existing Mach-O, header, link and signing inventory checks. Its output is an unsealed app. Runtime qualification and release signing remain separate. Existing hosted verification still requires genuine hosted provenance.
