@@ -27,7 +27,7 @@ on:
       page_command:
         description: Focus one native page command; all runs every page-command fixture
         type: choice
-        options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, browser-local-file-open-test, browser-local-file-acceptance-test, stored-page-source-test, browser-native-reader-test, browser-native-pdf-test, browser-native-easel-capture-test, native-extension-sidepanel-test, native-extension-permission-controls-test, browser-native-developer-tools-test, native-url-navigation-test, native-extension-control-test, native-extension-shortcut-test, native-original-ublock-review-test, device-chooser-native-test, autofill-prompt-native-test, browser-cast-dialog-native-test, browser-pane-focus-native-test, chromium-incoming-link-test, chromium-compact-presentation-test]
+        options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, browser-local-file-open-test, browser-local-file-acceptance-test, stored-page-source-test, browser-native-reader-test, browser-native-pdf-test, browser-native-easel-capture-test, native-extension-sidepanel-test, native-extension-permission-controls-test, browser-native-developer-tools-test, native-url-navigation-test, native-extension-control-test, native-extension-shortcut-test, native-original-ublock-review-test, device-chooser-native-test, autofill-prompt-native-test, browser-cast-dialog-native-test, browser-pane-focus-native-test, chromium-incoming-link-test, chromium-compact-presentation-test, easel-live-preview-history-ui-test]
         default: all
       sidebar_diagnostic:
         description: Experimental owned-page sidebar diagnostics; production gates remain unchanged
@@ -735,6 +735,9 @@ jobs:
             .build/chromium-sprint-evidence/
             .build/welcome-customization/capture/
             .build/sidebar-native-rendering/capture/
+            .build/live-preview-history-ui-hosted/**/input.log
+            .build/live-preview-history-ui-hosted/**/input.json
+            .build/live-preview-history-ui-hosted/**/screenshots/**/*
 
   sidebar-diagnostics:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.suite == 'sidebar-diagnostics' }}

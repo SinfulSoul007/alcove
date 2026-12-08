@@ -114,7 +114,7 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
             guard NSApp.isActive, window.isKeyWindow else { return false }
             if redo {
                 guard let edit, let redoItem, redoItem.isEnabled,
-                      redoItem.keyEquivalent.lowercased() == "z", redoItem.keyEquivalentModifierMask == [.command, .shift],
+                      redoItem.keyEquivalent == "Z", redoItem.keyEquivalentModifierMask == .command,
                       let index = edit.items.firstIndex(where: { $0 === redoItem }) else { return false }
                 // The stock NSMenu control demonstrates ambiguous synthetic
                 // Shift matching. Exercise the actual Redo menu item instead;
