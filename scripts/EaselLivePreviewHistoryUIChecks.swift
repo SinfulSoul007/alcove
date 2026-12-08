@@ -250,6 +250,7 @@ private enum PreviewHistoryUIError: Error { case timeout(String), fixture }
                 print("EASEL_COLD_TAB_FULLSCREEN_STATE", view.fullscreenState.rawValue)
             }
             defer { observation.invalidate() }
+            print("EASEL_COLD_TAB_PROCESS", ProcessInfo.processInfo.processIdentifier)
             print("EASEL_COLD_TAB_OWNER", window.windowNumber, profile.uuidString)
             try await enterFullscreen(web, store: store, window: window, phase: "cold ordinary tab",
                                       ordinaryTab: (id, profile))

@@ -737,6 +737,8 @@ jobs:
             .build/sidebar-native-rendering/capture/
             .build/live-preview-history-ui-hosted/**/input.log
             .build/live-preview-history-ui-hosted/**/input.json
+            .build/live-preview-history-ui-hosted/**/cold-tab-fullscreen-log.json
+            .build/live-preview-history-ui-hosted/**/cold-tab-fullscreen-log.stderr
             .build/live-preview-history-ui-hosted/**/screenshots/**/*
 
   sidebar-diagnostics:
