@@ -204,6 +204,21 @@ class LocalDerivedInputChecks(unittest.TestCase):
         with self.local.verified_inputs(self.bundle, approval, inspect_macho=False) as result:
             return result.report
 
+    def use_xcode_27_2(self):
+        xcode = 'Xcode 27.2\nBuild version 27B52'
+        developer = '/Applications/Xcode.app/Contents/Developer'
+        sdk = developer + '/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk'
+        self.toolchain.update(xcode=xcode, developer=developer, sdkPath=sdk)
+        for name, tool in self.toolchain['tools'].items():
+            tool['path'] = tool['path'].replace(SDK, sdk).replace(DEV, developer)
+        self.runtime['selectedXcode']['stdout'] = xcode
+        self.runtime['selectedSDK']['stdout'] = '27.2'
+        self.runtime['selectedSDKPath']['stdout'] = sdk
+        self.runtime['selectedSDKCanonicalName'] = 'macosx27.2'
+        self.runtime['requestedDeveloperDirectory'] = developer
+        self.prepared['xcodeSelection']['systemDeveloperDirectory'] = developer
+        return xcode
+
     def test_local_approval_consumes_real_owned_archives_and_refuses_hosted_route(self):
         self.write_receipts()
         approval=self.proposed()
@@ -213,6 +228,7 @@ class LocalDerivedInputChecks(unittest.TestCase):
         self.assertEqual(report['approvedArtifact']['kind'],'local-compiler')
         self.assertEqual(report['approvedArtifact']['sourceCommit'],self.producer['commit'])
         self.assertFalse(report['runtimeQualified'])
+        self.assertEqual(report['localCompiler']['sdkVersion'], '26.5')
         self.assertEqual(report['frameworkImage'],self.image)
         self.assertGreater(report['typedFrameworkMembers'],10)
         with self.assertRaises(ValueError):
@@ -258,7 +274,7 @@ class LocalDerivedInputChecks(unittest.TestCase):
              patch.object(PACKAGER.platform, 'machine', return_value='arm64'), \
              patch.object(self.shared, 'inspect_framework', return_value=set()), \
              patch.object(PACKAGER.PREVIEW, 'inspect', side_effect=[
-                 {'exit':0,'output':'Xcode 27'}, {'exit':0,'output':str(sdk)}]), \
+                 {'exit':0,'output':'Xcode 27'}, {'exit':0,'output':str(sdk)}, {'exit':0,'output':'26.5'}]), \
              patch.object(PACKAGER, 'swift_commands', side_effect=AssertionError('compiler reached')):
             with self.assertRaisesRegex(ValueError, 'matching full Xcode'):
                 PACKAGER.package(*arguments, local_producer=True)
@@ -272,6 +288,62 @@ class LocalDerivedInputChecks(unittest.TestCase):
         self.manifest_path.write_bytes(raw)
         with self.assertRaises(ValueError):
             self.local.read_approval(self.manifest_path,pin(raw)['sha256'])
+
+    def test_xcode_27_2_local_receipt_requires_same_sdk_in_all_phases(self):
+        self.use_xcode_27_2()
+        self.write_receipts()
+        report = self.consume(self.proposed())
+        self.assertEqual(report['localCompiler']['sdkVersion'], '27.2')
+        self.assertFalse(report['runtimeQualified'])
+        for field, value in (('selectedSDK', {'exit':0,'stdout':'26.5'}),
+                             ('selectedSDKCanonicalName', 'macosx26.5'), ('selectedSDKCanonicalName', None)):
+            with self.subTest(field=field, value=value):
+                self.write_receipts(lambda rows,_: rows['compiled']['runtime'].__setitem__(field,value))
+                with self.assertRaisesRegex(ValueError, 'toolchain'):
+                    self.consume(self.proposed())
+        self.toolchain['sdkPath'] = '/Library/Developer/CommandLineTools/SDKs/MacOSX27.2.sdk'
+        self.runtime['selectedSDKPath']['stdout'] = self.toolchain['sdkPath']
+        self.write_receipts()
+        with self.assertRaisesRegex(ValueError, 'outside the selected Xcode'):
+            self.consume(self.proposed())
+
+    def test_xcode_27_2_local_packaging_requires_exact_sdk_and_effective_compiler(self):
+        xcode = self.use_xcode_27_2()
+        sdk = self.root / 'sdk'
+        exact = b'{"CanonicalName":"macosx27.2"}'
+        self.write(sdk / 'SDKSettings.json', exact)
+        self.toolchain['tools']['sdkSettings']['sha256'] = pin(exact)['sha256']
+        self.write_receipts()
+        raw = json.dumps(self.proposed()).encode()
+        self.manifest_path.write_bytes(raw)
+        output = self.root / 'package'
+        arguments = (self.bundle, self.manifest_path, pin(raw)['sha256'], output, sdk, self.producer['commit'])
+        with patch.object(PACKAGER.VERIFIER, 'load_repo_script', return_value=self.local), \
+             patch.object(PACKAGER.platform, 'system', return_value='Darwin'), \
+             patch.object(PACKAGER.platform, 'machine', return_value='arm64'), \
+             patch.object(self.shared, 'inspect_framework', return_value=set()), \
+             patch.object(PACKAGER, 'freeze_app_source', side_effect=RuntimeError('exact compiler boundary')):
+            for data, message in ((b'{"CanonicalName":"macosx26.5"}', 'Require the macOS 27.2 SDK'),
+                                  (b'{ "CanonicalName":"macosx27.2" }', 'App SDK settings differ')):
+                with self.subTest(data=data):
+                    (sdk/'SDKSettings.json').write_bytes(data)
+                    with patch.object(PACKAGER.PREVIEW, 'inspect', side_effect=AssertionError('tool probe reached')):
+                        with self.assertRaisesRegex(ValueError, message):
+                            PACKAGER.package(*arguments, local_producer=True)
+                    self.assertFalse(output.exists())
+            (sdk/'SDKSettings.json').write_bytes(exact)
+            for expected_value, selected_sdk in ((xcode, '26.5'), ('Xcode 27.2\nBuild version 27B48','27.2')):
+                with patch.object(PACKAGER.PREVIEW, 'inspect', side_effect=[
+                    {'exit':0,'output':expected_value}, {'exit':0,'output':str(sdk)}, {'exit':0,'output':selected_sdk}
+                ]):
+                    with self.assertRaisesRegex(ValueError, 'matching full Xcode'):
+                        PACKAGER.package(*arguments, local_producer=True)
+                self.assertFalse(output.exists())
+            with patch.object(PACKAGER.PREVIEW, 'inspect', side_effect=[
+                {'exit':0,'output':xcode}, {'exit':0,'output':str(sdk)}, {'exit':0,'output':'27.2'}
+            ]):
+                with self.assertRaisesRegex(RuntimeError, 'exact compiler boundary'):
+                    PACKAGER.package(*arguments, local_producer=True)
 
     def test_rehashed_receipts_still_refuse_wrong_compiler_or_unsettled_session(self):
         changes = (

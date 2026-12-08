@@ -13,6 +13,10 @@ import subprocess
 
 GIB = 1 << 30
 XCODE_VERSION = "Xcode 26.5\nBuild version 17F42"
+XCODE_PROFILES = {
+    XCODE_VERSION: ("26.5", 0),
+    "Xcode 27.2\nBuild version 27B52": ("27.2", 6),
+}
 DEFAULT_DEVELOPER_DIR = Path("/Applications/Xcode_26.5.app/Contents/Developer")
 SYSTEM_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
 
@@ -35,6 +39,11 @@ def observe(*argv, developer=None):
 def positive_integer(probe):
     text = probe["stdout"]
     return int(text) if probe["exit"] == 0 and text.isdecimal() and int(text) > 0 else None
+
+
+def macos_26_at_least(version, minimum_minor):
+    match = re.fullmatch(r"26(?:\.(\d+)(?:\.\d+)*)?", version)
+    return match is not None and int(match[1] or "0") >= minimum_minor
 
 
 def inspect(workspace, developer, minimum_free=64 * GIB):
@@ -74,24 +83,40 @@ def inspect(workspace, developer, minimum_free=64 * GIB):
     }
     reasons = []
     operating_system = report["macOS"]
-    if report["system"] != "Darwin" or report["architecture"] != "arm64" or operating_system["exit"] != 0 or not re.fullmatch(r"26(?:\.\d+)*", operating_system["stdout"]):
+    if (report["system"] != "Darwin" or report["architecture"] != "arm64" or operating_system["exit"] != 0
+            or not macos_26_at_least(operating_system["stdout"], 0)):
         reasons.append("Use an Apple silicon Mac running macOS 26, matching the reviewed compiler lane.")
     if report["freeBytes"] < minimum_free:
         reasons.append("The proposed build volume is below the required free-space budget.")
     if not full_xcode:
-        reasons.append("Install a legitimate full Apple Xcode 26.5 (17F42) and its Metal Toolchain.")
+        reasons.append("Select a full Apple Xcode 26.5 (17F42) or 27.2 (27B52) and its Metal Toolchain.")
     else:
         report["selectedXcode"] = observe("/usr/bin/xcodebuild", "-version", developer=developer)
         for name, argument in (("selectedSDK", "--show-sdk-version"), ("selectedSDKPath", "--show-sdk-path")):
             report[name] = observe("/usr/bin/xcrun", "--no-cache", "--sdk", "macosx", argument, developer=developer)
         sdk_path = Path(report["selectedSDKPath"]["stdout"])
         sdk_base = developer / "Platforms/MacOSX.platform/Developer/SDKs"
-        if report["selectedXcode"]["exit"] != 0 or report["selectedXcode"]["stdout"] != XCODE_VERSION:
-            reasons.append("The selected full Xcode does not report version 26.5 build 17F42.")
-        if (report["selectedSDK"]["exit"] != 0 or report["selectedSDK"]["stdout"] != "26.5"
-                or report["selectedSDKPath"]["exit"] != 0 or not sdk_path.is_dir()
-                or not sdk_path.resolve().is_relative_to(sdk_base.resolve())):
-            reasons.append("The selected Xcode does not resolve its own macOS SDK 26.5.")
+        profile = XCODE_PROFILES.get(report["selectedXcode"]["stdout"])
+        if report["selectedXcode"]["exit"] != 0 or profile is None:
+            reasons.append("Require exact Xcode 26.5 (17F42) or 27.2 (27B52).")
+        else:
+            sdk_version, minimum_minor = profile
+            if minimum_minor and not macos_26_at_least(operating_system["stdout"], minimum_minor):
+                reasons.append(f"The selected Xcode requires macOS 26.{minimum_minor} or later on this lane.")
+            if (report["selectedSDK"]["exit"] != 0 or report["selectedSDK"]["stdout"] != sdk_version
+                    or report["selectedSDKPath"]["exit"] != 0 or not sdk_path.is_absolute() or not sdk_path.is_dir()
+                    or not sdk_base.resolve().is_relative_to(developer)
+                    or not sdk_path.resolve().is_relative_to(sdk_base.resolve())):
+                reasons.append(f"The selected Xcode does not resolve its own macOS SDK {sdk_version}.")
+            else:
+                try:
+                    settings = json.loads((sdk_path / "SDKSettings.json").read_bytes())
+                    canonical = settings.get("CanonicalName") if isinstance(settings, dict) else None
+                except (OSError, ValueError):
+                    canonical = None
+                report["selectedSDKCanonicalName"] = canonical
+                if canonical != "macosx" + sdk_version:
+                    reasons.append(f"The selected SDK settings do not identify macOS SDK {sdk_version}.")
         for tool in ("metal", "metallib"):
             result = observe("/usr/bin/xcrun", "--no-cache", "--sdk", "macosx", "--find", tool, developer=developer)
             report[tool] = result

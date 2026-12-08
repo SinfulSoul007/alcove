@@ -107,11 +107,16 @@ def verify_producer_git(producer, expected_commit):
 
 
 def check_toolchain(records, toolchain):
-    expected_xcode = DRIVER.READINESS.XCODE_VERSION
-    require(isinstance(toolchain, dict) and toolchain['xcode'] == expected_xcode
-            and re.fullmatch(r'26(?:\.\d+)*', toolchain['macOS'])
+    require(isinstance(toolchain, dict), 'Local toolchain identity is invalid')
+    expected_xcode = toolchain['xcode']
+    profile = DRIVER.READINESS.XCODE_PROFILES.get(expected_xcode)
+    require(profile is not None and DRIVER.READINESS.macos_26_at_least(toolchain['macOS'], profile[1])
             and all(Path(toolchain[name]).is_absolute() for name in ('developer', 'sdkPath', 'workspace')),
             'Local toolchain identity is invalid')
+    sdk_base = Path(toolchain['developer']) / 'Platforms/MacOSX.platform/Developer/SDKs'
+    require(Path(toolchain['sdkPath']).is_relative_to(sdk_base), 'Local toolchain SDK is outside the selected Xcode')
+    expected_sdk = profile[0]
+    expected_canonical = 'macosx' + expected_sdk
     tools = toolchain['tools']
     require(isinstance(tools, dict) and set(tools) == {'xcodebuild','sdkSettings','clang','ld','python','metal','metallib'}
             and all(isinstance(tool, dict) and Path(tool['path']).is_absolute() and SOURCE.hex_digest(tool['sha256'], 64)
@@ -124,12 +129,15 @@ def check_toolchain(records, toolchain):
                 and runtime['fullXcodeBundlePresent'] is True and runtime['nativeExecution'] is False
                 and runtime['status'] == 'ready-for-owned-metal-compile-and-link' and runtime['reasons'] == []
                 and runtime['requestedDeveloperDirectory'] == toolchain['developer'], 'Local toolchain receipt differs')
-        expected = {'selectedXcode': expected_xcode, 'selectedSDK': '26.5', 'selectedSDKPath': toolchain['sdkPath'],
+        expected = {'selectedXcode': expected_xcode, 'selectedSDK': expected_sdk, 'selectedSDKPath': toolchain['sdkPath'],
                     'macOS': toolchain['macOS']}
+        # Earlier 26.5 receipts recorded the SDK version/path and settings hash.
+        canonical = runtime.get('selectedSDKCanonicalName', 'macosx26.5' if expected_sdk == '26.5' else None)
         require(all(runtime[name]['exit'] == 0 and runtime[name]['stdout'] == value for name, value in expected.items())
+                and canonical == expected_canonical
                 and all(runtime[name]['exit'] == 0 and Path(runtime[name]['stdout']).is_absolute()
                         for name in ('metal','metallib')), 'Local toolchain version or executable probe differs')
-    return tools['sdkSettings']['sha256']
+    return expected_sdk, tools['sdkSettings']['sha256']
 
 
 def completed_stage(record, name):
@@ -210,7 +218,7 @@ def check_receipt(snapshot, approval):
     require(producer['filesSHA256']['engine/alcove/source-lock.json'] == files[VERIFIER.SOURCE_LOCK]['sha256']
             and all(producer['filesSHA256']['engine/alcove/patches/' + name] == files['source/' + name]['sha256']
                     for name in HOSTED.PATCHES), 'Local producer Git source pins differ from the bundle')
-    sdk = check_toolchain(records, inputs['toolchain'])
+    sdk_version, sdk_hash = check_toolchain(records, inputs['toolchain'])
     check_prepared(snapshot, prepared, inputs, approval)
     linked = binding['linkedOutput']
     require(isinstance(linked, dict) and set(linked) == {'sha256','entries'}
@@ -236,7 +244,8 @@ def check_receipt(snapshot, approval):
             'Local corresponding source archive command differs from the exact derived commit')
     VERIFIER.check_published_inputs(publisher | {'checkouts':prepared['checkouts']}, approval, lock)
     return {'localCompiler': {'kind':PROVENANCE['kind'], 'xcode':inputs['toolchain']['xcode'],
-                              'sdkSettingsSHA256':sdk, 'compiledReceiptSHA256':expected['compiledReceiptSHA256'],
+                              'sdkVersion':sdk_version, 'sdkSettingsSHA256':sdk_hash,
+                              'compiledReceiptSHA256':expected['compiledReceiptSHA256'],
                               'preparedReceiptSHA256':expected['preparedReceiptSHA256']}}
 
 

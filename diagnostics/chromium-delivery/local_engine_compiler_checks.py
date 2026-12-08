@@ -3,6 +3,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import plistlib
 import sys
 import subprocess
 import tempfile
@@ -35,6 +36,64 @@ class LocalEngineCompilerChecks(unittest.TestCase):
                                        '--developer-dir', '/Applications/Unavailable.app/Contents/Developer'])
         self.assertEqual(result, 78)
         self.assertFalse(absent.exists())
+
+    def test_xcode_27_2_requires_its_actual_sdk_and_exact_build(self):
+        readiness = self.driver.READINESS
+        developer = self.root / 'Xcode.app/Contents/Developer'
+        developer.mkdir(parents=True)
+        (developer.parent / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.apple.dt.Xcode'}))
+        executable = developer / 'usr/bin/xcodebuild'
+        executable.parent.mkdir(parents=True)
+        executable.write_bytes(b'unexecuted owned tool fixture')
+        executable.chmod(0o700)
+        sdk_base = developer / 'Platforms/MacOSX.platform/Developer/SDKs'
+        sdk = sdk_base / 'MacOSX27.2.sdk'
+        sdk.mkdir(parents=True)
+        available_sdk = '27.2'
+        selected_path = sdk
+        xcode = '27.2'
+        build = '27B52'
+        os_version = '26.7.1'
+
+        def observe(*argv, developer=None):
+            value = {
+                '-productVersion': os_version, 'hw.ncpu': '8', 'hw.memsize': str(32 << 30),
+                '-p': str(readiness.DEFAULT_DEVELOPER_DIR),
+                '-version': f'Xcode {xcode}\nBuild version {build}', '--show-sdk-version': available_sdk,
+                '--show-sdk-path': str(selected_path), 'metal': str(executable), 'metallib': str(executable),
+            }[argv[-1]]
+            return {'exit': 0, 'stdout': value, 'stderr': ''}
+
+        settings = sdk / 'SDKSettings.json'
+        with patch.object(readiness, 'observe', side_effect=observe), \
+             patch.object(readiness.platform, 'system', return_value='Darwin'), \
+             patch.object(readiness.platform, 'machine', return_value='arm64'):
+            settings.write_text('{"CanonicalName":"macosx27.2"}')
+            report = readiness.inspect(self.root, developer, minimum_free=0)
+            self.assertEqual(report['reasons'], [])
+            self.assertEqual(report['status'], 'ready-for-owned-metal-compile-and-link')
+            self.assertFalse(report['metalCompileVerified'])
+            build = '27B48'
+            self.assertTrue(readiness.inspect(self.root, developer, minimum_free=0)['reasons'])
+            build = '27B52'
+            os_version = '26.5.1'
+            self.assertTrue(readiness.inspect(self.root, developer, minimum_free=0)['reasons'])
+            os_version = '26.7.1'
+            available_sdk = '26.5'
+            self.assertTrue(readiness.inspect(self.root, developer, minimum_free=0)['reasons'])
+            available_sdk = '27.2'
+            settings.write_text('{"CanonicalName":"macosx26.5"}')
+            self.assertTrue(readiness.inspect(self.root, developer, minimum_free=0)['reasons'])
+            foreign = self.root / 'Foreign.sdk'
+            sdk.rename(foreign)
+            (foreign / 'SDKSettings.json').write_text('{"CanonicalName":"macosx27.2"}')
+            sdk.symlink_to(foreign, target_is_directory=True)
+            self.assertTrue(readiness.inspect(self.root, developer, minimum_free=0)['reasons'])
+            xcode, build, available_sdk = '26.5', '17F42', '26.5'
+            selected_path = sdk_base / 'MacOSX26.5.sdk'
+            selected_path.mkdir()
+            (selected_path / 'SDKSettings.json').write_text('{"CanonicalName":"macosx26.5"}')
+            self.assertEqual(readiness.inspect(self.root, developer, minimum_free=0)['reasons'], [])
 
     def test_fresh_prepare_refuses_existing_work_without_touching_it(self):
         (self.root / 'sentinel').write_bytes(b'keep')

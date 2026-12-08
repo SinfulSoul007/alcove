@@ -223,14 +223,18 @@ def package(bundle, manifest_path, manifest_hash, output, sdk, source_commit, *,
                 'Derived app packaging requires an ARM64 macOS build environment')
         sdk = sdk.resolve(strict=True)
         settings = SOURCE.read_bounded(sdk, 'SDKSettings.json', 64_000)
-        require(SOURCE.object_from_json(settings).get('CanonicalName') == 'macosx26.5', 'Require the macOS 26.5 SDK')
-        if local_producer:
-            local = verified.report['localCompiler']
+        local = verified.report['localCompiler'] if local_producer else None
+        sdk_version = local['sdkVersion'] if local is not None else '26.5'
+        require(SOURCE.object_from_json(settings).get('CanonicalName') == 'macosx' + sdk_version,
+                f'Require the macOS {sdk_version} SDK')
+        if local is not None:
             require(SOURCE.digest(settings) == local['sdkSettingsSHA256'],
                     'App SDK settings differ from the approved local compiler receipt')
             xcode = PREVIEW.inspect(['/usr/bin/xcodebuild', '-version'])
             selected = PREVIEW.inspect(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-path'])
-            require(xcode['exit'] == selected['exit'] == 0 and xcode['output'].strip() == local['xcode']
+            version = PREVIEW.inspect(['/usr/bin/xcrun', '--sdk', 'macosx', '--show-sdk-version'])
+            require(xcode['exit'] == selected['exit'] == version['exit'] == 0 and xcode['output'].strip() == local['xcode']
+                    and version['output'].strip() == sdk_version
                     and Path(selected['output'].strip()).resolve(strict=True) == sdk,
                     'Select the matching full Xcode and SDK for local app packaging')
         output.mkdir(mode=0o700)

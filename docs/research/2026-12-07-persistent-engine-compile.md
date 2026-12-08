@@ -17,6 +17,8 @@ python3 scripts/build-local-derived-engine.py prepare --workspace /absolute/buil
 
 The driver uses the same source acquisition, patches, locked dependency and CIPD resolution, decoded PGO validation, GN configuration and framework link checks as the hosted build. The prepared receipt identifies the compiler inputs, including the exact output arguments. The 4 GiB free-space reserve applies throughout compilation and packaging.
 
+The local compiler also accepts full Xcode 27.2 build 27B52 with its own macOS SDK 27.2 on macOS 26.6 or later. For the App Store installation, pass `--developer-dir /Applications/Xcode.app/Contents/Developer` to each local compiler phase. The framework and consuming app must use the same recorded Xcode and SDK settings. The existing Xcode 26.5 profile and hosted checks retain their original requirements. Both local profiles require the real Metal compile and link before source acquisition.
+
 ## Compile and keep the outputs
 
 ```sh
