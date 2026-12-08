@@ -242,7 +242,7 @@ import BrowserCore
         let saveItem = file?.items.first { $0.action == #selector(AppDelegate.savePage) }
         let pdfItem = file?.items.first { $0.action == #selector(AppDelegate.exportPDF) }
         check(printItem?.target === delegate && printItem?.keyEquivalent == "p" && printItem?.keyEquivalentModifierMask == .command, "File registers a native Command-P print action")
-        check(saveItem?.target === delegate && saveItem?.keyEquivalent == "s" && saveItem?.keyEquivalentModifierMask == [.command, .shift] && pdfItem?.target === delegate, "File registers explicit WebArchive and PDF output actions")
+        check(saveItem?.target === delegate && saveItem?.keyEquivalent == "S" && saveItem?.keyEquivalentModifierMask == .command && pdfItem?.target === delegate, "File registers explicit WebArchive and PDF output actions")
         let sidebarItem = NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu?.items.first { $0.action == #selector(AppDelegate.sidebar) }
         check(sidebarItem?.keyEquivalent == "s" && sidebarItem?.keyEquivalentModifierMask == .command, "Adding Save Page As preserves Command-S for the sidebar")
         check(printItem.map { !delegate.validateMenuItem($0) } == true, "Native output menus stay disabled without a foreground browser window even when a normal store survives")
