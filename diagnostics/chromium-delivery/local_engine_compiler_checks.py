@@ -1,0 +1,267 @@
+"""Run the local compiler driver against owned small process and file fixtures."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+import subprocess
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[2]
+DRIVER = ROOT / 'scripts/build-local-derived-engine.py'
+SPEC = importlib.util.spec_from_file_location('local_engine_compiler_checks_driver', DRIVER)
+
+
+class LocalEngineCompilerChecks(unittest.TestCase):
+    def setUp(self):
+        self.assertTrue(DRIVER.is_file(), 'the persistent compiler driver is unavailable')
+        self.driver = importlib.util.module_from_spec(SPEC)
+        SPEC.loader.exec_module(self.driver)
+        self.scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self.scratch.cleanup)
+        self.root = Path(self.scratch.name).resolve() / 'compile'
+        self.root.mkdir(mode=0o700)
+        self.state = self.root / 'local-compiler.json'
+        self.prepare = {'phase': 'prepared', 'inputs': {'source': 'pinned'}, 'preparedReceiptSHA256': 'a' * 64}
+        self.proof = {'inputs': {'source': 'pinned'}, 'reusedUnchangedObject': True, 'rebuiltChangedInput': True}
+
+    def test_missing_toolchain_refuses_before_creating_workspace(self):
+        absent = self.root / 'untouched'
+        with patch.object(self.driver.READINESS, 'inspect', return_value={'reasons': ['Missing full Xcode']}):
+            result = self.driver.main(['prepare', '--workspace', str(absent),
+                                       '--developer-dir', '/Applications/Unavailable.app/Contents/Developer'])
+        self.assertEqual(result, 78)
+        self.assertFalse(absent.exists())
+
+    def test_fresh_prepare_refuses_existing_work_without_touching_it(self):
+        (self.root / 'sentinel').write_bytes(b'keep')
+        with self.assertRaises(self.driver.BuildError):
+            with self.driver.workspace_lock(self.root, create=True):
+                self.fail('prepare entered an existing checkout')
+        self.assertEqual((self.root / 'sentinel').read_bytes(), b'keep')
+
+    def test_second_invocation_cannot_take_active_workspace(self):
+        with self.driver.workspace_lock(self.root, create=False):
+            with self.assertRaises(self.driver.BuildError):
+                with self.driver.workspace_lock(self.root, create=False):
+                    self.fail('concurrent owner entered the compiler workspace')
+
+    def test_resume_refuses_missing_checkpoint_even_with_probe(self):
+        with self.assertRaises(self.driver.BuildError):
+            self.driver.permit_phase('resume', self.prepare | {'phase': 'build-interrupted'},
+                                     {'source': 'pinned'}, self.proof)
+
+    def test_resume_requires_observed_reuse_and_exact_identity(self):
+        state = self.prepare | {'phase': 'build-interrupted', 'checkpoint': {'sha256': 'c' * 64},
+                                'ownedCompilerSession': {'quiescent': True}}
+        for inputs, proof in [({'source': 'changed'}, self.proof), ({'source': 'pinned'}, None),
+                              ({'source': 'pinned'}, self.proof | {'reusedUnchangedObject': False})]:
+            with self.subTest(inputs=inputs, proof=proof), self.assertRaises(self.driver.BuildError):
+                self.driver.permit_phase('resume', state, inputs, proof)
+        self.driver.permit_phase('resume', state, {'source': 'pinned'}, self.proof)
+        with self.assertRaises(self.driver.BuildError):
+            self.driver.permit_phase('build', state, {'source':'pinned'}, self.proof)
+
+    def test_source_seal_excludes_generated_out_and_checks_stable_input(self):
+        tree = self.root / 'src'
+        tree.mkdir()
+        source = tree / 'input.cc'
+        source.write_bytes(b'old')
+        output = tree / 'out'
+        output.mkdir()
+        object_file = output / 'input.o'
+        object_file.write_bytes(b'obj1')
+        game = tree / 'game.html'
+        game.write_bytes(b'fixed bytes')
+        initial = self.driver.file_seal(self.root, [tree], [output], [game])
+        object_file.write_bytes(b'obj2')
+        game.unlink()
+        game.write_bytes(b'fixed bytes')
+        self.assertEqual(initial, self.driver.file_seal(self.root, [tree], [output], [game]))
+        source.write_bytes(b'new')
+        self.assertNotEqual(initial, self.driver.file_seal(self.root, [tree], [output], [game]))
+
+    def test_launcher_exit_alone_cannot_authorize_resume(self):
+        state = self.prepare | {
+            'phase': 'build-interrupted', 'checkpoint': {'sha256': 'c' * 64}, 'launcherGroupFinished': True,
+        }
+        with self.assertRaises(self.driver.BuildError):
+            self.driver.permit_phase('resume', state, {'source': 'pinned'}, self.proof)
+
+    @unittest.skipUnless(os.environ.get('ALCOVE_TEST_OWNED_PROCESS_CENSUS') == '1',
+                         'requires permission to census kernel process metadata')
+    def test_separate_process_group_is_seen_after_launcher_and_pipe_exit(self):
+        for exit_code in (0, 1):
+            with self.subTest(exit_code=exit_code):
+                paths = self.root / f'attempt-{exit_code}'
+                builder = self.driver.LocalBuilder(self.root, paths, 'build',
+                                                   Path('/Applications/Test.app/Contents/Developer'), {})
+                parent = ('import subprocess, sys; from pathlib import Path; '
+                          'p=subprocess.Popen([sys.executable, "-c", "import time; time.sleep(4)"], '
+                          'process_group=0, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); '
+                          'Path("child.pid").write_text(str(p.pid)); sys.exit(int(sys.argv[1]))')
+                with self.assertRaises(self.driver.BuildError):
+                    builder.run('05-build-framework', (sys.executable, '-c', parent, str(exit_code)), cwd=paths)
+                child = int((paths / 'child.pid').read_text())
+                [entry] = json.loads((paths / 'build.json').read_text())['steps']
+                self.assertTrue(entry['logDrained'])
+                self.assertEqual(entry['exit'], exit_code)
+                self.assertEqual(os.getpgid(child), child)
+                witness = entry.get('ownedCompilerSession', {})
+                self.assertEqual(os.getsid(child), witness.get('sessionID'))
+                self.assertIn(child, witness.get('liveMemberPIDs', []))
+                self.assertFalse(witness.get('quiescent', True))
+
+    @unittest.skipUnless(os.environ.get('ALCOVE_TEST_OWNED_PROCESS_CENSUS') == '1',
+                         'requires permission to census kernel process metadata')
+    def test_empty_owned_session_after_launcher_exit_is_proved(self):
+        for exit_code in (0, 1):
+            with self.subTest(exit_code=exit_code):
+                builder = self.driver.LocalBuilder(self.root, self.root / f'attempt-{exit_code}', 'build',
+                                                   Path('/Applications/Test.app/Contents/Developer'), {})
+                argv = (sys.executable, '-c', f'raise SystemExit({exit_code})')
+                if exit_code == 0:
+                    builder.run('05-build-framework', argv, cwd=self.root)
+                else:
+                    with self.assertRaises(self.driver.BuildError):
+                        builder.run('05-build-framework', argv, cwd=self.root)
+                self.assertTrue(builder.compiler_session['quiescent'])
+                self.assertEqual(builder.compiler_session['emptyObservations'], 2)
+
+    def test_process_census_refusal_cannot_prove_quiescence(self):
+        with patch.object(self.driver.subprocess, 'run', side_effect=PermissionError('fixture refusal')):
+            witness = self.driver.observe_compiler_session(42)
+        self.assertFalse(witness['quiescent'])
+        self.assertEqual(witness['emptyObservations'], 0)
+
+    def test_atomic_receipt_keeps_latest_complete_phase(self):
+        self.driver.write_receipt(self.state, {'phase': 'prepared'})
+        self.driver.write_receipt(self.state, {'phase': 'building', 'checkpoint': None})
+        self.assertEqual(json.loads(self.state.read_text()), {'phase': 'building', 'checkpoint': None})
+        self.assertEqual(list(self.root.glob('*.tmp')), [])
+
+    def test_metal_refusal_retires_no_target_workspace_and_retains_evidence(self):
+        target = self.root / 'build-target'
+
+        def broken_metal(builder):
+            self.assertFalse(target.exists())
+            (builder.evidence / 'failed.metal.log').write_text('missing licensed tool')
+            raise self.driver.BuildError('Metal compile failed')
+
+        with patch.object(self.driver.READINESS, 'inspect', return_value={'reasons': []}), \
+             patch.object(self.driver.LocalBuilder, 'metal', broken_metal), \
+             patch.object(self.driver.LocalBuilder, 'acquire', side_effect=AssertionError('source acquired')):
+            result = self.driver.main(['prepare', '--workspace', str(target)])
+        self.assertEqual(result, 1)
+        self.assertFalse(target.exists())
+        [log] = self.root.glob('alcove-local-metal-preflight-*/evidence/failed.metal.log')
+        self.assertEqual(log.read_text(), 'missing licensed tool')
+        receipt = json.loads(log.with_name('build.json').read_text())
+        self.assertEqual(receipt['status'], 'failed')
+        self.assertEqual(receipt['failure'], 'Metal compile failed')
+        self.assertFalse(receipt['provenance']['hostedProducer'])
+
+    def test_same_tree_head_change_rejects_corresponding_source_before_archive(self):
+        builder = self.driver.LocalBuilder(self.root, self.root / 'attempt', 'package',
+                                           Path('/Applications/Test.app/Contents/Developer'), {})
+        builder.ardia.mkdir()
+        builder.env.pop('DEVELOPER_DIR')
+
+        def git(*args):
+            command = ('/usr/bin/git', '-c', 'user.name=Owned fixture', '-c', 'user.email=fixture@invalid', *args)
+            return subprocess.check_output(command, cwd=builder.ardia, env=builder.env, text=True).strip()
+
+        git('init', '-q')
+        (builder.ardia / 'source.cc').write_bytes(b'static owned fixture')
+        git('add', 'source.cc')
+        git('commit', '-q', '-m', 'Prepared')
+        initial = {'commit': git('rev-parse', 'HEAD'), 'tree': git('rev-parse', 'HEAD^{tree}')}
+        working_files = self.driver.file_seal(self.root, [builder.ardia])
+        git('commit', '--allow-empty', '-q', '-m', 'Same files but different ownership')
+        self.assertEqual(working_files, self.driver.file_seal(self.root, [builder.ardia]))
+        self.assertNotEqual(git('rev-parse', 'HEAD'), initial['commit'])
+        builder.record['inputs'] = {'source': {'ardia': initial}}
+        with self.assertRaises(self.driver.BuildError):
+            builder.run('archive-derived-ardia-source',
+                        ('/usr/bin/git', 'archive', '--format=tar.gz', '--output=' + str(self.root / 'unexpected'), 'HEAD'),
+                        cwd=builder.ardia)
+        self.assertFalse((self.root / 'unexpected').exists())
+
+    def test_resume_leaves_checkout_and_output_in_original_place(self):
+        paths = self.root / 'receipts/earlier-prepare/evidence'
+        paths.mkdir(parents=True)
+        prepared = paths / 'build.json'
+        aria = {'commit': 'a' * 40, 'tree': 'b' * 40}
+        prepared.write_text(json.dumps({'status': 'prepared', 'provenance': self.driver.PROVENANCE, 'derivedSource': aria}))
+        output = self.root / 'chromium/chromium_git/chromium/src/out/Release_GN_arm64'
+        output.mkdir(parents=True)
+        original = output / 'owned.o'
+        original.write_bytes(b'object')
+        checkpoint = self.driver.file_seal(self.root, [output])
+        inputs = {'producer': {'commit': 'owned'}, 'toolchain': {'sdk': '26.5'}, 'source': {'seal': 'unchanged', 'ardia': aria}}
+        state = self.prepare | {
+            'phase': 'build-interrupted', 'provenance': self.driver.PROVENANCE, 'inputs': inputs,
+            'preparedReceipt': str(paths), 'preparedReceiptSHA256': self.driver.digest(prepared),
+            'checkpoint': checkpoint, 'ownedCompilerSession': {'quiescent': True},
+            'reuseProof': self.proof | {'inputs': inputs},
+        }
+        self.driver.write_receipt(self.state, state)
+        initial_inode = original.stat().st_ino
+
+        def compile_fixture(builder):
+            self.assertEqual(builder.out, output)
+            builder.run('05-build-framework', (sys.executable, '-c',
+                         'from pathlib import Path; assert Path("owned.o").read_bytes()==b"object"; '
+                         'Path("linked").write_bytes(b"mock link")'), cwd=output)
+
+        with patch.object(self.driver.LocalBuilder, 'producer_identity', return_value=inputs['producer']), \
+             patch.object(self.driver.LocalBuilder, 'tool_identity', return_value=inputs['toolchain']), \
+             patch.object(self.driver.LocalBuilder, 'input_seal', return_value=inputs['source']), \
+             patch.object(self.driver.LocalBuilder, 'sync', side_effect=AssertionError('resync reached')), \
+             patch.object(self.driver, 'observe_compiler_session', return_value={'quiescent': True}), \
+             patch.object(self.driver.LocalBuilder, 'compile_framework', compile_fixture):
+            args = SimpleNamespace(phase='resume', deadline_seconds=None)
+            self.driver.run_phase(args, self.root, Path('/Applications/Test.app/Contents/Developer'), {})
+        after = json.loads(self.state.read_text())
+        self.assertEqual(after['phase'], 'compiled')
+        self.assertEqual(original.stat().st_ino, initial_inode)
+        self.assertEqual(after['preparedReceiptSHA256'], state['preparedReceiptSHA256'])
+        compiled = Path(after['compiledReceipt']) / 'build.json'
+        self.assertEqual(self.driver.digest(compiled), after['compiledReceiptSHA256'])
+        self.assertFalse(json.loads(compiled.read_text())['provenance']['runtimeQualified'])
+
+    def test_compile_interrupt_retains_outputs_and_bounded_logs(self):
+        builder = self.driver.LocalBuilder(self.root, self.root / 'attempt', 'build',
+                                           Path('/Applications/Test.app/Contents/Developer'), {})
+        code = ('from pathlib import Path; import signal, sys, time; '
+                'signal.signal(signal.SIGTERM, lambda *_: sys.exit(0)); '
+                'Path("owned.o").write_bytes(b"fixture"); '
+                'sys.stdout.buffer.write(b"p" * 800000); sys.stdout.flush(); time.sleep(60)')
+        with self.assertRaises(self.driver.StageInterrupted):
+            builder.run('05-build-framework', (sys.executable, '-c', code), cwd=self.root, timeout=1)
+        info = json.loads((self.root / 'attempt/build.json').read_text())
+        step = info['steps'][0]
+        self.assertTrue(step['interrupted'])
+        self.assertTrue(step['logDrained'])
+        self.assertEqual(step['logBytesSeen'], 800000)
+        self.assertEqual((self.root / 'owned.o').read_bytes(), b'fixture')
+        self.assertLess((self.root / 'attempt/05-build-framework.log').stat().st_size, 800000)
+        self.assertEqual(info['provenance']['kind'], 'local-compiler')
+
+    def test_compile_reaps_parent_after_descendant_graceful_log(self):
+        builder = self.driver.LocalBuilder(self.root, self.root / 'attempt', 'build',
+                                           Path('/Applications/Test.app/Contents/Developer'), {})
+        child = ('import signal, time, sys; '
+                 'signal.signal(signal.SIGTERM, lambda *_: (time.sleep(.15), print("grace", flush=True), sys.exit(0))); '
+                 'print("ready", flush=True); time.sleep(60)')
+        parent = f'import subprocess, sys; subprocess.Popen([sys.executable, "-c", {child!r}])'
+        with self.assertRaises(self.driver.StageInterrupted):
+            builder.run('05-build-framework', (sys.executable, '-c', parent), cwd=self.root, timeout=1)
+        self.assertEqual((self.root / 'attempt/05-build-framework.log').read_bytes(), b'ready\ngrace\n')
+
+
+if __name__ == '__main__':
+    unittest.main()
