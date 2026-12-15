@@ -3,6 +3,7 @@ import SwiftUI
 import WebKit
 import Vision
 import CryptoKit
+import Security
 import BrowserCore
 
 final class KeyGate: @unchecked Sendable {
@@ -159,9 +160,18 @@ final class KeyGate: @unchecked Sendable {
         overflowOwner.release(overflowLease)
         check(overflowOwner.pendingExternalURLs.isEmpty && overflowOwner.drainExternalLinks().isEmpty, "Closed owners discard queued links and reject late draining")
         owner.release(lease); privateStore.shutdown()
-        let rejected = BrowserStore(dataRoot: root, metadataKeyAccess: MetadataKeyAccess { _, _ in throw CocoaError(.fileReadNoPermission) })
+        let rejected = BrowserStore(dataRoot: root, metadataKeyAccess: MetadataKeyAccess { _, _ in
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+        })
         for _ in 0..<100 where rejected.unlocking { try await Task.sleep(for: .milliseconds(10)) }
         check(rejected.awaitingInitialMetadata && !rejected.unlocking && !rejected.savingEnabled && rejected.metadataLoadError != nil, "Rejected access leaves a responsive recovery state")
+        let guidance = rejected.metadataLoadError ?? ""
+        check(guidance.contains("encrypted") && guidance.contains("After an update") && !guidance.contains("prompt"),
+              "Silent denial explains authorization after an update without directing people to an absent prompt")
+        let missingKey = NSError(domain: NSOSStatusErrorDomain, code: Int(errSecItemNotFound))
+        check(BrowserStore.keyAccessMessage(missingKey, creating: false).contains("missing") &&
+              !BrowserStore.keyAccessMessage(missingKey, creating: true).contains("original copy"),
+              "A missing key for saved data is distinct from a first launch")
         rejected.message = "A waiting link could not open."
         _ = rejected.unlockLocalData(keyProvider:{ throw CocoaError(.fileReadNoPermission) })
         for _ in 0..<100 where rejected.unlocking { try await Task.sleep(for: .milliseconds(10)) }
@@ -177,6 +187,8 @@ final class KeyGate: @unchecked Sendable {
         wrong.flush()
         let afterWrong = try Data(contentsOf: wrong.sessionURL)
         check(!wrong.savingEnabled && wrong.awaitingInitialMetadata && afterWrong == rejectedBytes, "Wrong-key startup preserves unreadable ciphertext")
+        check(wrong.metadataLoadError != nil && !(wrong.metadataLoadError ?? "").contains("Keychain"),
+              "Failure to decrypt the document is separate from a Keychain permission failure")
         wrong.shutdown()
         let quickStore = BrowserStore(dataRoot:root.appendingPathComponent("background-quick"),keyProvider:{ _ in key })
         quickStore.finishOnboarding()

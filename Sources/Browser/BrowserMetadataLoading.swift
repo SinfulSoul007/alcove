@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import CryptoKit
 import BrowserCore
 
@@ -38,10 +39,30 @@ extension BrowserStore {
                 self.metadataDidLoad?()
             } catch {
                 self.savingEnabled = false; self.persistedProfileIDs = []
-                self.metadataLoadError = "Your saved data is still protected. Complete any macOS Keychain prompt, or choose Unlock Local Data to try again. \(error.localizedDescription)"
+                // Only a failed key lookup can need Keychain permission. A
+                // document that failed to load must keep its own diagnosis.
+                if case .failure = result {
+                    self.metadataLoadError = Self.keyAccessMessage(error, creating: create)
+                } else {
+                    self.metadataLoadError = error.localizedDescription
+                }
             }
         }
         return true
+    }
+    static func keyAccessMessage(_ error: Error, creating: Bool) -> String {
+        let failure = error as NSError
+        guard failure.domain == NSOSStatusErrorDomain else { return error.localizedDescription }
+        switch failure.code {
+        case Int(errSecInteractionNotAllowed), Int(errSecAuthFailed), Int(errSecUserCanceled):
+            return creating
+                ? "Alcove needs permission to set up encrypted storage in macOS Keychain."
+                : "Your tabs are still encrypted. Unlock them with macOS Keychain. After an update, your Mac may ask for permission again."
+        case Int(errSecItemNotFound) where !creating:
+            return "The encryption key for this profile is missing from Keychain. Your saved data is intact. Try opening the original copy of Alcove on this Mac."
+        default:
+            return error.localizedDescription
+        }
     }
     func restoreInitialMetadata(using key: SymmetricKey) throws {
         resetExtensionReviewEpochs()
