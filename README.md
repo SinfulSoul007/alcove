@@ -20,10 +20,13 @@ The preview also includes Reader, bookmark HTML export, native Easels with drawi
 
 ### Try the current branch
 
+- **Browse with the sidebar hidden.** Press ⌘S to move navigation into the title bar. Click the site name or press ⌘L to edit the address. Use the sidebar button to pin the sidebar again.
+- **Start in your Space.** Empty tabs use the Space theme and open the same command bar as ⌘L. In small split panes the search button takes priority over the decoration.
+- **Organize pinned pages.** Use the folder button beside Pinned, then drag a tab into the new folder. The dialog checks for a valid, unique name in the current Space as you type.
 - **Download a verified update** from Alcove Updates. When a newer release has an authenticated offer, choose **Download & Verify…** and pick a new filename after the checks finish. Alcove keeps existing files and leaves installation to you. Automatic checks only fetch release information.
 - **Copy the focused page address** with ⇧⌘C, the link button in the sidebar or **Copy Current URL** in the command bar. In Chromium, a pending navigation keeps the previous committed page’s address available until the new page commits.
 - **Customize a Space** from its ••• menu. Choose a preset or edit the colors, turn on a gradient and use the arrow picker to set its direction. The preview follows the selected direction. The sidebar adjusts hint and section text for contrast over the gradient and grain.
-- **Browse the Chrome Web Store** in the Chromium development app. Open Manage Extensions in a normal profile, then enter a search, a listing URL or an extension ID. Filtering installed extensions stays local. On an eligible listing, open the Extensions toolbar menu and choose **Review This Extension…** to inspect the package, profile and permissions. Cancel to leave the browser unchanged. The review shortcut excludes private windows and extensions that are already installed.
+- **Find extensions** in the Chromium development app. Open **Manage Extensions → Discover** in a normal profile. Filter the six suggestions locally by name or category. Choose **Open in Store** to search the Chrome Web Store or open a pasted listing URL or ID. On an eligible listing, use **Extensions → Review This Extension…** to inspect the package, target profile and permissions. Cancel to leave the browser unchanged. The review shortcut excludes private windows and installed extensions.
 - **Original uBlock Origin** has its own reviewed installer in Manage Extensions. Its filtering still needs verification in the compiled Alcove engine. A successful package check alone cannot show that an extension runs.
 
 These changes are under development. For the contents of the 0.24.0 download, see [Features](#features).
