@@ -2,8 +2,168 @@ import Foundation
 import CryptoKit
 import BrowserCore
 
+/// Exercise the real ephemeral URLSession and streaming delegate without issuing HTTP.
+private final class InstallerProtocol: URLProtocol, @unchecked Sendable {
+    struct Reply {
+        var url: URL?
+        var status = 200
+        var headers: [String: String] = [:]
+        var data: Data?
+    }
+
+    final class Fixture: @unchecked Sendable {
+        private let lock = NSLock()
+        private var reply = Reply()
+        private var request: URLRequest?
+        func prepare(_ next: Reply) { lock.withLock { reply = next; request = nil } }
+        func record(_ received: URLRequest) -> Reply { lock.withLock { request = received; return reply } }
+        var lastRequest: URLRequest? { lock.withLock { request } }
+    }
+
+    static let fixture = Fixture()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let reply = Self.fixture.record(request)
+        guard let data = reply.data else { return } // Stays in flight until cancellation.
+        let response = HTTPURLResponse(url: reply.url ?? request.url!, statusCode: reply.status,
+                                       httpVersion: "HTTP/1.1", headerFields: reply.headers)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: data.prefix(127))
+        client?.urlProtocol(self, didLoad: data.dropFirst(127))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 @main
 struct UpdateChecks {
+    @MainActor private static func checkDownloads(signed: UpdateController, catalogOnly: UpdateController,
+                                                  update: AuthenticatedUpdate, bytes: Data, folder: URL,
+                                                  check: (Bool, String) -> Void) async throws {
+        let fixture = InstallerProtocol.fixture
+        let asset = update.asset
+        let destination = folder.appendingPathComponent("chosen.zip")
+        let cdn = URL(string: "https://release-assets.githubusercontent.com/github-production-release-asset/1234/a-b?token=opaque")!
+        let redirect = UpdateAssetRequest.redirect(original: asset.downloadURL, from: asset.downloadURL, to: cdn)
+        check(redirect?.url == cdn && redirect?.httpShouldHandleCookies == false &&
+              redirect?.value(forHTTPHeaderField: "Authorization") == nil &&
+              UpdateAssetRequest.redirect(original: asset.downloadURL, from: cdn, to: cdn) == nil,
+              "Installer redirection permits one credential-free GitHub-to-CDN hop")
+        let disallowed = [
+            "http://release-assets.githubusercontent.com/github-production-release-asset/file",
+            "https://release-assets.githubusercontent.com.evil.example/github-production-release-asset/file",
+            "https://user@release-assets.githubusercontent.com/github-production-release-asset/file",
+            "https://release-assets.githubusercontent.com:443/github-production-release-asset/file",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/../other",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/%2fother",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/file#fragment",
+            "https://release-assets.githubusercontent.com/another-path/file",
+            asset.downloadURL.absoluteString
+        ]
+        check(disallowed.allSatisfy {
+            UpdateAssetRequest.redirect(original: asset.downloadURL, from: asset.downloadURL, to: URL(string: $0)) == nil
+        }, "The download redirect rejects off-origin, ambiguous and repeated destinations")
+
+        var choices = [String]()
+        let choose: @MainActor (String) async -> URL? = { name in choices.append(name); return destination }
+        check(fixture.lastRequest == nil &&
+              catalogOnly.downloadInstaller(update, channel: .stable, chooseDestination: choose) == nil &&
+              signed.downloadInstaller(update, channel: .preview, chooseDestination: choose) == nil,
+              "Checks never download installers and unsigned or wrong-channel offers cannot start a download")
+        fixture.prepare(.init(url: cdn, headers: ["Content-Length": String(bytes.count)], data: bytes))
+        let download = signed.downloadInstaller(update, channel: .stable, chooseDestination: choose)
+        check(download != nil && signed.downloadInstaller(update, channel: .stable, chooseDestination: choose) == nil,
+              "Only one explicit download starts for an authenticated offer")
+        await download?.value
+        let request = fixture.lastRequest
+        check(request?.url == asset.downloadURL && request?.httpMethod == "GET" &&
+              request?.httpShouldHandleCookies == false && request?.value(forHTTPHeaderField: "Accept-Encoding") == "identity" &&
+              ["Authorization", "Cookie", "Referer"].allSatisfy { request?.value(forHTTPHeaderField: $0) == nil },
+              "The public installer request carries no credentials, referrer or cookies")
+        check(signed.download == .saved(destination.lastPathComponent) && choices == [asset.filename] &&
+              (try? asset.verifyInstaller(at: destination)) == .matches &&
+              (try? destination.resourceValues(forKeys: [.quarantinePropertiesKey]))?.quarantineProperties != nil,
+              "The signed installer reaches the chosen destination with its quarantine mark intact")
+        let sentinel = Data("keep existing file".utf8)
+        try sentinel.write(to: destination)
+        await signed.downloadInstaller(update, channel: .stable, chooseDestination: choose)?.value
+        func failed() -> Bool { if case .failed = signed.download { return true }; return false }
+        check(failed() && (try? Data(contentsOf: destination)) == sentinel,
+              "Saving refuses to overwrite an existing file even when it appeared after verification")
+        try FileManager.default.removeItem(at: destination)
+        try FileManager.default.createSymbolicLink(at: destination, withDestinationURL: folder.appendingPathComponent("missing"))
+        await signed.downloadInstaller(update, channel: .stable, chooseDestination: choose)?.value
+        check(failed() && (try? FileManager.default.destinationOfSymbolicLink(atPath: destination.path)) != nil,
+              "A pre-existing dangling symlink is never replaced or followed")
+        try FileManager.default.removeItem(at: destination)
+        choices.removeAll()
+        var changed = bytes
+        changed[changed.endIndex - 1] ^= 1
+        let invalid: [(String, InstallerProtocol.Reply)] = [
+            ("changed bytes", .init(data: changed)),
+            ("truncated body", .init(data: bytes.dropLast())),
+            ("oversized body", .init(data: bytes + Data([42]))),
+            ("conflicting Content-Length", .init(headers: ["Content-Length": "999999999"], data: bytes)),
+            ("partial response", .init(status: 206, data: bytes)),
+            ("unexpected encoding", .init(headers: ["Content-Encoding": "gzip"], data: bytes)),
+            ("other host", .init(url: URL(string: "https://example.org/installer.zip"), data: bytes))
+        ]
+        for (label, reply) in invalid {
+            fixture.prepare(reply)
+            let job = signed.downloadInstaller(update, channel: .stable, chooseDestination: choose)
+            await job?.value
+            check(job != nil && fixture.lastRequest != nil && failed() && choices.isEmpty &&
+                  !FileManager.default.fileExists(atPath: destination.path),
+                  "The save panel stays closed for \(label)")
+        }
+        fixture.prepare(.init(data: bytes))
+        var declined = false
+        await signed.downloadInstaller(update, channel: .stable) { _ in declined = true; return nil }?.value
+        check(declined && signed.download == nil, "Canceling the save panel discards a verified download")
+        await signed.downloadInstaller(update, channel: .stable) { _ in
+            signed.channelChanged(to: .preview)
+            return destination
+        }?.value
+        check(signed.download == nil && signed.authenticatedUpdate == nil &&
+              signed.downloadInstaller(update, channel: .stable, chooseDestination: choose) == nil &&
+              !FileManager.default.fileExists(atPath: destination.path),
+              "A channel change revokes an open save panel before it can publish a file")
+        await signed.check(channel: .stable)
+        for recheck in [false, true] {
+            fixture.prepare(.init())
+            let job = signed.downloadInstaller(update, channel: .stable, chooseDestination: choose)
+            for _ in 0..<100 {
+                if fixture.lastRequest != nil { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            if recheck { await signed.check(channel: .stable) } else { signed.cancelDownload() }
+            await job?.value
+            check(fixture.lastRequest != nil && signed.download == nil && choices.isEmpty &&
+                  signed.authenticatedUpdate == update, recheck
+                  ? "Refreshing even the same release retires its prior in-flight transfer"
+                  : "Cancel stops a pending HTTP request without opening the destination picker")
+        }
+        fixture.prepare(.init(data: bytes))
+        var oldPanel: CheckedContinuation<URL?, Never>?
+        let old = signed.downloadInstaller(update, channel: .stable) { _ in
+            await withCheckedContinuation { oldPanel = $0 }
+        }
+        for _ in 0..<300 {
+            if oldPanel != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let oldPanel else { old?.cancel(); throw CocoaError(.fileReadUnknown) }
+        await signed.check(channel: .stable)
+        let fresh = folder.appendingPathComponent("new-choice.zip")
+        await signed.downloadInstaller(update, channel: .stable) { _ in fresh }?.value
+        oldPanel.resume(returning: destination)
+        await old?.value
+        check(!FileManager.default.fileExists(atPath: destination.path) &&
+              signed.download == .saved(fresh.lastPathComponent) && (try? asset.verifyInstaller(at: fresh)) == .matches,
+              "A late save-panel reply cannot write a file or replace the newer offer's status")
+    }
+
     @MainActor static func main() async throws {
         var failures = 0
         func check(_ value: Bool, _ name: String) {
@@ -162,7 +322,7 @@ struct UpdateChecks {
         let api = URL(string: "https://api.github.com/repos/SinfulSoul007/alcove/releases?per_page=100")!
         let fixture = Data("[{\"tag_name\":\"v0.4.0\",\"name\":null,\"body\":null,\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"Alcove-0.4.0-universal-unsigned-preview.zip\",\"browser_download_url\":\"https://github.com/SinfulSoul007/alcove/releases/download/v0.4.0/Alcove-0.4.0-universal-unsigned-preview.zip\",\"state\":\"uploaded\",\"size\":1234,\"digest\":null}]}]".utf8)
         var requests: [URLRequest] = []
-        let controller = UpdateController(installedTag: "v0.3.0-preview.1", transport: { request in
+        let controller = UpdateController(installedTag: "v0.3.0-preview.1", installerProtocol: InstallerProtocol.self, transport: { request in
             requests.append(request)
             return (fixture, HTTPURLResponse(url: api, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         })
@@ -187,7 +347,8 @@ struct UpdateChecks {
         var signatureStatus = 200
         var returnedSignature = signedBytes
         var returnedOrigin = cdn
-        let signedController = UpdateController(installedTag: "0.3.0", trustedSigningKey: signingKey.publicKey, transport: { request in
+        let signedController = UpdateController(installedTag: "0.3.0", trustedSigningKey: signingKey.publicKey,
+                                                installerProtocol: InstallerProtocol.self, transport: { request in
             signedRequests.append(request)
             switch request.url {
             case api:
@@ -214,12 +375,17 @@ struct UpdateChecks {
         check(signedController.installerReview?.outcome == .matches, "The update controller verifies the selected file with the signed checksum")
         await signedController.verifyInstaller(at: altered, for: signedAsset)
         check(signedController.installerReview?.outcome == .sizeMismatch, "A second choice supersedes the previous success")
+        guard let signedUpdate = signedController.authenticatedUpdate else { throw CocoaError(.fileReadUnknown) }
+        try await checkDownloads(signed: signedController, catalogOnly: controller, update: signedUpdate,
+                                 bytes: verifiedPayload, folder: downloadFixtures, check: check)
         returnedSignature[0] ^= 1
         await signedController.check(channel: .stable)
         check(signedController.offer == nil && signedController.authenticatedUpdate == nil && signedController.error != nil,
               "A failed signature clears the previous authenticated offer and never falls back")
         await signedController.verifyInstaller(at: signedInstaller, for: signedAsset)
         check(signedController.installerReview == nil, "A picker for an expired offer cannot publish a result")
+        check(signedController.downloadInstaller(signedUpdate, channel: .stable) { _ in signedInstaller } == nil,
+              "A stale authenticated offer cannot start a download after signature failure")
         returnedSignature = signedBytes
         signatureStatus = 404
         await signedController.check(channel: .stable)
