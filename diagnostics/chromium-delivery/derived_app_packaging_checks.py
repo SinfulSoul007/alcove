@@ -120,6 +120,37 @@ class DerivedAppPackagingChecks(unittest.TestCase):
         self.assertEqual(inputs['ArdiaEngineServices/module.modulemap'],
                          hashlib.sha256((adapters / 'module.modulemap').read_bytes()).hexdigest())
 
+    def test_browser_retains_source_and_licenses_without_private_compiler_receipts(self):
+        source = self.root / 'source'
+        (source / 'Sources/Browser/ReaderAssets').mkdir(parents=True)
+        (source / 'Resources/WebsiteProtection').mkdir(parents=True)
+        (source / 'LICENSE').write_bytes(b'license')
+        private = b'{"workspace":"/Users/builder/internal-workspace"}'
+        for name in ('local-provenance/compiled.json', PACKAGER.VERIFIER.PUBLISHER_RECEIPT):
+            location = self.bundle / name
+            location.parent.mkdir(exist_ok=True)
+            location.write_bytes(private)
+            self.approval['files'][name] = {'bytes': len(private), 'sha256': hashlib.sha256(private).hexdigest()}
+        raw = json.dumps(self.approval).encode()
+        browser = self.root / 'Alcove.app'
+        (browser / 'Contents').mkdir(parents=True)
+        PACKAGER.copy_resources(source, browser, SimpleNamespace(snapshot=self.bundle), self.approval, raw,
+                                for_browser=True)
+        engine = browser / 'Contents/Resources/DerivedEngineSource'
+        manifest = json.loads((engine / 'sources.json').read_bytes())
+        self.assertEqual(manifest['engineCommit'], self.approval['provenance']['derivedCommit'])
+        for name in ('Ardia-LICENSE.txt', 'Ardia-NOTICE.txt', 'Chromium-LICENSE.txt',
+                     'source/derived-ardia-source.tar.gz', 'source/source-lock.json',
+                     'source/' + PACKAGER.VERIFIER.HOSTED.SOURCE_ARCHIVE):
+            self.assertEqual(manifest['files'][name], self.approval['files'][name])
+            self.assertEqual((engine / name).read_bytes(), (self.bundle / name).read_bytes())
+        self.assertFalse((engine / 'local-provenance').exists())
+        self.assertFalse((engine / PACKAGER.VERIFIER.PUBLISHER_RECEIPT).exists())
+        self.assertFalse((engine / 'approved-inputs.json').exists())
+        for file in browser.rglob('*'):
+            if file.is_file():
+                self.assertNotIn(b'/Users/builder/', file.read_bytes())
+
     def test_only_derived_owner_links_chromium_with_reviewed_private_module_paths(self):
         source = self.root / 'source'
         paths = ['Sources/BrowserCore/Core.swift', 'Sources/Browser/Page.swift',

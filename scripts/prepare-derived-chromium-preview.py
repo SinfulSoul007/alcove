@@ -44,6 +44,13 @@ SOURCE_PATHS = (
     *BUILD_SCRIPTS,
 )
 SERVICES = ('extension_catalog.h', 'downloads.h', 'module.modulemap')
+APP_ENGINE_RESOURCES = {
+    'Ardia-LICENSE.txt', 'Ardia-NOTICE.txt', 'Chromium-LICENSE.txt',
+    VERIFIER.C_HEADER, VERIFIER.OBJC_HEADER, VERIFIER.SOURCE_LOCK,
+    'source/' + VERIFIER.HOSTED.SOURCE_ARCHIVE, 'source/derived-ardia-source.tar.gz',
+    *('source/' + name for name in VERIFIER.HOSTED.PATCHES),
+    'gclient-config.txt', 'dependency-revisions.json', 'args.gn',
+}
 
 
 def freeze_app_source(commit, destination, additional_scripts=()):
@@ -195,20 +202,48 @@ def inspect_owner(owner, linkage, framework_exports):
     return {'archs': archs, 'loads': loads, 'chromiumImports': sorted(symbols)}
 
 
-def copy_resources(source, app, verified, approval, manifest):
+def copy_resources(source, app, verified, approval, manifest, *, for_browser=False):
     resources = app / 'Contents/Resources'
     resources.mkdir()
     shutil.copyfile(source / 'LICENSE', resources / 'Alcove-LICENSE.txt')
     shutil.copytree(source / 'Sources/Browser/ReaderAssets', resources / 'ReaderAssets')
     shutil.copytree(source / 'Resources/WebsiteProtection', resources / 'WebsiteProtection')
     engine = resources / 'DerivedEngineSource'
-    for name, pin in approval['files'].items():
-        if name != VERIFIER.FRAMEWORK_ARCHIVE:
-            target = engine / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(verified.snapshot / name, target)
-            PREVIEW.authenticate(target, pin['bytes'], pin['sha256'])
-    (engine / 'approved-inputs.json').write_bytes(manifest)
+    # The diagnostic runner needs complete compiler receipts for replay. They
+    # contain local machine paths. Ship only source, notices and build inputs
+    # with the browser and keep its full evidence outside the .app.
+    names = APP_ENGINE_RESOURCES if for_browser else set(approval['files']) - {VERIFIER.FRAMEWORK_ARCHIVE}
+    require(names <= approval['files'].keys(), 'Missing corresponding source or notices')
+    for name in sorted(names):
+        pin = approval['files'][name]
+        target = engine / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(verified.snapshot / name, target)
+        PREVIEW.authenticate(target, pin['bytes'], pin['sha256'])
+    if for_browser:
+        portable = {
+            'engineCommit': approval['provenance']['derivedCommit'],
+            'engineKey': approval['provenance']['engineKey'],
+            'files': {name: approval['files'][name] for name in sorted(names)},
+        }
+        (engine / 'sources.json').write_text(json.dumps(portable, indent=2, sort_keys=True) + '\n')
+    else:
+        (engine / 'approved-inputs.json').write_bytes(manifest)
+
+
+def build_app_icon(source, build, resources, sdk):
+    # Use the same art and AppKit decoder check as the WebKit app.
+    generator = build / 'make-icon'
+    subprocess.run(['/usr/bin/xcrun', 'swiftc', '-sdk', str(sdk), '-module-cache-path', str(build / 'cache'),
+                    '-target', 'arm64-apple-macosx14.0', str(source / 'scripts/Icon.swift'), '-o', str(generator)],
+                   cwd=source, check=True, timeout=180)
+    subprocess.run([str(generator), str(build / 'Alcove.iconset')], cwd=build, check=True, timeout=60)
+    icon = SOURCE.read_bounded(build, 'Alcove.icns', 4 * 1024 * 1024)
+    require(len(icon) > 8 and icon[:4] == b'icns' and int.from_bytes(icon[4:8], 'big') == len(icon),
+            'Invalid generated Alcove app icon')
+    target = resources / 'Alcove.icns'
+    target.write_bytes(icon)
+    return SOURCE.digest(icon)
 
 
 def producer_verifier(local_producer):
@@ -253,7 +288,8 @@ def package(bundle, manifest_path, manifest_hash, output, sdk, source_commit, *,
         with tempfile.TemporaryDirectory(prefix='.derived-app-', dir=output) as temporary:
             work = Path(temporary)
             source = work / 'source'
-            inputs = freeze_app_source(source_commit, source, LOCAL_BUILD_SCRIPTS if local_producer else ())
+            extra = LOCAL_BUILD_SCRIPTS if local_producer else ()
+            inputs = freeze_app_source(source_commit, source, (*extra, 'scripts/Icon.swift'))
             build = work / 'compile'
             build.mkdir()
             module_hashes = stage_modules(verified, source, build)
@@ -278,9 +314,11 @@ def package(bundle, manifest_path, manifest_hash, output, sdk, source_commit, *,
             compiled = macos_linkage(owner)
             owner_report = inspect_owner(owner, compiled, verified.exports)
             linkage[owner.relative_to(app).as_posix()] = compiled
-            copy_resources(source, app, verified, approval, manifest)
+            copy_resources(source, app, verified, approval, manifest, for_browser=True)
+            icon_hash = build_app_icon(source, build, app / 'Contents/Resources', sdk)
             info = package_info(plistlib.loads((source / 'scripts/Info.plist').read_bytes()),
                                 approval['provenance']['derivedCommit'], minimum, include_release_identity=True)
+            info['CFBundleIconFile'] = 'Alcove'
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(info, sort_keys=True))
             shutil.copyfile(source / 'scripts/Entitlements.plist', publish / 'owner-existing-sandbox.entitlements')
             role_plan, images = PREVIEW.signing_inventory(app, verified.policies)
@@ -298,6 +336,7 @@ def package(bundle, manifest_path, manifest_hash, output, sdk, source_commit, *,
                 'bundleIdentifier': BUNDLE_ID, 'derivedIdentityGate': True, 'updatesEnabled': False,
                 'updateProduct': info['AlcoveUpdateProduct'], 'updateReleaseTag': info['AlcoveReleaseTag'],
                 'ownerSHA256': PREVIEW.digest(owner), 'infoSHA256': PREVIEW.digest(app / 'Contents/Info.plist'),
+                'iconSHA256': icon_hash,
                 'nativeImages': images, 'nativeImageLinkage': linkage, 'ownerLinkage': owner_report,
                 'frameworkInventory': verified.inventory, 'frameworkExports': sorted(verified.exports),
                 'signingOrderInventory': role_plan,
