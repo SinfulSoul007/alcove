@@ -584,12 +584,10 @@ struct BrowserUI: View {
             primaryWebPane(webView, tabID: id).id(id)
         }
         else {
-            VStack(spacing: 10) {
-                Spacer()
-                Text("Search or enter a URL").font(.system(size: 16, weight: .medium)).opacity(0.32)
-                Button("⌘ T") { store.showCommand() }.buttonStyle(.plain).font(.system(size: 12)).opacity(0.3)
-                Spacer()
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            BrowserStartView(theme: theme, textScale: appearance.textScale, isPrivate: store.isPrivate) {
+                if let id { store.focusPane(id) }
+                store.showCommand()
+            }
         }
     }
 

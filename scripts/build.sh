@@ -58,6 +58,13 @@ run_connection_information_core_checks() {
     "$MANUAL/connection-information-core-checks"
 }
 if [[ "${1:-}" == "connection-information-core-test" ]]; then run_connection_information_core_checks; exit; fi
+run_browser_start_view_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore \
+        -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/SidebarTheme.swift Sources/Browser/AlcovePortal.swift \
+        Sources/Browser/BrowserStartView.swift scripts/BrowserStartViewChecks.swift -o "$MANUAL/browser-start-view-checks"
+    "$MANUAL/browser-start-view-checks"
+}
+if [[ "${1:-}" == "browser-start-view-test" ]]; then run_browser_start_view_checks; exit; fi
 run_chromium_extension_installation_core_checks() {
     xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/ChromiumExtensionInstallationChecks.swift -o "$MANUAL/chromium-extension-installation-checks"
     "$MANUAL/chromium-extension-installation-checks"
@@ -1313,6 +1320,7 @@ if [[ "${1:-}" == "profile-store-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "test" ]]; then
+    run_browser_start_view_checks
     run_live_media_deadline_checks
     run_chromium_downloads_core_checks
     run_chromium_reader_article_checks
