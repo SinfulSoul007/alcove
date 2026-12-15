@@ -75,9 +75,11 @@ struct BrowserSidebar: View {
         let availableChrome = max(0, width - chromeLeading - chromeTrailing)
         let navigationButtonsWidth = 4 * 20.0
         let extensionsWidth = 22.0
-        let standardSpacing = 7.0
-        let extensionsInTitlebar = availableChrome >= navigationButtonsWidth + extensionsWidth + 4 * standardSpacing
-        let chromeSpacing = extensionsInTitlebar ? standardSpacing : max(0, min(standardSpacing, (availableChrome - navigationButtonsWidth) / 3))
+        // Use the extra space between the buttons before moving Extensions
+        // beside the address. Keep all five hit targets at their normal size.
+        let fiveButtonGap = (availableChrome - navigationButtonsWidth - extensionsWidth) / 4
+        let extensionsInTitlebar = fiveButtonGap >= 4
+        let chromeSpacing = max(0, min(7, extensionsInTitlebar ? fiveButtonGap : (availableChrome - navigationButtonsWidth) / 3))
         let navigation = store.primaryPageBackend?.navigationSnapshot?.state
         let address = store.primaryWebsiteView?.url ?? store.sidebarAddressURL
         let isWebsite = address.flatMap(QuickBrowseRouting.host(for:)) != nil
@@ -93,7 +95,7 @@ struct BrowserSidebar: View {
             }.padding(.leading, chromeLeading).padding(.trailing, chromeTrailing)
                 .frame(maxWidth: .infinity, alignment: .leading).frame(height: chrome.height)
                 .background(NativeChromeReader(chrome: chrome))
-            HStack(spacing: 8) {
+            HStack(spacing: extensionsInTitlebar ? 8 : 4) {
                 BrowserAddressControl(store: store, inTitlebar: false)
                 ReaderControl(store: store, web: store.primaryPeekView ?? store.currentView)
                 if !extensionsInTitlebar && store.sidebarVisible { extensions }

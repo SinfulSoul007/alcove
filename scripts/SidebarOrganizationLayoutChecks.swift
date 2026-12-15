@@ -125,7 +125,7 @@ import BrowserCore
         check(attached.frame == attachment.bounds,"Native host resizing immediately sizes its website without a deferred layout pass")
         let replacement = WKWebView(frame:.zero,configuration:configuration);attachment.setContent(replacement)
         check(replacement.frame == attachment.bounds && attached.superview == nil,"Replacing an attached document immediately fills the same viewport and detaches only the old view")
-        for width in [196.0, 236.0] {
+        for width in [196.0, 223.0, 236.0] {
             let chromeStore = BrowserStore(isPrivate: true)
             let domain = "Alcove.SidebarChrome.\(UUID())"
             let chromeDefaults = UserDefaults(suiteName: domain)!

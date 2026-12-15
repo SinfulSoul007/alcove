@@ -19,13 +19,14 @@ struct BrowserAddressControl: View {
             }
             Button { store.showCommand() } label: {
                 Text(text)
-                    .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    .font(.system(size: 12, weight: .medium)).lineLimit(1)
+                    .allowsTightening(true).minimumScaleFactor(0.92).truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: inTitlebar ? .center : .leading)
                     .frame(height: inTitlebar ? 28 : 36)
                     .padding(.leading, store.pageEngine == .chromium ? 10 : 3).padding(.trailing, 4)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain).help("Search or enter URL (⌘L)")
+            .buttonStyle(.plain).help(canCopy ? text + "\nSearch or enter URL (⌘L)" : "Search or enter URL (⌘L)")
             .accessibilityLabel("Website Address").accessibilityValue(text)
             if canCopy {
                 SidebarCopyAddressButton { store.copyPrimaryAddress(to: .general) }
