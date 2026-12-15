@@ -389,6 +389,9 @@ struct BrowserUI: View {
             let managerShown = store.presentedPanel == .spaces
             let managerWidth = max(0,min(geometry.size.width - 16,min(900,max(520,geometry.size.width * 0.62))))
             let pendingHide = hideReadiness.heldWidth != nil
+            // The pinned page leaves a gutter. Keep the floating panel's
+            // hit area inside its edge so clicks beside it reach the site.
+            let resizeGutter = reservesSidebar ? pagePadding : 0
             let shown = store.sidebarVisible || reveal.revealed || pendingHide
             let panelOnScreen = sidebarDock != .hidden || reveal.revealed
             let floatingAllowed = !compact && !store.sidebarVisible && !sidebarInteractionBlocked && !pendingHide
@@ -419,6 +422,7 @@ struct BrowserUI: View {
                         .background(SidebarTracking(controller: reveal, region: .panel, enabled: floatingAllowed && shown))
                         .clipShape(RoundedRectangle(cornerRadius: store.sidebarVisible || pendingHide ? 0 : appearance.cornerRadius + 4))
                         .shadow(color: .black.opacity(!store.sidebarVisible && reveal.revealed ? 0.25 : 0), radius: 20, x: 8, y: 0)
+                        .padding(.trailing, resizeGutter)
                         .overlay(alignment: .trailing) {
                             SidebarResizeHandle(interactionEnabled: !sidebarInteractionBlocked && shown && !pendingHide, width: requestedWidth,
                                                 canInteract: { !sidebarInteractionBlocked && (store.sidebarVisible || reveal.revealed) }, onBegin: {
@@ -443,7 +447,7 @@ struct BrowserUI: View {
                             }, onReset: resetSidebarWidth, onSetWidth: { value in
                                 resizeReadiness.cancel()
                                 resize.cancel(); setSidebarWidth(value); reveal.endResize()
-                            }, onFocusChange: { reveal.setKeyboardFocus($0) }).frame(width: 6)
+                            }, onFocusChange: { reveal.setKeyboardFocus($0) }).frame(width: 6 + resizeGutter)
                         }
                         .offset(x: panelOnScreen ? (sidebarDock == .expanding && !reveal.revealed ? -12 : 0) : -width - 16)
                         .allowsHitTesting(shown).accessibilityHidden(!shown)

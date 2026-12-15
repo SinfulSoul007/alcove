@@ -107,6 +107,16 @@ import CryptoKit
 
         window.setContentSize(NSSize(width: 1260, height: 820)); await settle()
         guard let grip = descendants(hosting, SidebarResizeHandle.Handle.self).first else { fatalError("Missing production divider") }
+        func hit(atX x: CGFloat) -> NSView? {
+            let point = NSPoint(x: x, y: window.contentView!.bounds.midY)
+            return hosting.hitTest(hosting.superview?.convert(point, from: nil) ?? point)
+        }
+        let pageStart = web.convert(web.bounds, to: nil).minX
+        check((1...13).allSatisfy { hit(atX: pageStart - CGFloat($0)) === grip },
+              "The pinned divider can be dragged throughout the gap right up to the page")
+        let pageHit = hit(atX: pageStart + 2)
+        check(pageHit === web || pageHit?.isDescendant(of: web) == true,
+              "The page receives clicks just inside its leading edge")
         func number(_ value: Any?) -> Double? { (value as? NSNumber)?.doubleValue }
         func saved() -> Double { defaults.double(forKey: "sidebarWidth") }
         check(grip.isAccessibilityElement() && grip.accessibilityRole() == .splitter && grip.accessibilityOrientation() == .vertical,
@@ -153,6 +163,9 @@ import CryptoKit
         descendants(hosting, SidebarTracking.Host.self).forEach { $0.updateTrackingAreas() }
         await settle(); await settle()
         check(grip.convert(grip.bounds, to: nil).midX > 0, "Owned root reveals its floating sidebar for focus checks")
+        let floatingEdge = grip.convert(grip.bounds, to: nil).maxX
+        check(grip.bounds.width == 6 && hit(atX: floatingEdge - 2) === grip && hit(atX: floatingEdge + 2) !== grip,
+              "A floating divider keeps its six-point strip and leaves the exposed web page clickable")
         window.makeFirstResponder(grip)
         window.pointer = NSPoint(x: 600, y: 100)
         descendants(hosting, SidebarTracking.Host.self).forEach { $0.updateTrackingAreas() }

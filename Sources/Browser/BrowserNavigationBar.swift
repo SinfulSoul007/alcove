@@ -11,16 +11,25 @@ struct BrowserAddressControl: View {
     var body: some View {
         let address = store.primaryWebsiteView?.url ?? store.sidebarAddressURL
         let canCopy = address.flatMap(QuickBrowseRouting.host(for:)) != nil || address?.isFileURL == true
-        let text = EaselRoute.isNative(address?.absoluteString ?? "") ? "Easel" :
-            (address?.isFileURL == true ? address?.lastPathComponent : address?.host) ?? "Search or enter URL"
+        let addressLabel = EaselRoute.isNative(address?.absoluteString ?? "") ? "Easel" :
+            (address?.isFileURL == true ? address?.lastPathComponent : address?.host)
+        let text = addressLabel ?? "Search or enter URL"
         HStack(spacing: 0) {
             if store.pageEngine != .chromium {
                 ConnectionInformationControl(store: store, web: store.primaryWebsiteView).padding(.leading, 4)
             }
             Button { store.showCommand() } label: {
-                Text(text)
+                Group {
+                    if addressLabel == nil && !inTitlebar {
+                        ViewThatFits(in: .horizontal) {
+                            Text(text).fixedSize()
+                            Text("URL or search")
+                        }
+                    } else {
+                        Text(text).allowsTightening(true).minimumScaleFactor(0.92).truncationMode(.middle)
+                    }
+                }
                     .font(.system(size: 12, weight: .medium)).lineLimit(1)
-                    .allowsTightening(true).minimumScaleFactor(0.92).truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: inTitlebar ? .center : .leading)
                     .frame(height: inTitlebar ? 28 : 36)
                     .padding(.leading, store.pageEngine == .chromium ? 10 : 3).padding(.trailing, 4)
