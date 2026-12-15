@@ -263,9 +263,18 @@ struct BrowserUI: View {
     @StateObject private var chrome: NativeWindowChrome
     @State private var resize = SidebarResizeState()
     private enum SidebarDock: Equatable {
-        case hidden, opening(UUID), pinned
+        case hidden, opening(UUID), pinned, expanding
+
+        var pageProgress: CGFloat {
+            switch self {
+            case .hidden: return 0
+            case .expanding: return 0.86
+            case .opening, .pinned: return 1
+            }
+        }
     }
     @State private var sidebarDock: SidebarDock
+    @State private var viewportTransition = SidebarViewportTransition()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     init(store: BrowserStore, sidebarDefaults: UserDefaults? = nil, windowChrome: NativeWindowChrome? = nil, nativeExtensionSidePanel:BrowserNativeExtensionSidePanelModel? = nil) {
         self.store = store
@@ -313,12 +322,26 @@ struct BrowserUI: View {
         motionEnabled ? sidebarDock == .pinned : store.sidebarVisible
     }
     private func moveSidebar(pinned: Bool, animated: Bool) {
+        viewportTransition.cancel()
         guard animated, let slide = sidebarSlide else {
             sidebarDock = pinned ? .pinned : .hidden
             return
         }
         guard pinned else {
-            withAnimation(slide) { sidebarDock = .hidden }
+            let hide = {
+                guard !store.sidebarVisible else { return }
+                withAnimation(slide) { sidebarDock = .hidden }
+            }
+            if sidebarDock == .pinned && store.pageEngine == .webKit {
+                // Make a short initial move while the new viewport paints.
+                // Continue the full slide once the wider live page can fill it.
+                viewportTransition.change(store, pinned: false, resize: {
+                    guard !store.sidebarVisible else { return }
+                    withAnimation(.easeOut(duration: 0.10)) { sidebarDock = .expanding }
+                }, slide: hide)
+            } else {
+                hide()
+            }
             return
         }
         let opening = SidebarDock.opening(UUID())
@@ -327,7 +350,10 @@ struct BrowserUI: View {
         } completion: {
             // A second toggle may already have reversed or restarted this slide.
             guard store.sidebarVisible, sidebarDock == opening else { return }
-            sidebarDock = .pinned
+            viewportTransition.change(store, pinned: true, resize: {
+                guard store.sidebarVisible, sidebarDock == opening else { return }
+                sidebarDock = .pinned
+            })
         }
     }
     @ViewBuilder var body: some View {
@@ -353,7 +379,7 @@ struct BrowserUI: View {
                 nativeContent.padding(.leading, managerShown ? managerWidth : (!compact && reservesSidebar ? width : 0))
                     .animation(nil, value: reservesSidebar)
                     .animation(motion,value:managerShown)
-                    .modifier(SidebarPageMotion(animatableData: sidebarDock == .hidden ? 0 : 1))
+                    .modifier(SidebarPageMotion(animatableData: sidebarDock.pageProgress))
                     .padding(pagePadding)
                 if !compact {
                     BrowserNavigationBar(store: store, width: geometry.size.width, leadingEdge: chrome.leadingEdge)
@@ -387,7 +413,7 @@ struct BrowserUI: View {
                                 resize.cancel(); setSidebarWidth(value); reveal.endResize()
                             }, onFocusChange: { reveal.setKeyboardFocus($0) }).frame(width: 6)
                         }
-                        .offset(x: panelOnScreen ? 0 : -width - 16)
+                        .offset(x: panelOnScreen ? (sidebarDock == .expanding && !reveal.revealed ? -12 : 0) : -width - 16)
                         .allowsHitTesting(shown).accessibilityHidden(!shown)
                         .animation(sidebarSlide, value: reveal.revealed)
                     SidebarTracking(controller: reveal, region: .edge, enabled: floatingAllowed).frame(width: 8)
@@ -441,8 +467,12 @@ struct BrowserUI: View {
                 moveSidebar(pinned: pinned, animated: animated)
             }
             .onChange(of: motionEnabled) { _, enabled in
-                if !enabled { sidebarDock = store.sidebarVisible ? .pinned : .hidden }
+                if !enabled {
+                    viewportTransition.cancel()
+                    sidebarDock = store.sidebarVisible ? .pinned : .hidden
+                }
             }
+            .onDisappear { viewportTransition.cancel() }
             .sheet(item: sheetPanel) { panel in
                 Group {
                     switch panel {

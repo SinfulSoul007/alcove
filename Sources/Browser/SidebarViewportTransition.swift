@@ -1,0 +1,179 @@
+import AppKit
+import QuartzCore
+import WebKit
+
+/// WebKit can present its last document at the resized view's top left
+/// for a frame or two. Keep that document anchored at its original trailing
+/// and bottom edges until WebKit has painted at the new size. The real view
+/// stays mounted and is resized only once.
+@MainActor
+final class SidebarViewportTransition {
+    private final class FrameView: NSImageView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        private var link: CADisplayLink?
+        private var frames = 0
+        private var completion: (() -> Void)?
+
+        func waitForPresentation(_ completion: @escaping () -> Void) {
+            guard let window else { completion(); return }
+            self.completion = completion
+            let link = window.displayLink(target: self, selector: #selector(tick(_:)))
+            self.link = link
+            link.add(to: .main, forMode: .common)
+        }
+
+        @objc private func tick(_ sender: CADisplayLink) {
+            guard sender === link else { return }
+            // WebKit can acknowledge a resize before AppKit commits the layer
+            // tree. Allow a commit and two display intervals for presentation.
+            frames += 1
+            guard frames >= 3 else { return }
+            let action = completion
+            stop()
+            action?()
+        }
+
+        func stop() {
+            link?.invalidate()
+            link = nil
+            completion = nil
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow !== window { stop() }
+            super.viewWillMove(toWindow: newWindow)
+        }
+    }
+
+    private var operation: UUID?
+    private var cover: FrameView?
+    private var timeout: Task<Void, Never>?
+    private var observation: Task<Void, Never>?
+    private var capturing = false
+    private var pendingResize: (@MainActor () -> Void)?
+    private var pendingSlide: (@MainActor () -> Void)?
+
+    func cancel() {
+        operation = nil
+        pendingResize = nil
+        pendingSlide = nil
+        timeout?.cancel()
+        observation?.cancel()
+        timeout = nil
+        observation = nil
+        cover?.stop()
+        cover?.removeFromSuperview()
+        cover?.image = nil
+        cover = nil
+    }
+
+    private func finish() {
+        let completion = pendingSlide ?? pendingResize
+        cancel()
+        completion?()
+    }
+
+    func change(_ store: BrowserStore, pinned: Bool,
+                resize: @escaping @MainActor () -> Void,
+                slide: (@MainActor () -> Void)? = nil) {
+        cancel()
+        guard !capturing, store.pageEngine == .webKit, store.splitLayout == nil, let id = store.selectedID,
+              let web = store.currentView, let host = web.superview as? EdgeToEdgeWebHost,
+              let window = web.window, window.isVisible, !window.inLiveResize,
+              host.subviews.first === web, host.subviews.dropFirst().allSatisfy(\.isHidden),
+              web.frame == host.bounds, !web.isLoading,
+              web.fullscreenState == .notInFullscreen, !web.isHiddenOrHasHiddenAncestor else {
+            (slide ?? resize)()
+            return
+        }
+        let size = web.bounds.size
+        let scale = window.backingScaleFactor
+        guard size.width >= 1, size.height >= 1, size.width * size.height * scale * scale <= 8_000_000 else {
+            (slide ?? resize)()
+            return
+        }
+        let document = store.documentIdentity(for: web)
+        let presentation = store.presentationIdentity(for: web)
+        let windowFrame = window.frame
+        let token = UUID()
+        operation = token
+        pendingResize = resize
+        pendingSlide = slide
+        let current = { @MainActor [weak store, weak web, weak window, weak host] in
+            guard let store, let web, let window, let host else { return false }
+            return store.sidebarVisible == pinned && store.acceptsNewRuntimeWork && store.splitLayout == nil &&
+                store.selectedID == id && store.currentView === web && web.navigationDelegate === store &&
+                web.window === window && window.isVisible && window.frame == windowFrame &&
+                window.backingScaleFactor == scale && web.superview === host && host.subviews.first === web &&
+                host.subviews.dropFirst().allSatisfy { $0.isHidden || $0 is FrameView } &&
+                !web.isLoading && web.fullscreenState == .notInFullscreen &&
+                store.documentIdentity(for: web) === document && store.presentationIdentity(for: web) === presentation
+        }
+        // A stalled or busy WebContent process must never hold the sidebar open.
+        timeout = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(125))
+            guard !Task.isCancelled, let self, self.operation == token else { return }
+            self.finish()
+        }
+        let config = WKSnapshotConfiguration()
+        config.afterScreenUpdates = false
+        capturing = true
+        web.takeSnapshot(with: config) { [weak self, weak web, weak host] image, _ in
+            guard let self else { return }
+            self.capturing = false
+            guard self.operation == token, let action = self.pendingResize else { return }
+            self.timeout?.cancel()
+            guard let image, let web, let host, current(),
+                  web.bounds.size == size, image.size == size else {
+                self.finish()
+                return
+            }
+            let view = FrameView(frame: host.bounds)
+            view.imageAlignment = .alignBottomRight
+            view.imageScaling = .scaleNone
+            view.autoresizingMask = [.width, .height]
+            view.clipsToBounds = true
+            view.setAccessibilityElement(false)
+            // Keep the old and new left edges from both showing at once.
+            view.wantsLayer = true
+            view.layer?.backgroundColor = web.underPageBackgroundColor.cgColor
+            view.image = image
+            host.addSubview(view, positioned: .above, relativeTo: web)
+            self.cover = view
+            self.pendingResize = nil
+            action()
+            guard self.operation == token else { return }
+            self.timeout = Task { [weak self] in
+                // The normal path ends at the paint callback. Bound the
+                // fallback even if the content process stops responding.
+                try? await Task.sleep(for: .milliseconds(400))
+                if !Task.isCancelled, self?.operation == token { self?.finish() }
+            }
+            self.observation = Task { [weak self, weak web] in
+                var requested = false
+                while !Task.isCancelled, self?.operation == token {
+                    guard let web, current() else { self?.finish(); return }
+                    if !requested, web.bounds.width != size.width {
+                        requested = true
+                        // A tiny after-updates read orders the handoff after the
+                        // resized document. No page pixels are written to disk.
+                        let fence = WKSnapshotConfiguration()
+                        fence.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                        fence.afterScreenUpdates = true
+                        self?.capturing = true
+                        web.takeSnapshot(with: fence) { [weak self] _, _ in
+                            self?.capturing = false
+                            guard self?.operation == token else { return }
+                            self?.cover?.waitForPresentation { [weak self] in
+                                guard self?.operation == token else { return }
+                                self?.finish()
+                            }
+                        }
+                    }
+                    try? await Task.sleep(for: .milliseconds(8))
+                }
+            }
+        }
+    }
+}
