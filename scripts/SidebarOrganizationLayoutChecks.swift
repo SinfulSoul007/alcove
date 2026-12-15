@@ -9,12 +9,113 @@ import BrowserCore
 }
 
 @main struct SidebarOrganizationLayoutChecks {
+    @MainActor private static func checkBadges(_ check: (Bool, String) -> Void) throws {
+        let mark = SiteMonogram(URL(string: "https://www.Example.org/news"))
+        check(mark?.letter == "E" && mark == SiteMonogram(URL(string: "http://example.org/elsewhere")),
+              "Site initials and colors stay consistent across paths, schemes and a www prefix")
+        check(SiteMonogram(URL(string: "file:///example")) == nil && SiteMonogram(URL(string: "about:blank")) == nil,
+              "Local files and blank tabs use system symbols")
+        check(SiteMonogram.colors.allSatisfy { ThemeColor.white.contrast(with: $0) >= 4.5 },
+              "Every site initial has at least 4.5 to 1 contrast")
+        let sites = ["https://example.org", "https://swift.org", "https://developer.apple.com", "https://github.com",
+                     "https://wikipedia.org", "https://news.ycombinator.com", "file:///example", "about:blank"]
+        for large in [false, true] {
+            let side = large ? 25 : 18
+            check(sites.allSatisfy {
+                let badge = ImageRenderer(content: SiteBadge(url: $0, large: large, image: nil)).cgImage
+                return badge?.width == side && badge?.height == side
+            }, "Badges reserve the same \(side)-point square with a letter or a symbol")
+        }
+        guard let output = ProcessInfo.processInfo.environment["ALCOVE_SIDEBAR_SCREENSHOT_DIR"] else { return }
+        let preview = VStack(spacing: 0) {
+            ForEach([SidebarTheme.sage, .midnight]) { theme in
+                VStack(spacing: 14) {
+                    ForEach([true, false], id: \.self) { large in
+                        HStack(spacing: 12) {
+                            ForEach(sites, id: \.self) { url in
+                                SiteBadge(url: url, large: large, image: nil).frame(width: 32)
+                            }
+                        }
+                    }
+                }.padding().foregroundStyle(theme.ink).background(AppearanceTheme(palette: theme.palette).surface)
+            }
+        }
+        let renderer = ImageRenderer(content: preview)
+        renderer.scale = 2
+        if let image = renderer.cgImage {
+            let directory = URL(fileURLWithPath: output)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+                .write(to: directory.appendingPathComponent("site-badges.png"))
+        }
+    }
+
+    @MainActor private static func checkIconLoading(_ store: BrowserStore, id: UUID, web: WKWebView,
+                                                   check: (Bool, String) -> Void) async throws {
+        // Instrument only the fixture page's isolated world. A generated PNG exercises
+        // the real WebKit conversion and the async native callback without a remote site.
+        guard web.url?.host == "127.0.0.1" else {
+            check(false, "The icon fixture uses the local server")
+            return
+        }
+        _ = try await web.evaluateJavaScript("""
+            globalThis.requests = 0;
+            globalThis.fetch = async () => {
+                requests++;
+                const canvas = document.createElement('canvas');
+                canvas.width = canvas.height = 16;
+                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+                return new Response(blob);
+            };
+            true
+            """, contentWorld: .defaultClient)
+        let original = store.appearance
+        defer { store.appearance = original }
+        store.siteIcons.removeValue(forKey: id)
+        store.appearance.showFavicons = false
+        // Give SwiftUI a separate render pass before flipping the setting back.
+        try await Task.sleep(for: .milliseconds(120))
+        store.loadSiteIcon(web)
+        let requests = try await web.evaluateJavaScript("requests", contentWorld: .defaultClient) as? Int
+        check(requests == 0, "Turning off website icons skips Alcove's icon fetch")
+        store.appearance.showFavicons = true
+        for _ in 0..<200 {
+            if store.siteIcons[id] != nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        check(store.siteIcons[id] != nil, "Turning icons back on refreshes the visible tab without reloading it")
+        let previous = store.siteIcons[id]
+        store.webView(web, didStartProvisionalNavigation: nil)
+        check(previous != nil && store.siteIcons[id] === previous, "Provisional navigation preserves the displayed site's icon")
+        store.webView(web, didCommit: nil)
+        check(store.siteIcons[id] == nil, "A committed document never inherits the previous site's icon")
+        store.loadSiteIcon(web)
+        store.invalidateDocumentIdentity(for: web)
+        let started = try await web.evaluateJavaScript("requests", contentWorld: .defaultClient) as? Int
+        try await Task.sleep(for: .milliseconds(200))
+        check((started ?? 0) >= 2 && store.siteIcons[id] == nil, "A late icon from an earlier document at the same URL is ignored")
+    }
+
+    @MainActor private static func checkEdgeVisibility(_ check: (Bool, String) -> Void) {
+        let viewport = CGRect(x: 0, y: 0, width: 220, height: 56)
+        let row = CGRect(x: 8, y: 0, width: 204, height: 34)
+        let opacity = (-34...0).map { SidebarRowVisibility.opacity(row.offsetBy(dx: 0, dy: Double($0)), in: viewport) }
+        check(opacity == opacity.sorted() && opacity.first! < 0.2 && opacity.last == 1 &&
+              SidebarRowVisibility.opacity(row.offsetBy(dx: 0, dy: 22), in: viewport) == 1,
+              "Clipped labels fade continuously and complete rows stay opaque at either edge")
+        check(SidebarRowVisibility.opacity(row, in: CGRect(x: 0, y: 0, width: 220, height: 22)) == 1 &&
+              SidebarRowVisibility.opacity(row.offsetBy(dx: 0, dy: 48), in: viewport) == opacity[8],
+              "The edge treatment is symmetric and keeps a row readable in a short viewport")
+    }
+
     @MainActor static func run() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited);setbuf(stdout,nil)
         var failures = 0
         func check(_ value:Bool,_ name:String) {print("\(value ? "PASS" : "FAIL"): \(name)");if !value {failures += 1}}
         func descendants<T:NSView>(_ root:NSView,_ type:T.Type) -> [T] {(root as? T).map{[$0]} ?? root.subviews.flatMap{descendants($0,type)}}
         func settle() async {for _ in 0..<15 {try? await Task.sleep(for:.milliseconds(10))}}
+        try checkBadges(check)
+        checkEdgeVisibility(check)
         let attachment = EdgeToEdgeWebHost(frame:NSRect(x:0,y:0,width:600,height:400))
         let configuration = WKWebViewConfiguration();configuration.websiteDataStore = .nonPersistent()
         let attached = WKWebView(frame:.zero,configuration:configuration)
@@ -201,13 +302,28 @@ import BrowserCore
                   pins.contentView.bounds.origin == pinOffset && favorites.contentView.bounds.origin == favoriteOffset,
                   "The control reveals the existing selection in Today without moving either saved shelf")
             check(overflowButton("above") == nil, "The return control disappears once the active row is visible")
+            await scroll(today, to: store.appearance.rowHeight * 0.75)
+            check(overflowButton("above") != nil, "An active row with only a clipped edge visible offers a return control")
+            await scroll(today, to: 0)
             if let last = store.sidebarLists.today.last?.id {
                 store.selectAny(last)
+                await settle(); hosting.layoutSubtreeIfNeeded()
+                check(today.contentView.bounds.origin.y > bottom / 2 && overflowButton("below") == nil &&
+                      pins.contentView.bounds.origin == pinOffset && favorites.contentView.bounds.origin == favoriteOffset,
+                      "Choosing a distant Today tab reveals it without scrolling Pinned or Favorites")
                 await scroll(today, to: 0)
                 check(overflowButton("below") != nil, "An unmounted active Today row below the viewport shows the lower control")
+                store.update(last) { $0.title = "Updated title" }
+                await settle(); hosting.layoutSubtreeIfNeeded()
+                check(today.contentView.bounds.origin.y == 0 && overflowButton("below") != nil,
+                      "A page title update preserves a manual scroll away from the current tab")
             }
             if let pinned = store.sidebarLists.saved.tabsByFolder["Projects"]?.last?.id {
                 store.selectAny(pinned)
+                await settle(); hosting.layoutSubtreeIfNeeded()
+                check(pins.contentView.bounds.origin.y > 0 && overflowButton("below") == nil &&
+                      today.contentView.bounds.origin.y == 0 && favorites.contentView.bounds.origin == favoriteOffset,
+                      "Choosing a distant pin reveals it in the folder without moving the other shelves")
                 await scroll(pins, to: 0)
                 let button = overflowButton("below")
                 button?.performClick(nil)
@@ -215,8 +331,8 @@ import BrowserCore
                 check(button != nil && pins.contentView.bounds.origin.y > 0 && store.selectedID == pinned,
                       "The return control reveals the active tab inside an expanded pinned folder")
                 try store.setTabFolderExpanded("Projects", expanded: false, in: store.space.id)
-                // Collapsing can leave the folder header offscreen. Its return control
-                // is valid until that header, rather than the hidden child, is visible.
+                // Finish the focus change before a separate, deliberate manual scroll.
+                await settle(); hosting.layoutSubtreeIfNeeded()
                 await scroll(pins, to: 0)
                 let collapsedReturnAppeared = await waitForLayout { overflowButton("below") != nil }
                 let collapsedReturn = overflowButton("below")
@@ -236,6 +352,9 @@ import BrowserCore
             }
             if let favorite = store.favorites.last?.id {
                 store.selectAny(favorite)
+                await settle(); hosting.layoutSubtreeIfNeeded()
+                check(favorites.contentView.bounds.origin.y > 0 && overflowButton("below") == nil,
+                      "Changing focus to a distant Favorite reveals its grid row")
                 await scroll(favorites, to: 0)
                 let button = overflowButton("below")
                 button?.performClick(nil)
@@ -245,6 +364,10 @@ import BrowserCore
             }
             store.selectAny(descendant.id)
             try store.setTabFolderExpanded(nestedFolder, expanded: false, in: store.space.id)
+            await settle(); hosting.layoutSubtreeIfNeeded()
+            check(overflowButton("below") == nil && overflowButton("above") == nil &&
+                  store.space.collapsedFolders?.contains(nestedFolder) == true && store.focusedID == descendant.id,
+                  "A selected hidden pin reveals the closed subfolder without expanding it")
             await scroll(pins, to: 0)
             let childReturn = overflowButton("below")
             childReturn?.performClick(nil)
@@ -254,6 +377,7 @@ import BrowserCore
                   "The return control reveals the collapsed child without opening it or changing the active tab")
             try capture("active-tab-in-collapsed-subfolder")
             try store.setTabFolderExpanded("Projects", expanded: false, in: store.space.id)
+            await settle(); hosting.layoutSubtreeIfNeeded()
             await scroll(pins, to: 0)
             let parentReturn = overflowButton("below")
             parentReturn?.performClick(nil)
@@ -315,6 +439,7 @@ import BrowserCore
             var visible = !added.isHiddenOrHasHiddenAncestor,ancestor:NSView? = added
             while let current = ancestor {visible = visible && current.alphaValue > 0.99 && (current.layer?.opacity ?? 1) > 0.99;ancestor = current.superview}
             check(visible,"New command tab \(index + 1) finishes its native visibility transition")
+            if index == 1 { try await checkIconLoading(store, id: id, web: added, check: check) }
             if added.window !== window || frame.height <= 200 {print("DYNAMIC FRAME",frame,"HOST",added.superview?.bounds as Any)}
         }
         do {

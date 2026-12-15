@@ -164,7 +164,9 @@ extension BrowserStore {
         try performPeekPromotion(preparePeekPromotion(in: context, to: destination), allowProfileChange: allowProfileChange)
     }
     func loadSiteIcon(_ web: WKWebView) {
-        guard let id = views.first(where: { $0.value === web })?.key, let url = web.url, ["http", "https"].contains(url.scheme ?? "") else { return }
+        guard !isShuttingDown, appearance.showFavicons,
+              let id = views.first(where: { $0.value === web })?.key, let url = web.url, ["http", "https"].contains(url.scheme ?? "") else { return }
+        let document = documentIdentity(for: web)
         // Rasterize within WebKit's process, using only same-origin icon URLs.
         // The result is bounded PNG data and stays in this window's memory.
         web.callAsyncJavaScript("""
@@ -187,7 +189,8 @@ extension BrowserStore {
                 return canvas.toDataURL('image/png');
             } catch (_) { return null; }
             """, arguments: [:], in: nil, in: .defaultClient) { [weak self, weak web] result in
-                guard let self, let web, web.url == url, self.views[id] === web,
+                guard let self, let web, !self.isShuttingDown, self.appearance.showFavicons,
+                      self.views[id] === web, web.url == url, self.documentIdentity(for: web) === document,
                       case .success(let value) = result, let dataURL = value as? String, dataURL.count < 32768,
                       dataURL.hasPrefix("data:image/png;base64,"), let data = Data(base64Encoded: String(dataURL.dropFirst(22))), let image = NSImage(data: data) else { return }
                 self.siteIcons[id] = image

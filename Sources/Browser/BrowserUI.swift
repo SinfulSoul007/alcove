@@ -460,6 +460,12 @@ struct BrowserUI: View {
                 if !compact, windowID != nil, store.windowSidebarWidth == nil { store.windowSidebarWidth = initialSidebarWidth }
             }
             .onChange(of: floatingAllowed) { _, value in reveal.setEnabled(value) }
+            .onChange(of: store.appearance.showFavicons) { _, enabled in
+                guard enabled else { return }
+                for id in store.visiblePaneIDs where store.siteIcons[id] == nil {
+                    if let web = store.views[id], !web.isLoading { store.loadSiteIcon(web) }
+                }
+            }
             .onChange(of: store.sidebarVisible) { _, pinned in
                 let animated = !compact && !managerShown && !sidebarInteractionBlocked && resize.temporaryWidth == nil
                 resize.cancel()
@@ -631,22 +637,6 @@ struct BrowserUI: View {
         }
 #endif
         return pane
-    }
-}
-
-struct SiteBadge: View {
-    let url: String
-    var large = false
-    var image: NSImage?
-    var body: some View {
-        let host = URL(string: url)?.host?.replacingOccurrences(of: "www.", with: "") ?? ""
-        let letter = host.isEmpty ? "✦" : String(host.prefix(1)).uppercased()
-        let hue = Double(host.utf8.reduce(0) { ($0 + Int($1)) % 360 }) / 360
-        Group {
-            if EaselRoute.parse(url) != nil { Image(systemName: "square.stack.3d.up").font(.system(size: large ? 18 : 13, weight: .medium)) }
-            else if let image { Image(nsImage: image).resizable().scaledToFit() }
-            else { Text(letter).font(.system(size: large ? 15 : 10, weight: .bold, design: .rounded)).foregroundStyle(.primary).background(Color(hue: hue, saturation: 0.5, brightness: 0.8).opacity(0.16), in: RoundedRectangle(cornerRadius: large ? 7 : 5)) }
-        }.frame(width: large ? 25 : 18, height: large ? 25 : 18)
     }
 }
 
