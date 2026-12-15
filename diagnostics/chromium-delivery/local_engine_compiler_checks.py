@@ -37,7 +37,7 @@ class LocalEngineCompilerChecks(unittest.TestCase):
         self.assertEqual(result, 78)
         self.assertFalse(absent.exists())
 
-    def test_xcode_27_2_requires_its_actual_sdk_and_exact_build(self):
+    def test_xcode_27_requires_its_actual_sdk_and_exact_build(self):
         readiness = self.driver.READINESS
         developer = self.root / 'Xcode.app/Contents/Developer'
         developer.mkdir(parents=True)
@@ -73,6 +73,14 @@ class LocalEngineCompilerChecks(unittest.TestCase):
             self.assertEqual(report['reasons'], [])
             self.assertEqual(report['status'], 'ready-for-owned-metal-compile-and-link')
             self.assertFalse(report['metalCompileVerified'])
+            xcode, build = '27.3', '27C47'
+            self.assertTrue(readiness.inspect(self.root, developer, minimum_free=0)['reasons'])
+            available_sdk = '27.3'
+            selected_path = sdk_base / 'MacOSX27.3.sdk'
+            selected_path.mkdir()
+            (selected_path / 'SDKSettings.json').write_text('{"CanonicalName":"macosx27.3"}')
+            self.assertEqual(readiness.inspect(self.root, developer, minimum_free=0)['reasons'], [])
+            xcode, available_sdk, selected_path = '27.2', '27.2', sdk
             build = '27B48'
             self.assertTrue(readiness.inspect(self.root, developer, minimum_free=0)['reasons'])
             build = '27B52'

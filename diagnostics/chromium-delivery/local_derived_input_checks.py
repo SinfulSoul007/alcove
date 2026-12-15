@@ -204,17 +204,17 @@ class LocalDerivedInputChecks(unittest.TestCase):
         with self.local.verified_inputs(self.bundle, approval, inspect_macho=False) as result:
             return result.report
 
-    def use_xcode_27_2(self):
-        xcode = 'Xcode 27.2\nBuild version 27B52'
+    def use_xcode_27(self, version='27.2', build='27B52'):
+        xcode = f'Xcode {version}\nBuild version {build}'
         developer = '/Applications/Xcode.app/Contents/Developer'
-        sdk = developer + '/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk'
+        sdk = developer + f'/Platforms/MacOSX.platform/Developer/SDKs/MacOSX{version}.sdk'
         self.toolchain.update(xcode=xcode, developer=developer, sdkPath=sdk)
         for name, tool in self.toolchain['tools'].items():
             tool['path'] = tool['path'].replace(SDK, sdk).replace(DEV, developer)
         self.runtime['selectedXcode']['stdout'] = xcode
-        self.runtime['selectedSDK']['stdout'] = '27.2'
+        self.runtime['selectedSDK']['stdout'] = version
         self.runtime['selectedSDKPath']['stdout'] = sdk
-        self.runtime['selectedSDKCanonicalName'] = 'macosx27.2'
+        self.runtime['selectedSDKCanonicalName'] = 'macosx' + version
         self.runtime['requestedDeveloperDirectory'] = developer
         self.prepared['xcodeSelection']['systemDeveloperDirectory'] = developer
         return xcode
@@ -289,8 +289,16 @@ class LocalDerivedInputChecks(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.local.read_approval(self.manifest_path,pin(raw)['sha256'])
 
+    def test_xcode_27_3_receipt_rejects_mixed_point_releases(self):
+        self.use_xcode_27('27.3', '27C47')
+        self.write_receipts()
+        self.assertEqual(self.consume(self.proposed())['localCompiler']['sdkVersion'], '27.3')
+        self.write_receipts(lambda rows,_: rows['compiled']['runtime']['selectedSDK'].update(stdout='27.2'))
+        with self.assertRaisesRegex(ValueError, 'toolchain'):
+            self.consume(self.proposed())
+
     def test_xcode_27_2_local_receipt_requires_same_sdk_in_all_phases(self):
-        self.use_xcode_27_2()
+        self.use_xcode_27()
         self.write_receipts()
         report = self.consume(self.proposed())
         self.assertEqual(report['localCompiler']['sdkVersion'], '27.2')
@@ -308,7 +316,7 @@ class LocalDerivedInputChecks(unittest.TestCase):
             self.consume(self.proposed())
 
     def test_xcode_27_2_local_packaging_requires_exact_sdk_and_effective_compiler(self):
-        xcode = self.use_xcode_27_2()
+        xcode = self.use_xcode_27()
         sdk = self.root / 'sdk'
         exact = b'{"CanonicalName":"macosx27.2"}'
         self.write(sdk / 'SDKSettings.json', exact)

@@ -17,7 +17,7 @@ python3 scripts/build-local-derived-engine.py prepare --workspace /absolute/buil
 
 The driver uses the same source acquisition, patches, locked dependency and CIPD resolution, decoded PGO validation, GN configuration and framework link checks as the hosted build. The prepared receipt identifies the compiler inputs, including the exact output arguments. The 4 GiB free-space reserve applies throughout compilation and packaging.
 
-The local compiler also accepts full Xcode 27.2 build 27B52 with its own macOS SDK 27.2 on macOS 26.6 or later. For the App Store installation, pass `--developer-dir /Applications/Xcode.app/Contents/Developer` to each local compiler phase. The framework and consuming app must use the same recorded Xcode and SDK settings. The existing Xcode 26.5 profile and hosted checks retain their original requirements. Both local profiles require the real Metal compile and link before source acquisition.
+On macOS 26.6 or later the local compiler also accepts Xcode 27.2 build 27B52 with SDK 27.2 and Xcode 27.3 build 27C47 with SDK 27.3. For an App Store installation, pass `--developer-dir /Applications/Xcode.app/Contents/Developer` to each local compiler phase. Keep the same Xcode build and its own SDK for the framework and consuming app. Hosted checks still use 26.5. Every local build verifies a Metal compile and link before fetching sources.
 
 ## Compile and keep the outputs
 
@@ -46,7 +46,7 @@ python3 scripts/verify-local-derived-chromium-inputs.py \
   --write-local-approval
 ```
 
-After reviewing the approval and its SHA-256, use the exact digest for the app packager. Keep the producer commit available to the local Git checkout. Set `DEVELOPER_DIR` for the installed full Xcode 26.5 used to package the app.
+After reviewing the approval and its SHA-256, use the exact digest for the app packager. Keep the producer commit available to the local Git checkout. Set `DEVELOPER_DIR` to the full Xcode used by the local compiler. For `--sdk`, use the path printed by `xcrun --sdk macosx --show-sdk-path` under that same selection. The example below uses 26.5.
 
 ```sh
 python3 scripts/prepare-derived-chromium-preview.py --local-producer \

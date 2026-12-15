@@ -16,7 +16,9 @@ XCODE_VERSION = "Xcode 26.5\nBuild version 17F42"
 XCODE_PROFILES = {
     XCODE_VERSION: ("26.5", 0),
     "Xcode 27.2\nBuild version 27B52": ("27.2", 6),
+    "Xcode 27.3\nBuild version 27C47": ("27.3", 6),
 }
+XCODE_CHOICES = ", ".join(key.replace("\nBuild version ", " (") + ")" for key in XCODE_PROFILES)
 DEFAULT_DEVELOPER_DIR = Path("/Applications/Xcode_26.5.app/Contents/Developer")
 SYSTEM_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
 
@@ -89,7 +91,7 @@ def inspect(workspace, developer, minimum_free=64 * GIB):
     if report["freeBytes"] < minimum_free:
         reasons.append("The proposed build volume is below the required free-space budget.")
     if not full_xcode:
-        reasons.append("Select a full Apple Xcode 26.5 (17F42) or 27.2 (27B52) and its Metal Toolchain.")
+        reasons.append(f"Select a full Apple Xcode with its Metal Toolchain. Supported builds: {XCODE_CHOICES}.")
     else:
         report["selectedXcode"] = observe("/usr/bin/xcodebuild", "-version", developer=developer)
         for name, argument in (("selectedSDK", "--show-sdk-version"), ("selectedSDKPath", "--show-sdk-path")):
@@ -98,7 +100,7 @@ def inspect(workspace, developer, minimum_free=64 * GIB):
         sdk_base = developer / "Platforms/MacOSX.platform/Developer/SDKs"
         profile = XCODE_PROFILES.get(report["selectedXcode"]["stdout"])
         if report["selectedXcode"]["exit"] != 0 or profile is None:
-            reasons.append("Require exact Xcode 26.5 (17F42) or 27.2 (27B52).")
+            reasons.append(f"Require an exact Xcode build from: {XCODE_CHOICES}.")
         else:
             sdk_version, minimum_minor = profile
             if minimum_minor and not macos_26_at_least(operating_system["stdout"], minimum_minor):
