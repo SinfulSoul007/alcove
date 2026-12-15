@@ -169,7 +169,8 @@ struct SidebarSavedTabs: View {
                         Text("Pinned").font(.system(size: 11, weight: showsSelection ? .bold : .semibold))
                         Spacer(minLength: 0)
                         if showsSelection { activeTabDot }
-                    }.opacity(showsSelection ? 1 : 0.65).frame(height: 26).contentShape(Rectangle())
+                    }.foregroundStyle(showsSelection ? theme.ink : theme.secondaryInk)
+                        .frame(height: 26).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Pinned")
                     .accessibilityValue(disclosureValue(expanded: !collapsed, showsSelection: showsSelection))
                     .help(collapsed ? "Expand Pinned" : "Collapse Pinned")
@@ -202,14 +203,14 @@ struct SidebarSavedTabs: View {
                             .sidebarTabScrollTarget(row.id)
                     case .emptyFolder(let folder):
                         Text("Drop tabs here").font(.system(size: 11))
-                            .foregroundStyle(theme.ink.opacity(0.4)).frame(maxWidth: .infinity, alignment: .leading)
+                            .foregroundStyle(theme.secondaryInk).frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.leading, indentation(folder.depth + 1) + 12).frame(height: 21)
                             .onDrop(of: SidebarTabDrag.dropTypes, delegate: TabDrop(store: store, section: .pinned, folder: folder.name))
                     }
                 }
                 if empty {
-                    Text("Drag tabs here to keep them").font(.system(size: 11))
-                        .foregroundStyle(theme.ink.opacity(0.35)).padding(.horizontal, 10)
+                    Text("Drop tabs here to pin").font(.system(size: 11))
+                        .foregroundStyle(theme.secondaryInk).padding(.horizontal, 10)
                         .frame(maxWidth: .infinity, alignment: .leading).frame(height: height)
                 } else {
                     Color.clear.frame(height: 8).contentShape(Rectangle())
@@ -249,10 +250,14 @@ struct SidebarSavedTabs: View {
             HStack(spacing: 6) {
                 Image(systemName: folder.expanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 8, weight: .semibold)).frame(width: 9)
-                    .foregroundStyle(theme.ink.opacity(0.55)).accessibilityHidden(true)
-                Label(name, systemImage: "folder.fill")
+                    .foregroundStyle(theme.secondaryInk).accessibilityHidden(true)
+                Label {
+                    Text(name).foregroundStyle(theme.ink)
+                } icon: {
+                    Image(systemName: "folder.fill").foregroundStyle(theme.accent)
+                }
                     .font(.system(size: 12 * appearance.textScale, weight: showsSelection ? .semibold : .medium))
-                    .foregroundStyle(theme.accent).lineLimit(1)
+                    .lineLimit(1)
                 if showsSelection {
                     Spacer(minLength: 2)
                     activeTabDot

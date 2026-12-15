@@ -39,11 +39,13 @@ struct AppearanceTheme {
     let palette: CustomTheme
     private let display: CustomTheme
     let foreground: ThemeColor
+    let secondaryInk: Color
     init(palette: CustomTheme) {
         self.palette = palette
         let resolved = palette.resolvedForDisplay
         display = resolved
         foreground = ThemeColor.readableForeground(over: palette.useGradient ? [resolved.background, resolved.secondary] : [resolved.background])
+        secondaryInk = foreground.color.opacity(resolved.secondaryLabelOpacity(for: foreground))
     }
     var isDark: Bool { foreground == .white }
     var ink: Color { foreground.color.opacity(isDark ? 0.90 : 0.88) }

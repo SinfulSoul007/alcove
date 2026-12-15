@@ -57,6 +57,30 @@ let surfaceSamples = (0...100).flatMap { step in
 check(surfaceSamples.allSatisfy { foregroundWithGrain.contrast(with: $0) >= 7 &&
       mutedDisplay.accent.contrast(with: $0) >= 3 },
       "Text and folder accents stay readable between stops with the strongest grain")
+let light = CustomTheme(background: .init(0.79, 0.86, 0.82), secondary: .init(0.89, 0.91, 0.78), accent: .black)
+let dark = CustomTheme(background: .init(0.06, 0.15, 0.23), secondary: .init(0.07, 0.27, 0.30), accent: .white)
+func minimumLabelContrast(_ palette: CustomTheme, fixedOpacity: Double? = nil) -> Double {
+    let resolved = palette.resolvedForDisplay
+    let end = resolved.useGradient ? resolved.secondary : resolved.background
+    let text = ThemeColor.readableForeground(over: [resolved.background, end])
+    let alpha = fixedOpacity ?? resolved.secondaryLabelOpacity(for: text)
+    var minimum = 21.0
+    for step in 0...100 {
+        let stop = resolved.background.mixed(with: end, fraction: Double(step) / 100)
+        for grain in [ThemeColor.black, ThemeColor.white] {
+            let surface = stop.mixed(with: grain, fraction: resolved.grainOpacity)
+            minimum = min(minimum, surface.contrast(with: surface.mixed(with: text, fraction: alpha)))
+        }
+    }
+    return minimum
+}
+check(minimumLabelContrast(light, fixedOpacity: 0.88 * 0.35) < 4.5,
+      "The previous nested opacities expose a low-contrast empty Pinned shelf on Sage")
+check([light, dark, extremes, originalTheme, muted].allSatisfy { minimumLabelContrast($0) >= 4.5 },
+      "Composited section headers and folder hints stay readable on both light and dark textured gradients")
+check(light.resolvedForDisplay.secondaryLabelOpacity(for: .black) < 0.88 &&
+      dark.resolvedForDisplay.secondaryLabelOpacity(for: .white) < 0.90,
+      "Muted labels preserve hierarchy when the surface has enough contrast")
 var malformed = muted
 malformed.intensity = -.infinity
 malformed.grain = 2

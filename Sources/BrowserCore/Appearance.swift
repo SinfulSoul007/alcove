@@ -58,6 +58,28 @@ public struct CustomTheme: Codable, Equatable, Sendable {
     }
     public var grainOpacity: Double { grainValue * 0.08 }
 
+    private var surfaceSamples: [ThemeColor] {
+        let colors = (0...16).map {
+            background.mixed(with: useGradient ? secondary : background, fraction: Double($0) / 16)
+        }
+        let grain = grainOpacity
+        guard grain > 0 else { return colors }
+        return colors.flatMap { [$0.mixed(with: .black, fraction: grain), $0.mixed(with: .white, fraction: grain)] }
+    }
+
+    /// Use on the resolved palette. Measure the composited label rather than
+    /// the opaque foreground, including both extremes of the texture.
+    public func secondaryLabelOpacity(for foreground: ThemeColor) -> Double {
+        let samples = surfaceSamples
+        for step in 12..<20 {
+            let opacity = Double(step) / 20
+            if samples.allSatisfy({ $0.contrast(with: $0.mixed(with: foreground, fraction: opacity)) >= 4.6 }) {
+                return opacity
+            }
+        }
+        return 1
+    }
+
     /// Retain the user's colors in storage while keeping text and accents legible on screen.
     public var resolvedForDisplay: CustomTheme {
         let start = background.withSaturation(intensityValue)
@@ -65,21 +87,13 @@ public struct CustomTheme: Codable, Equatable, Sendable {
         var resolved = self
         let foreground = ThemeColor.readableForeground(over: useGradient ? [start, end] : [start])
         let shade: ThemeColor = foreground == .white ? .black : .white
-        func samples(_ palette: CustomTheme) -> [ThemeColor] {
-            let colors = (0...16).map {
-                palette.background.mixed(with: palette.useGradient ? palette.secondary : palette.background, fraction: Double($0) / 16)
-            }
-            let grain = palette.grainOpacity
-            guard grain > 0 else { return colors }
-            return colors.flatMap { [$0.mixed(with: .black, fraction: grain), $0.mixed(with: .white, fraction: grain)] }
-        }
         for step in 0...20 {
             let amount = Double(step) / 20
             resolved.background = start.mixed(with: shade, fraction: amount)
             resolved.secondary = end.mixed(with: shade, fraction: amount)
-            if samples(resolved).allSatisfy({ foreground.contrast(with: $0) >= 7 }) { break }
+            if resolved.surfaceSamples.allSatisfy({ foreground.contrast(with: $0) >= 7 }) { break }
         }
-        let backgrounds = samples(resolved)
+        let backgrounds = resolved.surfaceSamples
         for step in 0...20 {
             resolved.accent = accent.mixed(with: foreground, fraction: Double(step) / 20)
             if backgrounds.allSatisfy({ resolved.accent.contrast(with: $0) >= 3 }) { break }

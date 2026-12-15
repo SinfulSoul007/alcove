@@ -149,7 +149,8 @@ struct BrowserSidebar: View {
                     }.frame(height: favoritesHeight).accessibilityLabel("Favorites").padding(.horizontal, 8).padding(.bottom, 8).onDrop(of: SidebarTabDrag.dropTypes, delegate: TabDrop(store: store, section: .favorites))
                 }
                 HStack {
-                    Text(store.space.name.isEmpty ? "Space" : store.space.name).font(.system(size: 12, weight: .semibold)).opacity(0.5)
+                    Text(store.space.name.isEmpty ? "Space" : store.space.name)
+                        .font(.system(size: 12, weight: .semibold)).lineLimit(1).foregroundStyle(theme.ink)
                     Spacer()
                     Menu {
                         Button("Manage Spaces…") { store.showSpacesManager() }
@@ -170,14 +171,16 @@ struct BrowserSidebar: View {
                                  height: pinnedHeight, layout: lists.saved, collapsed: pinnedCollapsed)
                 Rectangle().fill(theme.ink.opacity(0.12)).frame(height: 1).padding(.horizontal, 18).padding(.vertical, 6)
                 HStack {
-                    Text("Today").font(.system(size: 11, weight: .semibold)).opacity(0.5)
+                    Text("Today").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.secondaryInk)
                     Spacer(minLength: 4)
                     if !today.isEmpty {
                         Button("Clear") { store.clearTodayTabs() }
-                            .font(.system(size: 10)).buttonStyle(.plain).opacity(0.4)
+                            .font(.system(size: 11)).buttonStyle(.plain).foregroundStyle(theme.secondaryInk)
                             .disabled(store.clearingToday).help("Close inactive Today tabs")
                     }
-                    Button { store.showCommand(new: true) } label: { Label("New Tab", systemImage: "plus").font(.system(size: 12)).opacity(0.5) }.buttonStyle(.plain)
+                    Button { store.showCommand(new: true) } label: {
+                        Label("New Tab", systemImage: "plus").font(.system(size: 12, weight: .medium))
+                    }.buttonStyle(.plain).help("New Tab (⌘T)")
                 }.padding(.horizontal, 18).frame(height: 32).onDrop(of: SidebarTabDrag.dropTypes, delegate: TabDrop(store: store, section: .today))
                 SidebarTabScrollView(positions: lists.todayPositions, focusedTab: store.focusedID, theme: theme, motion: motion) {
                     LazyVStack(alignment: .leading, spacing: 3) {
@@ -223,11 +226,19 @@ struct BrowserSidebar: View {
                 Spacer(minLength: 0)
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 5) {
                             ForEach(Array(store.session.spaces.enumerated()), id: \.element.id) { index, space in
                                 Button { store.selectSpace(space.id) } label: {
-                                    Image(systemName: space.icon ?? SpaceSymbol.defaultName(at:index)).font(.system(size: 11)).opacity(store.session.selectedSpace == space.id ? 1 : 0.3).frame(width: 19, height: 26)
+                                    let selected = store.session.selectedSpace == space.id
+                                    Image(systemName: space.icon ?? SpaceSymbol.defaultName(at:index))
+                                        .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                        .foregroundStyle(selected ? theme.ink : theme.secondaryInk)
+                                        .frame(width: 24, height: 24)
+                                        .background(selected ? theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+                                        .contentShape(Rectangle())
                                 }.buttonStyle(.plain).help(store.isPrivate ? space.name : "\(space.name) · \(store.profiles.first(where: { $0.id == space.effectiveProfileID })?.name ?? "Profile")").id(space.id)
+                                    .accessibilityLabel(space.name)
+                                    .accessibilityAddTraits(store.session.selectedSpace == space.id ? .isSelected : [])
                                     .onDrag { NSItemProvider(object:("alcove-space:" + space.id.uuidString) as NSString) }
                                     .onDrop(of: SidebarTabDrag.dropTypes, delegate: SpaceDrop(store:store,target:space.id))
                                     .contextMenu { SpaceActionItems(store:store,spaceID:space.id) }
