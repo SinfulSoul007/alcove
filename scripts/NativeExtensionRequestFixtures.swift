@@ -19,6 +19,8 @@ import BrowserCore
     var onPrepareExecute:(@MainActor()->Void)?,onExecute:(@MainActor()->Void)?
     var createdURLs:[String]=[],lifetimes:[BrowserNativeExtensionAuthority.Current]=[]
     var sidePanels:[(String,Bool?)]=[],sidePanelResult=true
+    var listing: ExtensionStoreLocation?
+    var reviews: [ExtensionStoreLocation] = []
     lazy var requests:BrowserNativeExtensionRequests=BrowserNativeExtensionRequests(isReady:{true},isDelivering:{[weak self] in self?.delivering==true},isProvider:{[weak self] store in store.nativeExtensionControls === self?.requests},
         source:{[weak self] store,_ in guard let self,self.sourceAvailable else{return nil};return self.sources[ObjectIdentifier(store)]},
         popupSource:{[weak self] page,anchorForStore in
@@ -59,6 +61,9 @@ import BrowserCore
             return BrowserNativeExtensionHostedView(show:{[weak self] _ in guard let self,handoff() else{return false};self.shows+=1;return true},dismiss:{},retire:{[weak self] in self?.retires+=1})
         },sidePanel:{[weak self] id,open in
             guard let self else{return false};self.sidePanels.append((id,open));return self.sidePanelResult
+        },listingReview:{ [weak self] catalog in
+            guard let self, let listing = self.listing else { return nil }
+            return (listing, { [weak self] in self?.reviews.append(listing) })
         })
         sources[ObjectIdentifier(store)]=BrowserNativeExtensionSource(window:window,anchor:anchor,store:store,locate:{[weak self] in self?.canResolve==true ? authority:nil},cacheCurrent:{[weak self] in self?.valid==true})
         shortcutSources[ObjectIdentifier(store)]=BrowserNativeExtensionSource(window:window,anchor:shortcutAnchor,store:store,locate:{[weak self] in self?.canResolve==true ? authority:nil},cacheCurrent:{[weak self] in self?.valid==true})

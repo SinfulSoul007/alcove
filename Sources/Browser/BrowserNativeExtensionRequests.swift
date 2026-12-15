@@ -19,14 +19,15 @@ import BrowserCore
     let execute:@MainActor(String,@escaping Current)->String?
     let create:@MainActor(String,String,@escaping Current,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?
     let sidePanel:(@MainActor(String,Bool?)->Bool)?
-    let listingReview: @MainActor (EngineExtensionCatalog) -> (@MainActor () -> Void)?
+    typealias Review = (listing: ExtensionStoreLocation, action: @MainActor () -> Void)
+    let listingReview: @MainActor (EngineExtensionCatalog) -> Review?
     init(isCurrent:@escaping Current,cacheCurrent:@escaping Current,observe:@escaping @MainActor(@escaping CurrentChange)->Cancel,
          catalog:@escaping @MainActor(@escaping Current,@escaping Completion)->Cancel,
          states:@escaping @MainActor([String],@escaping Current)->[String:EngineExtensionActionState]?,
          execute:@escaping @MainActor(String,@escaping Current)->String?,
          create:@escaping @MainActor(String,String,@escaping Current,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?,
          sidePanel:(@MainActor(String,Bool?)->Bool)?=nil,
-         listingReview: @escaping @MainActor (EngineExtensionCatalog) -> (@MainActor () -> Void)? = { _ in nil }) {
+         listingReview: @escaping @MainActor (EngineExtensionCatalog) -> Review? = { _ in nil }) {
         self.listingReview = listingReview
         self.isCurrent=isCurrent;self.cacheCurrent=cacheCurrent;self.observe=observe;self.catalog=catalog;self.states=states;self.execute=execute;self.create=create;self.sidePanel=sidePanel
     }
@@ -51,7 +52,10 @@ import BrowserCore
         weak var anchor:NSView?,store:BrowserStore?
         init(anchor:NSView,store:BrowserStore){self.anchor=anchor;self.store=store}
     }
-    private enum Request {case menu,popup(String,ContinuousClock.Instant),shortcut(String,ContinuousClock.Instant)}
+    private enum Request {
+        case menu, popup(String, ContinuousClock.Instant), shortcut(String, ContinuousClock.Instant)
+        case review(ExtensionStoreLocation, ContinuousClock.Instant)
+    }
     @MainActor private final class Entry {
         let source:BrowserNativeExtensionSource,request:Request
         let manager:BrowserNativeExtensionManagerAction?
@@ -61,10 +65,17 @@ import BrowserCore
         var deadline:EngineExtensionPopupDeadline?,timer:BrowserNativeExtensionAuthority.Cancel?
         var departureObservations:[any NSObjectProtocol]=[]
         var loading:NSProgressIndicator?
+        var showsProgress: Bool {
+            switch request {
+            case .menu, .review: return true
+            case .popup, .shortcut: return false
+            }
+        }
         var menu:NSMenu?,session:EngineExtensionViewSession<BrowserNativeExtensionHostedView>?
         init(source:BrowserNativeExtensionSource,request:Request,manager:BrowserNativeExtensionManagerAction?){self.source=source;self.request=request;self.manager=manager
             switch request {
-            case .popup(_,let started),.shortcut(_,let started):deadline=EngineExtensionPopupDeadline(startedAt:started)
+            case .popup(_,let started),.shortcut(_,let started),.review(_,let started):
+                deadline=EngineExtensionPopupDeadline(startedAt:started)
             case .menu:break
             }
         }
@@ -132,6 +143,15 @@ import BrowserCore
               !stopped,isReady(),queued.count<64 else{return nil}
         return (id,source)
     }
+    func reviewListing(_ listing: ExtensionStoreLocation, store: BrowserStore) -> Bool {
+        guard !stopped, !isDelivering(), isReady(), store.pageEngine == .chromium,
+              !store.isPrivate, store.acceptsNewRuntimeWork, isProvider(store),
+              EngineExtensionStoreListing.permitsPackage(listing),
+              let anchor = anchor(for: store), let window = anchor.window, isForeground(window),
+              window.attachedSheet == nil, let captured = source(store, anchor),
+              captured.anchor === anchor, captured.window === window, captured.store === store else { return false }
+        return enqueue(source: captured, request: .review(listing, now()))
+    }
     func open(from anchor:NSView,store:BrowserStore){
         guard !stopped,!isDelivering(),self.anchor(for:store) === anchor,let window=anchor.window else{return}
         if let old=entries[ObjectIdentifier(window)],old.source.anchor === anchor,old.loading != nil{
@@ -153,9 +173,9 @@ import BrowserCore
         if let old=entries[source.windowID]{invalidate(old)}
         let entry=Entry(source:source,request:request,manager:manager),token=UUID()
         entries[source.windowID]=entry;queued.insert(token)
-        watchShortcutDeparture(entry)
+        watchDeparture(entry)
         if case .popup=entry.request{pendingPopup=entry}
-        if case .menu=entry.request,buttonCurrent(entry),let anchor=entry.source.anchor{
+        if entry.showsProgress,buttonCurrent(entry),let anchor=entry.source.anchor{
             let spinner=NSProgressIndicator(frame:NSRect(x:max(0,anchor.bounds.maxX-16),y:anchor.bounds.midY-6,width:12,height:12))
             spinner.style = .spinning;spinner.controlSize = .small;spinner.isDisplayedWhenStopped=false
             spinner.autoresizingMask=[.minXMargin,.minYMargin,.maxYMargin]
@@ -168,10 +188,14 @@ import BrowserCore
         }
         return true
     }
-    /// Record departure while a key action is queued or waiting for its catalog.
+    /// Record departure while an explicit action is queued or waiting for its catalog.
     /// Observing these notifications needs only the original stored window.
-    private func watchShortcutDeparture(_ entry:Entry){
-        guard case .shortcut=entry.request,let window=entry.source.window else{return}
+    private func watchDeparture(_ entry:Entry){
+        switch entry.request {
+        case .shortcut, .review: break
+        case .popup, .menu: return
+        }
+        guard let window=entry.source.window else{return}
         let departed:@Sendable(Notification)->Void = {[weak self,weak entry] _ in
             MainActor.assumeIsolated{guard let self,let entry else{return};self.invalidate(entry)}
         }
@@ -230,6 +254,9 @@ import BrowserCore
     }
     private func unavailable(_ entry:Entry){
         Self.finishLoading(entry)
+        if case .review = entry.request, buttonCurrent(entry, foreground: true) {
+            entry.source.store?.message = "Couldn’t check installed extensions. Try again."
+        }
         guard case .menu=entry.request,let anchor=entry.source.anchor else{invalidate(entry);return}
         let managerAllowed=managerCurrent(entry,foreground:true)
         guard managerAllowed || buttonCurrent(entry,foreground:true) else{invalidate(entry);return}
@@ -264,7 +291,7 @@ import BrowserCore
             Self.finishLoading(entry);entry.cancel=nil
             switch result {
             case .failure:
-                if case .menu=entry.request{self.unavailable(entry)}else{self.invalidate(entry)}
+                self.unavailable(entry)
             case .success(let catalog):self.loaded(catalog,entry:entry)
             }
         }
@@ -282,16 +309,27 @@ import BrowserCore
         switch entry.request {
         case .menu:
             guard let states=states(enabled,entry:entry) else{unavailable(entry);return}
-            let review = entry.target?.listingReview(catalog).map { action in
+            let review = entry.target?.listingReview(catalog).map { review in
                 { @MainActor [weak self, weak entry] in
                     guard let self, let entry, self.actionHandoff(entry) else { return }
-                    action()
+                    review.action()
                 }
             }
             let menu=BrowserNativeExtensionMenu.make(catalog:catalog,states:states,isCurrent:{[weak self,weak entry] in
                 guard let self,let entry else{return false};return self.current(entry)
             },perform:{[weak self,weak entry] id in guard let self,let entry else{return};self.perform(id,entry:entry)},manage:managerAction(entry),managerIsCurrent:{[weak self,weak entry] in guard let self,let entry else{return false};return self.managerCurrent(entry)},reviewListing:review)
             present(menu,entry:entry)
+        case .review(let expected, _):
+            defer { invalidate(entry) }
+            if catalog.entries.contains(where: { $0.id == expected.id }) {
+                if foreground(entry) {
+                    entry.source.store?.message = "Already installed. Open Manage Extensions to change its settings."
+                }
+                return
+            }
+            guard let review = entry.target?.listingReview(catalog), review.listing == expected,
+                  actionHandoff(entry) else { return }
+            review.action()
         case .shortcut(let id,_):
             guard enabled.contains(id) else{invalidate(entry);return}
             perform(id,entry:entry)

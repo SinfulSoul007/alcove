@@ -11,10 +11,35 @@ import BrowserCore
     func cancel(from anchor:NSView)
     func manage(from window:NSWindow,store:BrowserStore,profileID:UUID)->Bool
     func canManagePrivateExtensions(in store:BrowserStore)->Bool
+    func reviewListing(_ listing: ExtensionStoreLocation, store: BrowserStore) -> Bool
 }
 extension BrowserNativeExtensionControlling {
+    func reviewListing(_ listing: ExtensionStoreLocation, store: BrowserStore) -> Bool { false }
     func canManagePrivateExtensions(in store:BrowserStore)->Bool{false}
     func manage(from window:NSWindow,store:BrowserStore,profileID:UUID)->Bool{false}
+}
+
+extension BrowserStore {
+    /// UI eligibility only. The installer rechecks the live page, profile,
+    /// registry and window before offering a review.
+    var chromiumMarketplaceListing: ExtensionStoreLocation? {
+        guard pageEngine == .chromium, !isPrivate, acceptsNewRuntimeWork,
+              nativeExtensionControls != nil, !EngineNativeEvents.isDelivering,
+              extensionPopupProfileID == nil, primaryPeekView == nil,
+              let visible = sidebarAddressURL, let listing = ExtensionMarketplace.listing(at: visible),
+              EngineExtensionStoreListing.permitsPackage(listing),
+              let backend = primaryPageBackend, backend.navigationSnapshot?.state.isLoading == false,
+              let window = backend.nativeView?.window, let committed = focusedCommittedAddress(in: window),
+              ExtensionMarketplace.listing(at: committed) == listing else { return nil }
+        return listing
+    }
+
+    func requestChromiumMarketplaceReview(_ listing: ExtensionStoreLocation) {
+        guard chromiumMarketplaceListing == listing else { return }
+        if nativeExtensionControls?.reviewListing(listing, store: self) != true {
+            message = "Extension review is unavailable. Try again from the current listing."
+        }
+    }
 }
 
 @MainActor private enum ExtensionNativeMenus {

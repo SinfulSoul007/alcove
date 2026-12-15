@@ -568,13 +568,9 @@ struct BrowserUI: View {
             if let web = store.currentView, let listing = store.extensionMarketplaceListing(for: web),
                let profile = store.profileID(for: web) {
                 let action = ExtensionMarketplaceAction(listing: listing, records: store.extensionRecords(profileID: profile))
-                HStack {
-                    Label("Chrome Web Store", systemImage: "storefront").font(.system(size: 11, weight: .medium))
-                    Spacer(minLength: 8)
-                    Button(action.title) { store.requestExtensionMarketplaceReview(listing, from: web) }
-                        .controlSize(.small).buttonStyle(.borderedProminent)
-                }.padding(.horizontal, 12).padding(.vertical, 6)
-                    .foregroundStyle(theme.ink).background { theme.surface }
+                marketplaceBar(action.title) { store.requestExtensionMarketplaceReview(listing, from: web) }
+            } else if let listing = store.chromiumMarketplaceListing {
+                marketplaceBar("Review Extension…") { store.requestChromiumMarketplaceReview(listing) }
             }
             if store.findVisible { FindBar(store: store) }
             if let progress = store.primaryLoadingProgress { ProgressView(value: progress).progressViewStyle(.linear).tint(.purple).frame(height: 2) }
@@ -584,6 +580,15 @@ struct BrowserUI: View {
             } else { pane(store.selectedID) }
         }.background(theme.isDark ? Color(red: 0.095, green: 0.09, blue: 0.12) : .white)
             .clipShape(RoundedRectangle(cornerRadius: appearance.cornerRadius))
+    }
+    private func marketplaceBar(_ title: String, action: @escaping () -> Void) -> some View {
+        HStack {
+            Label("Chrome Web Store", systemImage: "storefront").font(.system(size: 11, weight: .medium))
+            Spacer(minLength: 8)
+            Button(title, action: action).controlSize(.small).buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("AlcoveMarketplaceAction")
+        }.padding(.horizontal, 12).padding(.vertical, 6)
+            .foregroundStyle(theme.ink).background { theme.surface }
     }
     private func splitControls(_ layout: BrowserSplitLayout) -> some View {
         let candidates = store.availableSplitTabs

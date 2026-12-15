@@ -556,7 +556,7 @@ if [[ "${1:-}" == "native-extension-shortcut-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "native-extension-request-test" ]]; then
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/NativeExtensionRequestFixtures.swift scripts/NativeExtensionRequestChecks.swift -o "$MANUAL/native-extension-request-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" "${STORE_SOURCES[@]}" scripts/StoredPageSourceFixtures.swift scripts/NativeExtensionRequestFixtures.swift scripts/NativeExtensionRequestChecks.swift -o "$MANUAL/native-extension-request-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-request-checks"; fi
     exit
 fi

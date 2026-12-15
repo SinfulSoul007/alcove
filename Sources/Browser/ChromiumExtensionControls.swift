@@ -36,6 +36,9 @@ import BrowserCore
     }
     func register(anchor:NSView,store:BrowserStore){requests.register(anchor:anchor,store:store)}
     func registerShortcut(anchor:NSView,store:BrowserStore){requests.registerShortcut(anchor:anchor,store:store)}
+    func reviewListing(_ listing: ExtensionStoreLocation, store: BrowserStore) -> Bool {
+        requests.reviewListing(listing, store: store)
+    }
     func open(from anchor:NSView,store:BrowserStore){
         if store.isPrivate {
             guard !EngineNativeEvents.isDelivering,store.nativeExtensionControls === self,
@@ -78,7 +81,7 @@ import BrowserCore
     }
 
     private func listingReview(source: ChromiumExtensionControlSource, target: ChromiumExtensionCatalog.Requests.Target,
-                               catalog: EngineExtensionCatalog) -> (@MainActor () -> Void)? {
+                               catalog: EngineExtensionCatalog) -> BrowserNativeExtensionAuthority.Review? {
         guard !EngineNativeEvents.isDelivering, !target.isPrivate,
               let window = source.window, let store = source.store, !store.isPrivate,
               let page = source.page, !page.loading, let visible = URL(string: page.url),
@@ -103,7 +106,7 @@ import BrowserCore
             return cached()
         }
         guard current() else { return nil }
-        return { [weak self, weak store, weak window] in
+        let action: @MainActor () -> Void = { [weak self, weak store, weak window] in
             guard let self, let store, let window, current(), window.isKeyWindow, window.attachedSheet == nil else { return }
             let progress = "Checking the Chrome Web Store package…"
             store.message = progress
@@ -120,10 +123,11 @@ import BrowserCore
                 case .failure(.busy): store.message = "An extension request is already in progress."
                 case .failure(.timedOut): store.message = "Check Manage Extensions to see whether installation finished."
                 case .failure(.engine(let text)): store.message = text
-                case .failure: store.message = "Couldn’t install this extension. Try Add to Chrome on the listing."
+                case .failure: store.message = "Couldn’t install this extension. Try again or check Manage Extensions."
                 }
             }
         }
+        return (listing, action)
     }
 }
 #endif

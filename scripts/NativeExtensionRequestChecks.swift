@@ -8,6 +8,81 @@ import BrowserCore
     @MainActor static func run(_ body:(RequestFixture)->Void){let f=RequestFixture();body(f);f.cleanup()}
     @MainActor static func main(){
         _=NSApplication.shared;NSApp.setActivationPolicy(.regular)
+        let listing = try! ExtensionStoreLocation(String(repeating: "a", count: 32))
+        run { f in
+            let n = f.addWindow()
+            let store = f.stores[n], window = f.windows[n]
+            let tab = store.selectedID!, owner = UUID()
+            let source = SourceFixture(tabID: tab, profileID: store.activeProfileID)
+            store.update(tab) { $0.url = listing.url.absoluteString }
+            source.presentationWindow = window
+            source.metadata = BrowserPageMetadata(title: "Fixture", committedURL: listing.url.absoluteString,
+                                                  favicon: nil, progress: 1)
+            try! store.attachPageSource(source, ownerID: source.ownerID)
+            let host = NativePageHost(frame: NSRect(x: 0, y: 0, width: 600, height: 380))
+            window.contentView!.addSubview(host)
+            defer { host.unbind(ownerID: owner) }
+            _ = host.bind(store.pagePresentation(forTabID: tab)!, ownerID: owner)
+            check(store.chromiumMarketplaceListing == nil, "A loading listing cannot offer toolbar review")
+            source.page.state.isLoading = false
+            check(store.chromiumMarketplaceListing == listing,
+                  "A mounted Chrome Web Store page offers review for its committed listing")
+            store.update(tab) { $0.url = "https://example.org/" }
+            store.requestChromiumMarketplaceReview(listing)
+            f.flush()
+            check(store.chromiumMarketplaceListing == nil && f.waits.isEmpty,
+                  "The toolbar rejects a stale click when the tab no longer names its committed listing")
+            store.update(tab) { $0.url = listing.url.absoluteString }
+            f.listing = listing
+            store.requestChromiumMarketplaceReview(listing)
+            f.flush()
+            if f.waits.count == 1 { f.reply(include: false); f.flush() }
+            check(f.reviews == [listing], "The mounted page routes review to its own window and catalog")
+            host.unbind(ownerID: owner)
+            check(store.chromiumMarketplaceListing == nil, "An unmounted page loses the toolbar review action")
+        }
+        run { f in
+            let n = f.addWindow()
+            let store = f.stores[n]
+            f.listing = listing
+            check(f.requests.reviewListing(listing, store: store), "An explicit store review requests the current catalog")
+            f.flush()
+            check(f.waits.count == 1 && f.reviews.isEmpty, "No review opens before the profile catalog returns")
+            f.reply(include: false); f.flush()
+            f.reply(include: false); f.flush()
+            check(f.reviews == [listing] && f.menus.isEmpty && f.executes == 0,
+                  "One toolbar click hands off to the listing review once without running an extension")
+        }
+        run { f in
+            let n = f.addWindow()
+            f.listing = listing
+            _ = f.requests.reviewListing(listing, store: f.stores[n]); f.flush()
+            f.reply(enabled: false); f.flush()
+            check(f.reviews.isEmpty, "A disabled installed extension cannot be replaced by toolbar review")
+        }
+        run { f in
+            let n = f.addWindow()
+            f.listing = listing
+            _ = f.requests.reviewListing(listing, store: f.stores[n]); f.flush()
+            f.listing = try! ExtensionStoreLocation(String(repeating: "b", count: 32))
+            f.reply(include: false); f.flush()
+            check(f.reviews.isEmpty, "Navigating to a different store listing cannot retarget a pending review")
+        }
+        run { f in
+            let n = f.addWindow()
+            f.listing = listing
+            _ = f.requests.reviewListing(listing, store: f.stores[n]); f.flush()
+            NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: f.windows[n])
+            f.reply(include: false); f.flush()
+            check(f.reviews.isEmpty, "A foreground departure cancels a pending toolbar review")
+        }
+        run { f in
+            let n = f.addWindow(), priv = f.addWindow(isPrivate: true)
+            let original = try! ExtensionStoreLocation("cjpalhdlnbpafiamejdnhcphjbkeiagm")
+            check(!f.requests.reviewListing(original, store: f.stores[n]) &&
+                  !f.requests.reviewListing(listing, store: f.stores[priv]),
+                  "Original uBlock and private windows stay outside normal Chrome Web Store review")
+        }
         run{f in let a=f.addWindow(),b=f.addWindow();_ = f.popup(a);f.flush();_ = f.popup(b);f.flush();f.reply();f.flush();check(f.creates==0,"New popup in another window revokes the previous unhanded native request")}
         run{f in let a=f.addWindow();_ = f.popup(a);f.flush();_ = f.popup(a,id:"invalid");f.reply();f.flush();check(f.creates==0,"Rejected newer callback still revokes the engine's previous global promise")}
         run{f in let a=f.addWindow(),b=f.addWindow();_ = f.popup(a);f.flush();f.reply();f.flush();_ = f.popup(b);f.flush();check(f.shows==1 && f.retires==0,"Already handed popup survives a newer pending request in another window")}

@@ -361,7 +361,7 @@ private struct NativeExtensionManagerView:View {
     @ViewBuilder private var discovery: some View {
         let suggestions = EngineExtensionSuggestion.matching(storeInput, category: category)
         ExtensionDiscoveryControls(storeInput: $storeInput, category: $category, busy: model.busy, browse: model.browseStore)
-        Text("Compatibility is unverified. On a store listing, use Extensions → Review This Extension to check permissions.")
+        Text("Choose Review Extension on a store listing to check permissions. Compatibility varies by extension.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if suggestions.isEmpty && !showOriginalResult {
             VStack(spacing: 8) {
