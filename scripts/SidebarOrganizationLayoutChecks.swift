@@ -108,6 +108,32 @@ import BrowserCore
               "The edge treatment is symmetric and keeps a row readable in a short viewport")
     }
 
+    @MainActor private static func checkResizeReadiness(_ first: WKWebView, _ second: WKWebView,
+                                                        _ check: (Bool, String) -> Void) async throws {
+        let readiness = SidebarResizeReadiness()
+        var replies: [@MainActor () -> Void] = []
+        readiness.wait(at: 240, for: []) { _, reply in replies.append(reply) }
+        check(readiness.heldWidth == nil && replies.isEmpty, "Ready pages resize without waiting")
+        readiness.wait(at: 316, for: [first, second]) { _, reply in replies.append(reply) }
+        replies[1]()
+        replies[1]()
+        check(readiness.heldWidth == 316, "A split keeps its current size until both loading panes respond")
+        readiness.arm()
+        replies[0]()
+        check(readiness.heldWidth == nil && readiness.awaitingMovement,
+              "The last split pane releases its width without disarming the next gesture")
+        readiness.wait(at: 316, for: [first]) { _, reply in replies.append(reply) }
+        readiness.wait(at: 212, for: [first]) { _, reply in replies.append(reply) }
+        replies[2]()
+        check(readiness.heldWidth == 212, "A previous drag cannot release a new drag on the same tab")
+        readiness.cancel()
+        replies[3]()
+        check(readiness.heldWidth == nil, "Cancelling the drag discards a late page response")
+        readiness.wait(at: 268, for: [second], limit: .milliseconds(15)) { _, _ in }
+        for _ in 0..<50 where readiness.heldWidth != nil { try await Task.sleep(for: .milliseconds(10)) }
+        check(readiness.heldWidth == nil, "An unresponsive tab cannot hold the divider indefinitely")
+    }
+
     @MainActor static func run() async throws {
         NSApplication.shared.setActivationPolicy(.prohibited);setbuf(stdout,nil)
         var failures = 0
@@ -125,6 +151,7 @@ import BrowserCore
         check(attached.frame == attachment.bounds,"Native host resizing immediately sizes its website without a deferred layout pass")
         let replacement = WKWebView(frame:.zero,configuration:configuration);attachment.setContent(replacement)
         check(replacement.frame == attachment.bounds && attached.superview == nil,"Replacing an attached document immediately fills the same viewport and detaches only the old view")
+        try await checkResizeReadiness(attached, replacement, check)
         for width in [196.0, 223.0, 236.0] {
             let chromeStore = BrowserStore(isPrivate: true)
             let domain = "Alcove.SidebarChrome.\(UUID())"

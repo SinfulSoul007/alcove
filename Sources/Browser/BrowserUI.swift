@@ -262,6 +262,7 @@ struct BrowserUI: View {
     @StateObject private var reveal = SidebarRevealController()
     @StateObject private var chrome: NativeWindowChrome
     @State private var resize = SidebarResizeState()
+    @StateObject private var resizeReadiness = SidebarResizeReadiness()
     private enum SidebarDock: Equatable {
         case hidden, opening(UUID), pinned, expanding
 
@@ -295,6 +296,7 @@ struct BrowserUI: View {
         savedSidebarWidth = width
     }
     private func resetSidebarWidth() {
+        resizeReadiness.cancel()
         resize.cancel()
         setSidebarWidth(SidebarSizing.defaultWidth)
         reveal.endResize()
@@ -366,7 +368,8 @@ struct BrowserUI: View {
     private var browserBody: some View {
         GeometryReader { geometry in
             let compact = store.extensionPopupProfileID != nil
-            let width = SidebarSizing.width(saved: resize.temporaryWidth ?? sidebarWidth, windowWidth: geometry.size.width)
+            let requestedWidth = SidebarSizing.width(saved: resize.temporaryWidth ?? sidebarWidth, windowWidth: geometry.size.width)
+            let width = SidebarSizing.width(saved: resizeReadiness.heldWidth ?? requestedWidth, windowWidth: geometry.size.width)
             let managerShown = store.presentedPanel == .spaces
             let managerWidth = max(0,min(geometry.size.width - 16,min(900,max(520,geometry.size.width * 0.62))))
             let shown = store.sidebarVisible || reveal.revealed
@@ -399,17 +402,28 @@ struct BrowserUI: View {
                         .clipShape(RoundedRectangle(cornerRadius: store.sidebarVisible ? 0 : appearance.cornerRadius + 4))
                         .shadow(color: .black.opacity(!store.sidebarVisible && shown ? 0.25 : 0), radius: 20, x: 8, y: 0)
                         .overlay(alignment: .trailing) {
-                            SidebarResizeHandle(interactionEnabled: !sidebarInteractionBlocked && shown, width: width,
+                            SidebarResizeHandle(interactionEnabled: !sidebarInteractionBlocked && shown, width: requestedWidth,
                                                 canInteract: { !sidebarInteractionBlocked && (store.sidebarVisible || reveal.revealed) }, onBegin: {
                                 if store.sidebarVisible { sidebarDock = .pinned }
                                 reveal.beginResize()
-                                resize.begin(at: SidebarSizing.width(saved: sidebarWidth, windowWidth: geometry.size.width))
-                            }, onDrag: { resize.drag(by: $0, windowWidth: geometry.size.width) }, onEnd: {
+                                resizeReadiness.arm()
+                                resize.begin(at: requestedWidth)
+                            }, onDrag: { delta in
+                                if resizeReadiness.awaitingMovement {
+                                    // A second drag starts at the actual handle, even if a previous
+                                    // width is still pending. A click alone keeps the pending width.
+                                    resize.begin(at: width)
+                                    resizeReadiness.firstMovement(at: width, in: store)
+                                }
+                                resize.drag(by: delta, windowWidth: geometry.size.width)
+                            }, onEnd: {
                                 if let value = resize.finish() { setSidebarWidth(value) }
                                 reveal.endResize()
                             }, onCancel: {
+                                resizeReadiness.cancel()
                                 resize.cancel(); reveal.endResize()
                             }, onReset: resetSidebarWidth, onSetWidth: { value in
+                                resizeReadiness.cancel()
                                 resize.cancel(); setSidebarWidth(value); reveal.endResize()
                             }, onFocusChange: { reveal.setKeyboardFocus($0) }).frame(width: 6)
                         }
@@ -417,6 +431,14 @@ struct BrowserUI: View {
                         .allowsHitTesting(shown).accessibilityHidden(!shown)
                         .animation(sidebarSlide, value: reveal.revealed)
                     SidebarTracking(controller: reveal, region: .edge, enabled: floatingAllowed).frame(width: 8)
+                    if store.sidebarVisible && abs(width - requestedWidth) >= 1 {
+                        Capsule().fill(theme.accent)
+                            .overlay { Capsule().strokeBorder(.white.opacity(0.72), lineWidth: 0.75) }
+                            .frame(width: 4).padding(.vertical, pagePadding)
+                            .shadow(color: .black.opacity(0.28), radius: 2)
+                            .offset(x: requestedWidth - 4)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
                 }
                 if store.primaryPeekView != nil {
                     Color.black.opacity(0.35).ignoresSafeArea().onTapGesture { store.closePrimaryPeek() }
@@ -460,6 +482,11 @@ struct BrowserUI: View {
                 if !compact, windowID != nil, store.windowSidebarWidth == nil { store.windowSidebarWidth = initialSidebarWidth }
             }
             .onChange(of: floatingAllowed) { _, value in reveal.setEnabled(value) }
+            .onChange(of: store.visiblePaneIDs) { _, _ in resizeReadiness.cancel() }
+            .onChange(of: geometry.size.width) { _, _ in resizeReadiness.cancel() }
+            .onChange(of: sidebarInteractionBlocked) { _, blocked in
+                if blocked { resizeReadiness.cancel() }
+            }
             .onChange(of: store.appearance.showFavicons) { _, enabled in
                 guard enabled else { return }
                 for id in store.visiblePaneIDs where store.siteIcons[id] == nil {
@@ -468,6 +495,7 @@ struct BrowserUI: View {
             }
             .onChange(of: store.sidebarVisible) { _, pinned in
                 let animated = !compact && !managerShown && !sidebarInteractionBlocked && resize.temporaryWidth == nil
+                resizeReadiness.cancel()
                 resize.cancel()
                 reveal.endResize()
                 moveSidebar(pinned: pinned, animated: animated)
@@ -478,7 +506,7 @@ struct BrowserUI: View {
                     sidebarDock = store.sidebarVisible ? .pinned : .hidden
                 }
             }
-            .onDisappear { viewportTransition.cancel() }
+            .onDisappear { viewportTransition.cancel(); resizeReadiness.cancel() }
             .sheet(item: sheetPanel) { panel in
                 Group {
                     switch panel {
