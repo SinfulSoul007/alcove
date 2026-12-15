@@ -123,6 +123,19 @@ final class UpdateController: ObservableObject {
         return URLSession(configuration: configuration, delegate: UpdateRedirectDelegate(), delegateQueue: nil)
     }
 
+    /// Menu, panel and activation callbacks may arrive during a transfer or a
+    /// save sheet. Leave that operation alone and keep a due daily check due.
+    func checkIfIdle(channel: UpdateChannel, automaticDefaults: UserDefaults? = nil, now: Date = Date()) async {
+        guard !Task.isCancelled, updatesEnabled, !checking, downloadID == nil,
+              installerReview?.outcome != .verifying else { return }
+        if let defaults = automaticDefaults {
+            let key = "lastAutomaticUpdateAttempt"
+            guard UpdateCheckSchedule.isDue(lastAttempt: defaults.object(forKey: key) as? Date, now: now) else { return }
+            defaults.set(now, forKey: key)
+        }
+        await check(channel: channel)
+    }
+
     func check(channel: UpdateChannel) async {
         guard updatesEnabled else { return }
         guard !checking else { return }

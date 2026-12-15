@@ -532,12 +532,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return member.store
     }
     func checkAutomaticallyIfNeeded(_ store: BrowserStore) {
-        guard updates.updatesEnabled, !store.isPrivate, !store.onboardingVisible, store.savingEnabled, store.preferences.automaticUpdateChecks == true, !updates.checking else { return }
-        let defaults = UserDefaults.standard; let now = Date()
-        guard UpdateCheckSchedule.isDue(lastAttempt: defaults.object(forKey: "lastAutomaticUpdateAttempt") as? Date, now: now) else { return }
-        defaults.set(now, forKey: "lastAutomaticUpdateAttempt")
-        let channel = UpdateChannel(rawValue: store.preferences.updateChannel ?? "preview") ?? .preview
-        Task { await updates.check(channel: channel) }
+        guard updates.updatesEnabled, !store.isPrivate else { return }
+        Task { [weak self, weak store] in
+            guard let self, let store, store.acceptsNewRuntimeWork, !store.onboardingVisible,
+                  store.savingEnabled, store.preferences.automaticUpdateChecks == true else { return }
+            let channel = UpdateChannel(rawValue: store.preferences.updateChannel ?? "preview") ?? .preview
+            await self.updates.checkIfIdle(channel: channel, automaticDefaults: .standard)
+        }
     }
     func checkNormalWindowAutomatically() { if let store = normalOwner?.store { checkAutomaticallyIfNeeded(store) } }
     func applicationDidBecomeActive(_ notification: Notification) { checkNormalWindowAutomatically() }
@@ -1122,6 +1123,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         guard updates.updatesEnabled else { return }
         let store = primaryForActive(); store.updatesVisible = true
         let channel = UpdateChannel(rawValue: store.preferences.updateChannel ?? "preview") ?? .preview
-        Task { await updates.check(channel: channel) }
+        Task { await updates.checkIfIdle(channel: channel) }
     }
 }

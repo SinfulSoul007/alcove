@@ -30,8 +30,8 @@ struct UpdatesPanel: View {
                 Spacer()
                 if controller.checking { ProgressView().controlSize(.small) }
                 Button(controller.checking ? "Checking…" : "Check Now") {
-                    Task { await controller.check(channel: channel) }
-                }.disabled(controller.checking || controller.download?.isActive == true)
+                    Task { await controller.checkIfIdle(channel: channel) }
+                }.disabled(controller.checking || controller.download?.isActive == true || controller.installerReview?.outcome == .verifying)
             }
             Text(channel == .preview ? "Preview includes early builds and stable releases. Early builds may have unfinished features." : "Stable includes releases marked stable. No stable release may be available yet.")
                 .font(.caption).foregroundStyle(.secondary)

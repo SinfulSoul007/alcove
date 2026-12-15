@@ -43,6 +43,11 @@ struct UpdateChecks {
                                                   check: (Bool, String) -> Void) async throws {
         let fixture = InstallerProtocol.fixture
         let asset = update.asset
+        let suite = "Alcove.UpdateChecks." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let attemptKey = "lastAutomaticUpdateAttempt"
+        let now = Date(timeIntervalSinceReferenceDate: 1_000_000)
         let destination = folder.appendingPathComponent("chosen.zip")
         let cdn = URL(string: "https://release-assets.githubusercontent.com/github-production-release-asset/1234/a-b?token=opaque")!
         let redirect = UpdateAssetRequest.redirect(original: asset.downloadURL, from: asset.downloadURL, to: cdn)
@@ -137,6 +142,10 @@ struct UpdateChecks {
                 if fixture.lastRequest != nil { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
+            await signed.checkIfIdle(channel: .stable, automaticDefaults: defaults, now: now)
+            await signed.checkIfIdle(channel: .stable)
+            check(signed.download == .downloading(0) && defaults.object(forKey: attemptKey) == nil,
+                  "Activation and the update menu preserve an active transfer and its next automatic check")
             if recheck { await signed.check(channel: .stable) } else { signed.cancelDownload() }
             await job?.value
             check(fixture.lastRequest != nil && signed.download == nil && choices.isEmpty &&
@@ -154,6 +163,11 @@ struct UpdateChecks {
             try await Task.sleep(for: .milliseconds(10))
         }
         guard let oldPanel else { old?.cancel(); throw CocoaError(.fileReadUnknown) }
+        await signed.checkIfIdle(channel: .preview, automaticDefaults: defaults, now: now)
+        await signed.checkIfIdle(channel: .stable)
+        check(signed.download == .choosingDestination && signed.checkedChannel == .stable &&
+              defaults.object(forKey: attemptKey) == nil,
+              "Reopening Updates leaves the verified destination picker and its offer intact")
         await signed.check(channel: .stable)
         let fresh = folder.appendingPathComponent("new-choice.zip")
         await signed.downloadInstaller(update, channel: .stable) { _ in fresh }?.value
@@ -162,6 +176,12 @@ struct UpdateChecks {
         check(!FileManager.default.fileExists(atPath: destination.path) &&
               signed.download == .saved(fresh.lastPathComponent) && (try? asset.verifyInstaller(at: fresh)) == .matches,
               "A late save-panel reply cannot write a file or replace the newer offer's status")
+        await signed.checkIfIdle(channel: .stable, automaticDefaults: defaults, now: now)
+        check(defaults.object(forKey: attemptKey) as? Date == now && signed.authenticatedUpdate == update,
+              "A deferred automatic check records an attempt after the download completes")
+        await signed.checkIfIdle(channel: .preview, automaticDefaults: defaults, now: now.addingTimeInterval(60))
+        check(defaults.object(forKey: attemptKey) as? Date == now && signed.checkedChannel == .stable,
+              "Repeated automatic checks respect the daily throttle")
     }
 
     @MainActor static func main() async throws {
