@@ -5,19 +5,35 @@ import BrowserCore
 
 private enum FullscreenCloseError: Error { case timeout(String), fixture }
 
-/// The navigation and lifecycle runners use the same two-page setup. Preserve
-/// the original short-circuit order and record which page held up the wait.
+/// The navigation and lifecycle runners start two real pages concurrently.
 /// A timeout must not trigger an extra WebKit request or expose a page token.
 @MainActor final class OwnedEaselDocumentReadiness {
+    private let pages: [WKWebView]
+    private let initialDocuments: [NSUUID]
     private var lastProbe: [ObjectIdentifier: String] = [:]
+    private var scriptCalls: [ObjectIdentifier: Int] = [:]
     private var polls = 0
 
-    func ready(_ pages: [WKWebView]) async -> Bool {
+    init(_ pages: [WKWebView], store: BrowserStore) {
+        self.pages = pages
+        initialDocuments = pages.map { store.documentIdentity(for: $0) }
+    }
+
+    func ready() async -> Bool {
         polls += 1
+        // WebKit launches these documents independently. Do not send a script
+        // to an already-loaded sibling on every poll of a provisional load.
+        if pages.contains(where: \.isLoading) {
+            for web in pages {
+                lastProbe[ObjectIdentifier(web)] = web.isLoading ? "loading" : "waiting-for-sibling"
+            }
+            return false
+        }
         for web in pages {
             let id = ObjectIdentifier(web)
             if web.isLoading { lastProbe[id] = "loading"; return false }
             do {
+                scriptCalls[id, default: 0] += 1
                 guard try await web.evaluateJavaScript("window.ownedDocument") is String else {
                     lastProbe[id] = "missing-token"
                     return false
@@ -29,20 +45,23 @@ private enum FullscreenCloseError: Error { case timeout(String), fixture }
                 return false
             }
         }
-        return true
+        // Either page can start another navigation across an await.
+        return !pages.contains(where: \.isLoading)
     }
 
-    func reportTimeout(_ pages: [WKWebView], scope: String, store: BrowserStore, window: NSWindow, address: URL) {
+    func reportTimeout(scope: String, store: BrowserStore, window: NSWindow, address: URL) {
         for (index, web) in pages.enumerated() {
             let id = ObjectIdentifier(web)
             let record = store.liveCaptureID(for: web).flatMap { store.liveCapturePage($0) }
             let protection = store.websiteProtectionTickets.values.first { $0.source.web === web && $0.isPending }
             let preparing = store.extensionNavigationTickets.values.contains { $0.source.web === web }
             print("EASEL_DOCUMENT_TIMEOUT", scope, "page", index, "polls", polls,
-                  "lastProbe", lastProbe[id] ?? "not-reached", "loading", web.isLoading,
+                  "lastProbe", lastProbe[id] ?? "not-reached", "scripts", scriptCalls[id, default: 0], "loading", web.isLoading,
                   "progress", web.estimatedProgress, "url", web.url == nil ? "none" : (web.url == address ? "fixture" : "other"),
+                  "documentChanged", store.documentIdentity(for: web) !== initialDocuments[index],
                   "committed", web.backForwardList.currentItem?.url == address,
                   "finished", record?.initialScrollPending == false, "mounted", record?.host?.isCurrentMount == true,
+                  "visible", !web.isHiddenOrHasHiddenAncestor && !web.visibleRect.isEmpty,
                   "inWindow", web.window === window, "delegate", web.navigationDelegate === store,
                   "protectionPending", protection != nil, "warning", protection?.assessment != nil,
                   "extensionPending", preparing, "extensionFailed", store.extensionNavigationProblem?.source.web === web,
@@ -121,13 +140,14 @@ private enum FullscreenCloseError: Error { case timeout(String), fixture }
             let survivor = lastWindow ? nil : store.newTab(url: address, activate: false)
             store.select(tab); window.makeKeyAndOrderFront(nil); NSApp.activate()
             try await require("actual active browser canvas") { NSApp.isActive && window.isKeyWindow && delegate.easelCanvas(in: window) != nil }
+            window.contentView?.layoutSubtreeIfNeeded()
             guard let canvas = delegate.easelCanvas(in: window) else { throw FullscreenCloseError.fixture }
             let pages = try items.map { try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: $0.id), in: canvas) }
-            let readiness = OwnedEaselDocumentReadiness()
+            let readiness = OwnedEaselDocumentReadiness(pages, store: store)
             do {
-                try await require("actual child documents") { await readiness.ready(pages) }
+                try await require("actual child documents") { await readiness.ready() }
             } catch {
-                readiness.reportTimeout(pages, scope: scope, store: store, window: window, address: address)
+                readiness.reportTimeout(scope: scope, store: store, window: window, address: address)
                 throw error
             }
             let web = pages[0], ids = pages.map { store.liveCaptureID(for: $0)! }, documents = pages.map { store.documentIdentity(for: $0) }

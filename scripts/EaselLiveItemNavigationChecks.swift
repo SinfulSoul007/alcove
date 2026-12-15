@@ -62,13 +62,14 @@ private enum ItemNavigationError: Error { case timeout(String), fixture }
             }
             window.makeKeyAndOrderFront(nil); NSApp.activate()
             try await require("actual active item canvas") { NSApp.isActive && window.isKeyWindow && delegate.easelCanvas(in: window) != nil }
+            window.contentView?.layoutSubtreeIfNeeded()
             guard let canvas = delegate.easelCanvas(in: window) else { throw ItemNavigationError.fixture }
             let pages = try items.map { try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: $0.id), in: canvas) }
-            let readiness = OwnedEaselDocumentReadiness()
+            let readiness = OwnedEaselDocumentReadiness(pages, store: store)
             do {
-                try await require("actual live item documents") { await readiness.ready(pages) }
+                try await require("actual live item documents") { await readiness.ready() }
             } catch {
-                readiness.reportTimeout(pages, scope: scope, store: store, window: window, address: address)
+                readiness.reportTimeout(scope: scope, store: store, window: window, address: address)
                 throw error
             }
             let web = pages[0], sibling = pages[1], id = store.liveCaptureID(for: pages[0])!, siblingID = store.liveCaptureID(for: pages[1])!

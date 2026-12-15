@@ -17,12 +17,17 @@ enter.addEventListener('click',event=>{
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200)
-        self.send_header('Content-Type', 'text/html; charset=utf-8')
-        self.send_header('Content-Length', str(len(PAGE)))
+        # The browser fetches /favicon.ico after each finished navigation.
+        # A successful HTML response sends the page to WebKit's image decoder.
+        icon = self.path.partition('?')[0] == '/favicon.ico'
+        body = b'' if icon else PAGE
+        self.send_response(404 if icon else 200)
+        if not icon:
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
-        self.wfile.write(PAGE)
+        self.wfile.write(body)
     def log_message(self, *_):
         pass
 
