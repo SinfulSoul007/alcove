@@ -80,7 +80,7 @@ import ArdiaCore
                     try Task.checkCancellation();answer(.success(package))
                 }catch{answer(.failure(error is CancellationError ? .cancelled:.engine(error.localizedDescription)))}
             };return{task.cancel()}
-        },review:{package,answer in
+        },review:{ [window] package,answer in
             guard current(),window.attachedSheet==nil else{return nil}
             let alert=Self.reviewAlert(package:package,profileName:profileName,privateSession:privateSession)
             guard current(),window.attachedSheet==nil else{return nil}

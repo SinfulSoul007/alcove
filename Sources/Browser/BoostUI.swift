@@ -200,7 +200,7 @@ import BrowserCore
     private func changeAppearance(_ change: (inout BoostAppearance) -> Void) { var value = editor.draft.content.appearance; change(&value); editor.setAppearance(value, in: store) }
     private func perform(_ action: () throws -> Void) { do { try action(); editor.error = nil } catch { editor.error = error.localizedDescription } }
     private func approve() {
-        Task { @MainActor in
+        Task { @MainActor [editor] in
             guard await editor.save(in: store), let source = editor.source, let pageStore = source.pageStore(for: store) else { return }
             if case .quick = source.inputContext, source.matches(pageStore) { source.window?.makeKeyAndOrderFront(nil) }
             pageStore.requestBoostJavaScriptApproval(editor.draft.id, source: source, onApproved: { [weak editor] in editor?.error = nil }, onError: { [weak editor] in editor?.error = $0.localizedDescription })

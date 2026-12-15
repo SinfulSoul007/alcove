@@ -33,7 +33,7 @@ import BrowserCore
         // on delivery. All actual SDK reads happen in its deferred invocation.
         let locator = locate(tab)
         let request = Request(id: id, prompt: EngineAutofillPrompt(payload), tab: tab, owner: window)
-        prompts.receive(payload, locate: { [weak self] in
+        prompts.receive(payload, locate: { [weak self, request] in
             guard let self, !EngineNativeEvents.isDelivering, let prompt = request.prompt,
                   let target = locator?(), !target.isPrivate, let tab = request.tab, let owner = request.owner,
                   owner.window === target.surface, let profile = tab.profile, !profile.destroyed, !profile.offTheRecord,

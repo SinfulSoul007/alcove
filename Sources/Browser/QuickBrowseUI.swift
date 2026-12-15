@@ -518,7 +518,7 @@ private struct QuickBrowsePageContent: View {
                 } else if !page.tab.url.isEmpty {
                     let web = store.view(for: id)
                     WebPane(webView: web,store:store).id(ObjectIdentifier(web))
-                        .task(id: ObjectIdentifier(web)) {
+                        .task(id: ObjectIdentifier(web)) { [store] in
                             state.refreshMediaStatus(web: web) { [weak store] candidate in
                                 store?.foregroundQuickView(id) === candidate && store?.quickPage(id) != nil
                             }
