@@ -49,6 +49,14 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     }
     deinit{let cancel=installation?.cancel;Task{@MainActor in cancel?()}}
     var hasInstallationActions:Bool{installationActions != nil}
+    func browseStore(_ input: String) {
+        guard hasInstallationActions, !isClosed, !busy else { return }
+        guard let destination = EngineExtensionInstallationDestination(storeInput: input) else {
+            installationError = .engine("Enter an extension name, a Chrome Web Store listing link or a 32-letter extension ID.")
+            return
+        }
+        browse(destination)
+    }
     func browse(_ destination:EngineExtensionInstallationDestination){
         guard let actions=installationActions,!isClosed,!busy else{return}
         clearConfirmation();installationError=nil
@@ -263,6 +271,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
 
 private struct NativeExtensionManagerView:View {
     @ObservedObject var model:BrowserNativeExtensionManagerModel
+    @State private var storeInput = ""
     let remove:(String)->Void
     let load:()->Void
     let installCRX:()->Void
@@ -277,17 +286,25 @@ private struct NativeExtensionManagerView:View {
             }
             if model.hasInstallationActions {
                 VStack(alignment:.leading,spacing:8){
+                    HStack {
+                        TextField("Search the Chrome Web Store or paste a listing link or ID", text: $storeInput)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Chrome Web Store search, listing link or extension ID")
+                            .onSubmit { model.browseStore(storeInput) }
+                        Button(storeInput.isEmpty ? "Browse Store" : "Open in Store", systemImage: "storefront") {
+                            model.browseStore(storeInput)
+                        }
+                    }
                     HStack{
-                        Button("Chrome Web Store",systemImage:"storefront"){model.browse(.webStore)}
                         if model.hasOriginalUBlockInstallationAction{Button("Install uBlock Origin…",systemImage:"shield.lefthalf.filled",action:installOriginalUBlock)}
                         Button("Original uBlock Releases",systemImage:"arrow.up.right.square"){model.browse(.originalUBlockReleases)}
                         Spacer(minLength:0)
+                        Menu("Add Local", systemImage: "folder.badge.plus") {
+                            if model.hasCRXInstallationAction{Button("Install CRX File…",systemImage:"shippingbox",action:installCRX)}
+                            Button("Load Unpacked Extension…",systemImage:"folder.badge.plus",action:load)
+                        }.fixedSize()
                     }
-                    HStack{
-                        if model.hasCRXInstallationAction{Button("Install CRX File…",systemImage:"shippingbox",action:installCRX)}
-                        Button("Load Unpacked Extension…",systemImage:"folder.badge.plus",action:load)
-                    }
-                    Text("Use Add to Chrome in the Web Store. Install original uBlock Origin from its verified upstream release, or choose a local extension to review.").font(.caption).foregroundStyle(.secondary)
+                    Text("Choose Add to Chrome on a store listing. Original uBlock Origin uses a separate verified release.").font(.caption).foregroundStyle(.secondary)
                 }.disabled(model.busy || model.isClosed)
             }
             TextField("Search installed extensions",text:$model.query).textFieldStyle(.roundedBorder)

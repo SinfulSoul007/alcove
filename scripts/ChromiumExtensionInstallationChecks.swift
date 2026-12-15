@@ -26,6 +26,22 @@ import BrowserCore
     @MainActor static func main()throws {
         check(EngineExtensionInstallationDestination.webStore.url.absoluteString=="https://chromewebstore.google.com/","Store action opens the real Chromium store")
         check(EngineExtensionInstallationDestination.originalUBlockReleases.url.absoluteString=="https://github.com/gorhill/uBlock/releases","Original uBlock uses its upstream releases, separately from store")
+        func store(_ input: String) -> String? {
+            EngineExtensionInstallationDestination(storeInput: input)?.url.absoluteString
+        }
+        let home = "https://chromewebstore.google.com/"
+        check(store("   ") == home, "An empty marketplace request browses the store home")
+        check(store(" privacy badger ") == home + "search/privacy%20badger", "Marketplace names open the matching store results")
+        check(store("猫 / C++ #1?x&y%") == home + "search/%E7%8C%AB%20%2F%20C%2B%2B%20%231%3Fx%26y%25",
+              "Unicode and URL delimiters remain one search term without adding paths, fragments or parameters")
+        for input in [id, home + "detail/example/" + id + "?hl=en&utm_source=fixture#overview",
+                      "https://chrome.google.com/webstore/detail/example/" + id] {
+            check(store(input) == home + "detail/" + id, "Only the extension ID reaches the canonical listing")
+        }
+        for input in ["https://example.org/detail/" + id, home + "detail/bad", "file:///tmp/private",
+                      "//unrelated.example/private", ".", "..", "one\ntwo", String(repeating: "a", count: 513)] {
+            check(store(input) == nil, "Malformed links and invalid queries cannot fall through to a Web Store search")
+        }
         guard let unpacked=EngineExtensionInstallationCommand(kind:.unpacked,url:URL(fileURLWithPath:"/tmp/Original uBlock \"sample\"",isDirectory:true)),let crx=EngineExtensionInstallationCommand(kind:.crx,url:URL(fileURLWithPath:"/tmp/extension.crx")) else {
             check(false,"Native chooser selections become installation commands");print("Installation: \(count) checks, \(failures) failures");exit(1)
         }

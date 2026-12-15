@@ -2,10 +2,40 @@ import Foundation
 
 public enum EngineExtensionInstallationDestination:Sendable {
     case webStore,originalUBlockReleases
+    case listing(ExtensionStoreLocation), search(StoreSearch)
+
+    /// A search is always a single path component on the official store.
+    /// Pasted links that fail listing validation must not become search terms.
+    public struct StoreSearch: Sendable {
+        public let url: URL
+
+        fileprivate init?(_ term: String) {
+            let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+            guard !term.isEmpty, term.utf8.count <= 512, term != ".", term != "..",
+                  !term.hasPrefix("/"), !term.contains("\\"), !term.contains("://"),
+                  URLComponents(string: term)?.scheme == nil,
+                  let encoded = term.addingPercentEncoding(withAllowedCharacters: allowed),
+                  let url = URL(string: ExtensionMarketplace.home.absoluteString + "search/" + encoded) else { return nil }
+            self.url = url
+        }
+    }
+
+    public init?(storeInput: String) {
+        let value = storeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.utf8.count <= 4096, value.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+        if value.isEmpty { self = .webStore }
+        else if let listing = try? ExtensionStoreLocation(value) { self = .listing(listing) }
+        else if let url = URL(string: value), let listing = ExtensionMarketplace.listing(at: url) { self = .listing(listing) }
+        else if let search = StoreSearch(value) { self = .search(search) }
+        else { return nil }
+    }
+
     public var url:URL {
         switch self {
-        case .webStore:return URL(string:"https://chromewebstore.google.com/")!
+        case .webStore:return ExtensionMarketplace.home
         case .originalUBlockReleases:return URL(string:"https://github.com/gorhill/uBlock/releases")!
+        case .listing(let listing):return listing.url
+        case .search(let search):return search.url
         }
     }
 }

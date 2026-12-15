@@ -32,6 +32,24 @@ import BrowserCore
         window.isReleasedWhenClosed=false;defer{window.close()}
         do{let f=Fixture();f.enabled=false;f.start();f.model.browse(.webStore);f.model.loadUnpacked(from:window);check(!f.model.hasInstallationActions && f.destinations.isEmpty && f.windows.isEmpty,"Existing callers without installer retain their manager-only behavior")}
         do{let f=Fixture();f.start();f.model.browse(.webStore);f.model.browse(.originalUBlockReleases);check(f.model.hasInstallationActions && f.destinations.map{$0.url.absoluteString}==["https://chromewebstore.google.com/","https://github.com/gorhill/uBlock/releases"],"Manager sends the two real destinations through its original native browse capability")}
+        do {
+            let f = Fixture()
+            f.start()
+            f.model.query = "local filter"
+            check(f.destinations.isEmpty, "Filtering installed extensions never sends a store search")
+            f.model.browseStore("privacy badger")
+            f.model.browseStore(id)
+            check(f.destinations.map { $0.url.absoluteString } == [
+                "https://chromewebstore.google.com/search/privacy%20badger",
+                "https://chromewebstore.google.com/detail/" + id
+            ] && f.model.query == "local filter" && f.windows.isEmpty,
+            "Explicit store requests use the original profile without altering the installed filter or starting installation")
+            f.model.browseStore("https://unrelated.example/listing")
+            check(f.destinations.count == 2 && f.model.errorMessage != nil, "An unrelated link produces a local, visible error")
+            f.valid = false
+            f.model.browseStore("another extension")
+            check(f.destinations.count == 2 && f.model.installationError == .unavailable, "A lost profile cannot dispatch a store search")
+        }
         do{let f=Fixture();f.start();f.browseResult=false;f.model.browse(.webStore);check(f.model.installationError == .unavailable && f.model.errorMessage != nil,"Failed native browse is visibly unavailable")}
         do{let f=Fixture();f.start();f.valid=false;f.model.browse(.webStore);f.model.loadUnpacked(from:window);check(f.destinations.isEmpty && f.windows.isEmpty && f.model.installationError == .unavailable,"Revoked original profile refuses both browse and local loading")}
         do{let f=Fixture();f.start();let original=f.model.catalog;f.model.loadUnpacked(from:window);f.model.loadUnpacked(from:window);f.model.browse(.webStore);check(f.model.busy && f.windows==[ObjectIdentifier(window)] && f.destinations.isEmpty,"One manager chooser uses its exact window and suppresses repeated actions");f.model.refresh();f.flush();check(f.loads==1 && f.model.catalog==original,"Pending installation cannot refresh or optimistically change the registry");f.answers[0](.success(id));f.answers[0](.success(id));f.flush();check(f.loads==2 && !f.model.busy && f.model.installationError==nil && f.cancels==1,"One validated success refreshes the actual catalog once and retires the chooser handle")}
