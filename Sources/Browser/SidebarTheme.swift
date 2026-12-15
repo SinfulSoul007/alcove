@@ -35,6 +35,20 @@ enum SidebarTheme: String, CaseIterable, Identifiable {
     var tile: Color { AppearanceTheme(palette: palette).tile }
     var selected: Color { AppearanceTheme(palette: palette).selected }
 }
+private extension ThemeGradientDirection {
+    var end: UnitPoint {
+        switch self {
+        case .right: .trailing
+        case .downRight: .bottomTrailing
+        case .down: .bottom
+        case .downLeft: .bottomLeading
+        case .left: .leading
+        case .upLeft: .topLeading
+        case .up: .top
+        case .upRight: .topTrailing
+        }
+    }
+}
 struct AppearanceTheme {
     let palette: CustomTheme
     private let display: CustomTheme
@@ -50,7 +64,11 @@ struct AppearanceTheme {
     var isDark: Bool { foreground == .white }
     var ink: Color { foreground.color.opacity(isDark ? 0.90 : 0.88) }
     var background: Color { display.background.color }
-    var gradient: LinearGradient { LinearGradient(colors: [background, palette.useGradient ? display.secondary.color : background], startPoint: .topLeading, endPoint: .bottomTrailing) }
+    var gradient: LinearGradient {
+        let end = palette.gradientDirection.end
+        return LinearGradient(colors: [background, palette.useGradient ? display.secondary.color : background],
+                              startPoint: UnitPoint(x: 1 - end.x, y: 1 - end.y), endPoint: end)
+    }
     var surface: some View {
         gradient.overlay {
             if palette.grainOpacity > 0, let texture = Self.grainTexture {

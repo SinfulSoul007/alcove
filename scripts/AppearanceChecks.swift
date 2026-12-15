@@ -28,6 +28,17 @@ let legacyData = Data("""
      "accent":{"red":0.75,"green":0.2,"blue":0.4},"useGradient":true}
     """.utf8)
 let originalTheme = try JSONDecoder().decode(CustomTheme.self, from: legacyData)
+check(originalTheme.gradientDirection == .downRight, "Legacy Space palettes retain their original gradient direction")
+var rotated = originalTheme
+for direction in ThemeGradientDirection.allCases {
+    rotated.gradientDirection = direction
+    let encoded = try JSONEncoder().encode(rotated)
+    let restored = try JSONDecoder().decode(CustomTheme.self, from: encoded)
+    check(restored.gradientDirection == direction && restored.resolvedForDisplay.gradientDirection == direction,
+          "Saved and displayed gradient preserves the \(direction.rawValue) direction")
+}
+rotated.gradientDirection = .downRight
+check(rotated == originalTheme, "Returning to the default angle restores the original palette")
 check(originalTheme.intensityValue == 1 && originalTheme.grainValue == 0,
       "Older custom themes keep full color and render without grain")
 let legacyDisplay = originalTheme.resolvedForDisplay

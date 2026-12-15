@@ -40,6 +40,11 @@ public struct ThemeColor: Codable, Equatable, Hashable, Sendable {
         return whiteContrast >= blackContrast ? .white : .black
     }
 }
+public enum ThemeGradientDirection: String, CaseIterable, Sendable {
+    case right, downRight = "down.right", down, downLeft = "down.left"
+    case left, upLeft = "up.left", up, upRight = "up.right"
+}
+
 public struct CustomTheme: Codable, Equatable, Sendable {
     public var background: ThemeColor
     public var secondary: ThemeColor
@@ -47,6 +52,13 @@ public struct CustomTheme: Codable, Equatable, Sendable {
     public var useGradient: Bool
     public var intensity: Double?
     public var grain: Double?
+    // Older palettes have no direction. Keep the original diagonal and omit
+    // its key when saving so switching back restores the original palette.
+    private var direction: String?
+    public var gradientDirection: ThemeGradientDirection {
+        get { direction.flatMap(ThemeGradientDirection.init(rawValue:)) ?? .downRight }
+        set { direction = newValue == .downRight ? nil : newValue.rawValue }
+    }
     public init(background: ThemeColor, secondary: ThemeColor, accent: ThemeColor, useGradient: Bool = true) { self.background = background; self.secondary = secondary; self.accent = accent; self.useGradient = useGradient }
     public var intensityValue: Double {
         guard let intensity, intensity.isFinite else { return 1 }

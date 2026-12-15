@@ -106,9 +106,16 @@ struct AppearancePanel: View {
                 ColorPicker("End", selection: customColor(\.secondary), supportsOpacity: false)
                 ColorPicker("Accent", selection: customColor(\.accent), supportsOpacity: false)
             }.font(.system(size: 11))
-            Toggle("Use a gradient", isOn: Binding(get: { store.activeTheme.palette.useGradient }, set: {
-                var palette = store.activeTheme.palette; palette.useGradient = $0; store.setCustomTheme(palette)
-            }))
+            Toggle("Use a gradient", isOn: paletteBinding(\.useGradient))
+            if store.activeTheme.palette.useGradient {
+                Picker("Gradient direction", selection: paletteBinding(\.gradientDirection)) {
+                    ForEach(ThemeGradientDirection.allCases, id: \.self) { direction in
+                        let name = direction.rawValue.replacingOccurrences(of: ".", with: " ").capitalized
+                        Image(systemName: "arrow." + direction.rawValue)
+                            .accessibilityLabel(name).help(name).tag(direction)
+                    }
+                }.pickerStyle(.segmented)
+            }
             VStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
                     HStack { Text("Color intensity"); Spacer(); Text("\(Int(store.activeTheme.palette.intensityValue * 100))%").monospacedDigit().foregroundStyle(.secondary) }
@@ -163,8 +170,19 @@ struct AppearancePanel: View {
     private func appearanceBinding<Value>(_ path: WritableKeyPath<AppearanceSettings, Value>) -> Binding<Value> {
         Binding(get: { store.appearance[keyPath: path] }, set: { var settings = store.appearance; settings[keyPath: path] = $0; store.appearance = settings })
     }
+    private func paletteBinding<Value: Equatable>(_ path: WritableKeyPath<CustomTheme, Value>) -> Binding<Value> {
+        let spaceID = store.space.id
+        return Binding(get: { store.activeTheme.palette[keyPath: path] }, set: { value in
+            guard store.space.id == spaceID, store.canManageSpace(spaceID) else { return }
+            var palette = store.activeTheme.palette
+            guard palette[keyPath: path] != value else { return }
+            palette[keyPath: path] = value
+            store.setCustomTheme(palette)
+        })
+    }
     private func customColor(_ path: WritableKeyPath<CustomTheme, ThemeColor>) -> Binding<Color> {
-        Binding(get: { store.activeTheme.palette[keyPath: path].color }, set: { var palette = store.activeTheme.palette; palette[keyPath: path] = ThemeColor($0); store.setCustomTheme(palette) })
+        let value = paletteBinding(path)
+        return Binding(get: { value.wrappedValue.color }, set: { value.wrappedValue = ThemeColor($0) })
     }
 
     private func themeEffect(_ path: WritableKeyPath<CustomTheme, Double?>,

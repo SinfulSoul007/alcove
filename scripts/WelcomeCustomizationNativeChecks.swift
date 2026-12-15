@@ -95,10 +95,9 @@ import Vision
             return fraction > minimum
         }
 
-        let theme = AppearanceTheme(palette: SidebarTheme.lavender.palette)
         var settings = AppearanceSettings()
-        func preview(_ value: AppearanceSettings) -> some View {
-            AppearancePreview(theme: theme, settings: value).frame(width: 480, height: 260).padding(20)
+        func preview(_ value: AppearanceSettings, palette: CustomTheme = SidebarTheme.lavender.palette) -> some View {
+            AppearancePreview(theme: AppearanceTheme(palette: palette), settings: value).frame(width: 480, height: 260).padding(20)
                 .background(Color(nsColor: .windowBackgroundColor))
         }
         let host = mount(preview(settings), size: NSSize(width: 520, height: 300))
@@ -115,6 +114,14 @@ import Vision
         settings = AppearanceSettings(); settings.alwaysShowCloseButtons = true; host.rootView = preview(settings)
         let close = try await capture(host, "preview-close-buttons")
         check(previewChanged(baseline, close, "close-buttons", minimum: 0.0001), "Always showing close buttons visibly updates the live preview")
+        var palette = CustomTheme(background: .init(0.12, 0.06, 0.24), secondary: .init(0.04, 0.28, 0.26), accent: .white)
+        host.rootView = preview(settings, palette: palette)
+        let diagonal = try await capture(host, "preview-diagonal")
+        palette.gradientDirection = .upLeft
+        host.rootView = preview(settings, palette: palette)
+        let reversed = try await capture(host, "preview-reversed")
+        check(previewChanged(diagonal, reversed, "gradient-direction", minimum: 0.04),
+              "Reversing the gradient redistributes the same colors in the live preview")
         host.window?.orderOut(nil)
 
         let panel = mount(AppearancePanel(store: store, availableHeight: 400, onResetSidebarWidth: {}), size: NSSize(width: 720, height: 400))
