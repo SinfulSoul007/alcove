@@ -2,6 +2,25 @@ import AppKit
 import UniformTypeIdentifiers
 import BrowserCore
 
+/// Serve the immutable tab description directly. AppKit can request promised
+/// pasteboard data while the main thread waits for a drag or quit to finish.
+private final class SidebarDragWriter: NSObject, NSItemProviderWriting {
+    static var writableTypeIdentifiersForItemProvider: [String] { [SidebarTabDrag.contentType.identifier] }
+    private let data: Data
+
+    init(data: Data) { self.data = data }
+
+    func loadData(withTypeIdentifier typeIdentifier: String,
+                  forItemProviderCompletionHandler completion: @escaping @Sendable (Data?, Error?) -> Void) -> Progress? {
+        guard typeIdentifier == SidebarTabDrag.contentType.identifier else {
+            completion(nil, CocoaError(.coderInvalidValue))
+            return nil
+        }
+        completion(data, nil)
+        return nil
+    }
+}
+
 struct SidebarTabDrag: Codable, Equatable {
     static let contentType = UTType(exportedAs: "dev.openbrowser.mac.sidebar-tab", conformingTo: .data)
     static let dropTypes: [UTType] = [contentType, .text]
@@ -20,12 +39,7 @@ struct SidebarTabDrag: Codable, Equatable {
     func itemProvider() -> NSItemProvider {
         let provider = NSItemProvider()
         guard let data = try? JSONEncoder().encode(self) else { return provider }
-        provider.registerDataRepresentation(forTypeIdentifier: Self.contentType.identifier, visibility: .ownProcess) { complete in
-            // AppKit can be reading the drag pasteboard synchronously on the
-            // main thread. Only the immutable snapshot crosses this boundary.
-            complete(data, nil)
-            return nil
-        }
+        provider.registerObject(SidebarDragWriter(data: data), visibility: .ownProcess)
         return provider
     }
 
