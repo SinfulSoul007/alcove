@@ -12,11 +12,13 @@ final class SidebarViewportTransition {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         private var link: CADisplayLink?
-        private var frames = 0
+        private var remainingIntervals = 0
         private var completion: (() -> Void)?
 
-        func waitForPresentation(_ completion: @escaping () -> Void) {
+        func waitForPresentation(intervals: Int, _ completion: @escaping () -> Void) {
+            stop()
             guard let window else { completion(); return }
+            remainingIntervals = intervals
             self.completion = completion
             let link = window.displayLink(target: self, selector: #selector(tick(_:)))
             self.link = link
@@ -25,10 +27,8 @@ final class SidebarViewportTransition {
 
         @objc private func tick(_ sender: CADisplayLink) {
             guard sender === link else { return }
-            // WebKit can acknowledge a resize before AppKit commits the layer
-            // tree. Allow a commit and two display intervals for presentation.
-            frames += 1
-            guard frames >= 3 else { return }
+            remainingIntervals -= 1
+            guard remainingIntervals <= 0 else { return }
             let action = completion
             stop()
             action?()
@@ -122,8 +122,7 @@ final class SidebarViewportTransition {
         web.takeSnapshot(with: config) { [weak self, weak web, weak host] image, _ in
             guard let self else { return }
             self.capturing = false
-            guard self.operation == token, let action = self.pendingResize else { return }
-            self.timeout?.cancel()
+            guard self.operation == token, self.pendingResize != nil else { return }
             guard let image, let web, let host, current(),
                   web.bounds.size == size, image.size == size else {
                 self.finish()
@@ -141,38 +140,57 @@ final class SidebarViewportTransition {
             view.image = image
             host.addSubview(view, positioned: .above, relativeTo: web)
             self.cover = view
-            self.pendingResize = nil
-            action()
-            guard self.operation == token else { return }
-            self.timeout = Task { [weak self] in
-                // The normal path ends at the paint callback. Bound the
-                // fallback even if the content process stops responding.
-                try? await Task.sleep(for: .milliseconds(400))
-                if !Task.isCancelled, self?.operation == token { self?.finish() }
+            // A resized WebContent layer can arrive while macOS 15 is still
+            // displaying the pinned host. Give the cover its own presentation
+            // before growing the page. The original 125 ms deadline still applies.
+            let begin = { @MainActor [weak self, weak view, weak web] in
+                guard let self, self.operation == token else { return }
+                guard let view, self.cover === view, let web, current(),
+                      view.superview === web.superview, web.bounds.size == size,
+                      web.window?.inLiveResize == false else { self.finish(); return }
+                self.beginResize(web: web, size: size, token: token, current: current)
             }
-            self.observation = Task { [weak self, weak web] in
-                var requested = false
-                while !Task.isCancelled, self?.operation == token {
-                    guard let web, current() else { self?.finish(); return }
-                    if !requested, web.bounds.width != size.width {
-                        requested = true
-                        // A tiny after-updates read orders the handoff after the
-                        // resized document. No page pixels are written to disk.
-                        let fence = WKSnapshotConfiguration()
-                        fence.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
-                        fence.afterScreenUpdates = true
-                        self?.capturing = true
-                        web.takeSnapshot(with: fence) { [weak self] _, _ in
-                            self?.capturing = false
+            if pinned { begin() }
+            else { view.waitForPresentation(intervals: 2, begin) }
+        }
+    }
+
+    private func beginResize(web: WKWebView, size: CGSize, token: UUID,
+                             current: @escaping @MainActor () -> Bool) {
+        guard let action = pendingResize else { return }
+        timeout?.cancel()
+        self.pendingResize = nil
+        action()
+        guard self.operation == token else { return }
+        self.timeout = Task { [weak self] in
+            // The normal path ends at the paint callback. Bound the
+            // fallback even if the content process stops responding.
+            try? await Task.sleep(for: .milliseconds(400))
+            if !Task.isCancelled, self?.operation == token { self?.finish() }
+        }
+        self.observation = Task { [weak self, weak web] in
+            var requested = false
+            while !Task.isCancelled, self?.operation == token {
+                guard let web, current() else { self?.finish(); return }
+                if !requested, web.bounds.width != size.width {
+                    requested = true
+                    // A tiny after-updates read orders the handoff after the
+                    // resized document. No page pixels are written to disk.
+                    let fence = WKSnapshotConfiguration()
+                    fence.rect = CGRect(x: 0, y: 0, width: 1, height: 1)
+                    fence.afterScreenUpdates = true
+                    self?.capturing = true
+                    web.takeSnapshot(with: fence) { [weak self] _, _ in
+                        self?.capturing = false
+                        guard self?.operation == token else { return }
+                        // The paint reply can precede an AppKit commit.
+                        self?.cover?.waitForPresentation(intervals: 3) { [weak self] in
                             guard self?.operation == token else { return }
-                            self?.cover?.waitForPresentation { [weak self] in
-                                guard self?.operation == token else { return }
-                                self?.finish()
-                            }
+                            self?.finish()
                         }
                     }
-                    try? await Task.sleep(for: .milliseconds(8))
                 }
+                try? await Task.sleep(for: .milliseconds(8))
             }
         }
     }
