@@ -161,6 +161,21 @@ import BrowserCore
         let replacement = WKWebView(frame:.zero,configuration:configuration);attachment.setContent(replacement)
         check(replacement.frame == attachment.bounds && attached.superview == nil,"Replacing an attached document immediately fills the same viewport and detaches only the old view")
         try await checkResizeReadiness(attached, replacement, check)
+        // At minimum width the address shares its row with Reader and Extensions.
+        // Measure the native control with both website actions, without loading a page.
+        do {
+            let sample = BrowserStore(isPrivate: true)
+            defer { sample.shutdown() }
+            sample.update(sample.selectedID!) { $0.url = "https://example.org/" }
+            let address = NSHostingView(rootView: BrowserAddressControl(store: sample, inTitlebar: false, compactInsets: true)
+                .fixedSize(horizontal: true, vertical: true))
+            // The other 70 points are the row margins (16), buttons (24 + 22) and gaps (8).
+            let available: CGFloat = 126
+            let required = address.fittingSize.width
+            check(sample.sidebarAddressURL?.host == "example.org" && required > 60 && required <= available,
+                  "A short host fits beside the connection, copy, reader and extension controls at 196 points")
+            if required > available { print("Address needs \(required) points with \(available) available") }
+        }
         for width in [196.0, 223.0, 236.0] {
             let chromeStore = BrowserStore(isPrivate: true)
             let domain = "Alcove.SidebarChrome.\(UUID())"

@@ -7,6 +7,7 @@ import BrowserCore
 struct BrowserAddressControl: View {
     @ObservedObject var store: BrowserStore
     let inTitlebar: Bool
+    var compactInsets = false
 
     var body: some View {
         let address = store.primaryWebsiteView?.url ?? store.sidebarAddressURL
@@ -14,9 +15,13 @@ struct BrowserAddressControl: View {
         let addressLabel = EaselRoute.isNative(address?.absoluteString ?? "") ? "Easel" :
             (address?.isFileURL == true ? address?.lastPathComponent : address?.host)
         let text = addressLabel ?? "Search or enter URL"
+        // When Extensions shares the address row, reclaim the space around
+        // the icons while preserving their full 24-point interaction areas.
+        let tight = compactInsets && canCopy && store.pageEngine != .chromium
+        let iconInset: CGFloat = tight ? 2 : 4
         HStack(spacing: 0) {
             if store.pageEngine != .chromium {
-                ConnectionInformationControl(store: store, web: store.primaryWebsiteView).padding(.leading, 4)
+                ConnectionInformationControl(store: store, web: store.primaryWebsiteView).padding(.leading, iconInset)
             }
             Button { store.showCommand() } label: {
                 Group {
@@ -32,14 +37,15 @@ struct BrowserAddressControl: View {
                     .font(.system(size: 12, weight: .medium)).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: inTitlebar ? .center : .leading)
                     .frame(height: inTitlebar ? 28 : 36)
-                    .padding(.leading, store.pageEngine == .chromium ? 10 : 3).padding(.trailing, 4)
+                    .padding(.leading, store.pageEngine == .chromium ? 10 : (tight ? 0 : 3))
+                    .padding(.trailing, tight ? 0 : 4)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain).help(canCopy ? text + "\nSearch or enter URL (⌘L)" : "Search or enter URL (⌘L)")
             .accessibilityLabel("Website Address").accessibilityValue(text)
             if canCopy {
                 SidebarCopyAddressButton { store.copyPrimaryAddress(to: .general) }
-                    .id(address).padding(.trailing, 4)
+                    .id(address).padding(.trailing, iconInset)
             }
         }.background(store.activeTheme.tile, in: RoundedRectangle(cornerRadius: inTitlebar ? 8 : 10))
     }

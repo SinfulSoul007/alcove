@@ -123,7 +123,7 @@ struct BrowserSidebar: View {
                 .frame(maxWidth: .infinity, alignment: .leading).frame(height: chrome.height)
                 .background(NativeChromeReader(chrome: chrome))
             HStack(spacing: extensionsInTitlebar ? 8 : 4) {
-                BrowserAddressControl(store: store, inTitlebar: false)
+                BrowserAddressControl(store: store, inTitlebar: false, compactInsets: !extensionsInTitlebar)
                 ReaderControl(store: store, web: store.primaryPeekView ?? store.currentView)
                 if !extensionsInTitlebar && (store.sidebarVisible || pendingHide) { extensions }
             }.padding(.horizontal, 8).padding(.bottom, 8)
