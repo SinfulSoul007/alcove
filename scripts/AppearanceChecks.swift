@@ -92,6 +92,20 @@ check([light, dark, extremes, originalTheme, muted].allSatisfy { minimumLabelCon
 check(light.resolvedForDisplay.secondaryLabelOpacity(for: .black) < 0.88 &&
       dark.resolvedForDisplay.secondaryLabelOpacity(for: .white) < 0.90,
       "Muted labels preserve hierarchy when the surface has enough contrast")
+let gray = ThemeColor(0.39, 0.39, 0.39)
+var solid = CustomTheme(background: gray, secondary: .white, accent: gray, useGradient: false)
+solid.grain = 1
+let textured = solid.resolvedForDisplay
+check(sameColor(textured.background, ThemeColor(0.2925, 0.2925, 0.2925)) &&
+      sameColor(textured.accent, ThemeColor(0.695, 0.695, 0.695)) &&
+      textured.secondaryLabelOpacity(for: .white) == 0.75 && minimumLabelContrast(solid) >= 4.5,
+      "Solid themes ignore the unused stop and preserve contrast through the brightest grain")
+solid.grain = 0
+let flat = solid.resolvedForDisplay
+check(sameColor(flat.background, ThemeColor(0.3315, 0.3315, 0.3315)) &&
+      sameColor(flat.accent, ThemeColor(0.6645, 0.6645, 0.6645)) &&
+      flat.secondaryLabelOpacity(for: .white) == 0.7,
+      "Removing grain recomputes the solid background, accent and muted text")
 var malformed = muted
 malformed.intensity = -.infinity
 malformed.grain = 2

@@ -28,15 +28,25 @@ public struct ThemeColor: Codable, Equatable, Hashable, Sendable {
         return ThemeColor(gray + (red - gray) * amount, gray + (green - gray) * amount,
                           gray + (blue - gray) * amount)
     }
-    public func contrast(with other: ThemeColor) -> Double { (max(luminance, other.luminance) + 0.05) / (min(luminance, other.luminance) + 0.05) }
+    public func contrast(with other: ThemeColor) -> Double {
+        Self.contrast(luminance, other.luminance)
+    }
+    fileprivate static func contrast(_ a: Double, _ b: Double) -> Double {
+        (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
     public var luminance: Double {
         func linear(_ value: Double) -> Double { value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4) }
         return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
     }
     public static func readableForeground(over colors: [ThemeColor]) -> ThemeColor {
         guard !colors.isEmpty else { return .white }
-        let whiteContrast = colors.map { 1.05 / ($0.luminance + 0.05) }.min() ?? 1
-        let blackContrast = colors.map { ($0.luminance + 0.05) / 0.05 }.min() ?? 1
+        var whiteContrast = Double.infinity
+        var blackContrast = Double.infinity
+        for color in colors {
+            let value = color.luminance + 0.05
+            whiteContrast = min(whiteContrast, 1.05 / value)
+            blackContrast = min(blackContrast, value / 0.05)
+        }
         return whiteContrast >= blackContrast ? .white : .black
     }
 }
@@ -70,22 +80,28 @@ public struct CustomTheme: Codable, Equatable, Sendable {
     }
     public var grainOpacity: Double { grainValue * 0.08 }
 
-    private var surfaceSamples: [ThemeColor] {
-        let colors = (0...16).map {
-            background.mixed(with: useGradient ? secondary : background, fraction: Double($0) / 16)
-        }
+    // Stop sampling a rejected shade as soon as it fails. Flat backgrounds
+    // have a single stop, but still need both extremes of any grain.
+    private func surfaceMatches(_ test: (ThemeColor) -> Bool) -> Bool {
         let grain = grainOpacity
-        guard grain > 0 else { return colors }
-        return colors.flatMap { [$0.mixed(with: .black, fraction: grain), $0.mixed(with: .white, fraction: grain)] }
+        let end = useGradient ? secondary : background
+        let last = background == end ? 0 : 16
+        for step in 0...last {
+            let stop = background.mixed(with: end, fraction: Double(step) / 16)
+            if grain > 0 {
+                guard test(stop.mixed(with: .black, fraction: grain)),
+                      test(stop.mixed(with: .white, fraction: grain)) else { return false }
+            } else if !test(stop) { return false }
+        }
+        return true
     }
 
     /// Use on the resolved palette. Measure the composited label rather than
     /// the opaque foreground, including both extremes of the texture.
     public func secondaryLabelOpacity(for foreground: ThemeColor) -> Double {
-        let samples = surfaceSamples
         for step in 12..<20 {
             let opacity = Double(step) / 20
-            if samples.allSatisfy({ $0.contrast(with: $0.mixed(with: foreground, fraction: opacity)) >= 4.6 }) {
+            if surfaceMatches({ $0.contrast(with: $0.mixed(with: foreground, fraction: opacity)) >= 4.6 }) {
                 return opacity
             }
         }
@@ -99,16 +115,26 @@ public struct CustomTheme: Codable, Equatable, Sendable {
         var resolved = self
         let foreground = ThemeColor.readableForeground(over: useGradient ? [start, end] : [start])
         let shade: ThemeColor = foreground == .white ? .black : .white
+        let textLuminance = foreground.luminance
+        var backgrounds = [Double]()
+        backgrounds.reserveCapacity(useGradient ? (grainOpacity > 0 ? 34 : 17) : 2)
         for step in 0...20 {
+            backgrounds.removeAll(keepingCapacity: true)
             let amount = Double(step) / 20
             resolved.background = start.mixed(with: shade, fraction: amount)
             resolved.secondary = end.mixed(with: shade, fraction: amount)
-            if resolved.surfaceSamples.allSatisfy({ foreground.contrast(with: $0) >= 7 }) { break }
+            if resolved.surfaceMatches({ stop in
+                let value = stop.luminance
+                guard ThemeColor.contrast(textLuminance, value) >= 7 else { return false }
+                backgrounds.append(value)
+                return true
+            }) { break }
         }
-        let backgrounds = resolved.surfaceSamples
+        // Reuse the accepted surface luminances across accent candidates.
         for step in 0...20 {
             resolved.accent = accent.mixed(with: foreground, fraction: Double(step) / 20)
-            if backgrounds.allSatisfy({ resolved.accent.contrast(with: $0) >= 3 }) { break }
+            let value = resolved.accent.luminance
+            if backgrounds.allSatisfy({ ThemeColor.contrast(value, $0) >= 3 }) { break }
         }
         return resolved
     }
