@@ -199,6 +199,7 @@ import BrowserCore
         defer {defaults.removePersistentDomain(forName:suite);store.shutdown()}
         store.onboardingVisible = false
         var settings = store.appearance;settings.animationsEnabled = false;store.appearance = settings
+        settings.favoriteColumns = 3
         let pageID = store.selectedID!;store.update(pageID){$0.url = "about:blank"}
         let web = store.view(for:pageID)
         var library = store.library;library.favoriteTabs = (0..<24).map {i in
@@ -271,6 +272,16 @@ import BrowserCore
                 check(menus.count >= 2 && menus.allSatisfy {let r = $0.convert($0.bounds,to:nil);return r.minY >= bounds.minY && r.maxY <= bounds.maxY},"Space and footer controls remain reachable at \(name)")
                 if scrolls.count == 3 {
                     let today = scrolls[0],pins = scrolls[1],favorites = scrolls[2]
+                    // Measure the mounted grid independently of the height calculation.
+                    // All three widths fit three columns, even at the larger text scale.
+                    let rows = CGFloat(store.favorites.count / settings.favoriteColumns)
+                    let stride = ((favorites.documentView?.bounds.height ?? 0) + 7) / rows
+                    let extent = favorites.contentView.bounds.height + 7
+                    let visibleRows = (extent / stride).rounded()
+                    let expectedRows: CGFloat = height == 820 ? 4 : (height == 494 ? 2 : 1)
+                    check(visibleRows == expectedRows && (32.5...48.5).contains(stride - 7) &&
+                          abs(extent - stride * visibleRows) <= 1,
+                          "Favorites shows whole rows at \(name) (height \(extent - 7), row pitch \(stride))")
                     let pinnedFrame = pins.convert(pins.bounds,to:nil),pinOffset = pins.contentView.bounds.origin,favoriteOffset = favorites.contentView.bounds.origin
                     let travel = max(0,(today.documentView?.bounds.height ?? 0) - today.contentView.bounds.height)
                     today.contentView.scroll(to:NSPoint(x:0,y:travel));today.reflectScrolledClipView(today.contentView);await settle()

@@ -4,6 +4,28 @@ import WebKit
 import UniformTypeIdentifiers
 import BrowserCore
 
+/// Keep the resting viewport aligned to the tile grid. The 25-point badge
+/// retains at least four points of space above and below in a compact row.
+struct SidebarFavoriteGrid {
+    static let gap = 7.0
+    let tileHeight: Double
+    let height: Double
+
+    init(count: Int, columns: Int, budget: Double) {
+        let rows = (count + columns - 1) / columns
+        let pitch = 33 + Self.gap
+        let limit = min(4, Double(rows))
+        let visible = min(limit, max(1, floor((budget + Self.gap) / pitch)))
+        guard visible > 0 else {
+            tileHeight = 48
+            height = 0
+            return
+        }
+        tileHeight = min(48, max(33, floor((budget + Self.gap) / visible) - Self.gap))
+        height = min(budget, visible * (tileHeight + Self.gap) - Self.gap)
+    }
+}
+
 /// The complete sidebar keeps its native tracking and chrome models owned by
 /// BrowserUI, while its layout has a separate SwiftUI dependency boundary.
 struct BrowserSidebar: View {
@@ -59,17 +81,15 @@ struct BrowserSidebar: View {
         let favorites = store.favorites
         let columns = appearance.columns(for: width)
         let hasMiniPlayer = showsMiniPlayer
-        let favoriteRows = Double((favorites.count + columns - 1) / columns)
         // Reserve chrome, both section headers and the footer before dividing the scrollable space.
         let pool = max(0, windowHeight - chrome.height - 197 - (favorites.isEmpty ? 0 : 8) - (hasMiniPlayer ? 72 : 0))
         let rowHeight = appearance.rowHeight + 3
         let pinnedCollapsed = space.pinnedShelfCollapsed == true
         let pinnedDemand = pinnedCollapsed ? 0 : max(32, lists.saved.height(rowHeight: appearance.rowHeight))
         let todayDemand = max(32, Double(today.count) * rowHeight)
-        let favoriteDemand = min(224, max(0, favoriteRows * 55 - 7))
         let favoriteBudget = max(pool * 0.30, pool - pinnedDemand - todayDemand)
-        let favoritesHeight = min(favoriteDemand, favoriteBudget)
-        let remaining = pool - favoritesHeight
+        let grid = SidebarFavoriteGrid(count: favorites.count, columns: columns, budget: favoriteBudget)
+        let remaining = pool - grid.height
         // Keep the shelves separately scrollable and let them use space Today doesn't need.
         let pinnedBudget = max(min(260, remaining * 0.5), remaining - todayDemand)
         let pinnedHeight = min(pinnedDemand, pinnedBudget)
@@ -111,11 +131,14 @@ struct BrowserSidebar: View {
                 if !favorites.isEmpty {
                     SidebarTabScrollView(positions: sidebarTabPositions(favorites), focusedTab: store.focusedID,
                                          theme: theme, motion: motion, showsIndicators: false) {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: columns), spacing: 7) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: SidebarFavoriteGrid.gap), count: columns),
+                              spacing: SidebarFavoriteGrid.gap) {
                         ForEach(favorites) { tab in
                             let actions = tab.pinned ? store.pinnedAddressActions(for: tab.id) : .unavailable
                             Button { store.selectAny(tab.id) } label: {
-                                SiteBadge(url: tab.homeURL ?? tab.url, large: true, image: appearance.showFavicons ? store.siteIcons[tab.id] : nil).frame(maxWidth: .infinity).frame(height: 48).background(store.focusedID == tab.id ? theme.selected : theme.tile, in: RoundedRectangle(cornerRadius: 10))
+                                SiteBadge(url: tab.homeURL ?? tab.url, large: true, image: appearance.showFavicons ? store.siteIcons[tab.id] : nil)
+                                    .frame(maxWidth: .infinity).frame(height: grid.tileHeight)
+                                    .background(store.focusedID == tab.id ? theme.selected : theme.tile, in: RoundedRectangle(cornerRadius: 10))
                             }.buttonStyle(.plain).help(tab.sidebarTitle).accessibilityLabel(tab.sidebarTitle)
                                 .onDrag { store.beginSidebarTabDrag(tab.id) }.contextMenu {
                                     PinnedAddressMenu(store: store, tabID: tab.id, actions: actions)
@@ -139,7 +162,7 @@ struct BrowserSidebar: View {
                                 .sidebarTabScrollTarget(tab.id)
                         }
                     }
-                    }.frame(height: favoritesHeight).accessibilityLabel("Favorites").padding(.horizontal, 8).padding(.bottom, 8).onDrop(of: SidebarTabDrag.dropTypes, delegate: TabDrop(store: store, section: .favorites))
+                    }.frame(height: grid.height).accessibilityLabel("Favorites").padding(.horizontal, 8).padding(.bottom, 8).onDrop(of: SidebarTabDrag.dropTypes, delegate: TabDrop(store: store, section: .favorites))
                 }
                 HStack {
                     Text(store.space.name.isEmpty ? "Space" : store.space.name)
