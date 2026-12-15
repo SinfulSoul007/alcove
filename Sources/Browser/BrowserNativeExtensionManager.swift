@@ -304,7 +304,8 @@ private struct NativeExtensionManagerView:View {
                             Button("Load Unpacked Extension…",systemImage:"folder.badge.plus",action:load)
                         }.fixedSize()
                     }
-                    Text("Choose Add to Chrome on a store listing. Original uBlock Origin uses a separate verified release.").font(.caption).foregroundStyle(.secondary)
+                    Text("On a listing, open Extensions → Review This Extension or use Add to Chrome. For original uBlock Origin, choose Install uBlock Origin here.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }.disabled(model.busy || model.isClosed)
             }
             TextField("Search installed extensions",text:$model.query).textFieldStyle(.roundedBorder)
