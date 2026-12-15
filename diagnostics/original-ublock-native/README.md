@@ -71,7 +71,7 @@ python3 -B -m unittest discover -s diagnostics/chromium-delivery -p 'local_nativ
 
 The existing Ubuntu package-input job discovers these checks. They cover response generation, request accounting, evidence validation, bounded process logs and timeout cleanup using an owned Python process. Native filtering and installer behavior require the separately launched fixture.
 
-On ARM64 macOS, the fixture location check uses the production launch plan and startup gate with Foundation and Darwin only. Set `macos_26_5_sdk` to the explicit SDK path and run from the repository root.
+On ARM64 macOS, offline Swift checks exercise the production launch plan, helper startup gate, and registry readback used by the diagnostic. They simulate a failed refresh retaining a previously valid uBlock row. Set `macos_26_5_sdk` to the explicit SDK path and run from the repository root.
 
 ```sh
 (
@@ -85,7 +85,8 @@ On ARM64 macOS, the fixture location check uses the production launch plan and s
     Sources/BrowserCore/EngineProfiles.swift Sources/BrowserCore/EngineLaunch.swift \
     Sources/BrowserCore/EngineDerivedIdentity.swift -o "$scratch/BrowserCore.o" &&
   /usr/bin/swiftc "${swiftc_flags[@]}" -I "$scratch" "$scratch/BrowserCore.o" \
-    "$qa/UBlockFixtureLocation.swift" "$qa/UBlockFixtureLocationChecks.swift" -o "$scratch/checks" &&
+    "$qa/UBlockFixtureLocation.swift" "$qa/DerivedChromiumNativeExtensionLane.swift" \
+    "$qa/UBlockFixtureLocationChecks.swift" -o "$scratch/checks" &&
   "$scratch/checks"
 )
 ```

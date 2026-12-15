@@ -4,6 +4,8 @@ import ArdiaCore
 import BrowserCore
 import Foundation
 
+extension EngineExtensionCatalogEntry: UBlockCatalogRow {}
+
 /// A separate lane for the actual signed/disposable diagnostic host. It uses
 /// Alcove's normal installer and private opt-in while leaving the payload intact.
 @MainActor enum DerivedChromiumNativeExtensionLane {
@@ -93,18 +95,21 @@ import Foundation
         normal.window.makeKeyAndOrderFront(nil)
         let manager = try await openManager(normal, provider: provider)
         let model = manager.model
-        try require(original(in: model).isEmpty, "Original uBlock is already present in the normal profile")
+        guard try readback(model)?.absent() == true else {
+            throw FixtureError("Expected a normal registry without uBlock Origin")
+        }
         report.catalogTransitions.append("normal initially absent")
         guard let managerWindow = manager.window else { throw FixtureError("Missing normal manager window") }
         model.installOriginalUBlock(from: managerWindow)
-        try await confirm(in: managerWindow, message: "Install uBlock Origin?", button: "Install uBlock Origin")
+        try await confirm(in: managerWindow, message: "Install uBlock Origin?", button: "Install uBlock Origin",
+                          monitoring: model)
         report.consentActions.append("normal reviewer pressed Install uBlock Origin")
         try await wait("normal uBlock installed and enabled", seconds: 90) {
-            if let failure = model.installationError { throw FixtureError("Normal install error: \(failure)") }
-            let rows = original(in: model)
-            return !model.busy && rows.count == 1 && rows[0].enabled && !rows[0].incognito
+            try readback(model)?.installed(enabled: true) != nil
         }
-        guard let entry = original(in: model).first else { throw FixtureError("Missing approved normal catalog row") }
+        guard let entry = try readback(model)?.installed(enabled: true) else {
+            throw FixtureError("Missing approved normal catalog row")
+        }
         report.extensionID = entry.id
         report.catalogTransitions.append("normal enabled, private access off")
         _ = try await probe("normal enabled blocks the script", allow: false, browser: normal, origin: origin,
@@ -124,10 +129,13 @@ import Foundation
         }
         _ = try await probe("explicitly opted-in private blocks the script", allow: false, browser: firstPrivate,
                             origin: origin, host: host, runtime: runtime, report: &report)
+        guard try readback(model) != nil else {
+            throw FixtureError("Normal manager was unavailable before the post-opt-in refresh")
+        }
         model.refresh()
         try require(model.busy, "The normal manager did not start a fresh registry read after private opt-in")
         try await wait("normal registry private access remains off after private opt-in") {
-            !model.busy && model.catalog?.entries.contains(where: { $0.id == entry.id && $0.enabled && !$0.incognito }) == true
+            try readback(model)?.installed(id: entry.id, enabled: true) != nil
         }
         report.catalogTransitions.append("normal private access still off after private opt-in")
 
@@ -148,7 +156,7 @@ import Foundation
         try await confirm(in: managerWindow, message: "Remove “uBlock Origin”?", button: "Remove")
         report.consentActions.append("normal manager reviewer pressed Remove")
         try await wait("normal registry confirms the exact extension is absent") {
-            !model.busy && model.catalog.map { !$0.entries.contains(where: { $0.id == entry.id }) } == true
+            try readback(model)?.absent(id: entry.id) == true
         }
         report.catalogTransitions.append("normal uninstalled")
         _ = try await probe("normal uninstall restores the script", allow: true, browser: normal, origin: origin,
@@ -170,8 +178,11 @@ import Foundation
                     "The new private probe did not use a distinct private profile group")
     }
 
-    private static func original(in model: BrowserNativeExtensionManagerModel) -> [EngineExtensionCatalogEntry] {
-        model.catalog?.entries.filter { $0.name == "uBlock Origin" && $0.version == EngineOriginalUBlockRelease.version } ?? []
+    private static func readback(_ model: BrowserNativeExtensionManagerModel) throws
+        -> UBlockCatalogReadback<EngineExtensionCatalogEntry>? {
+        try UBlockCatalogReadback(rows: model.catalog?.entries, version: EngineOriginalUBlockRelease.version,
+                                  isClosed: model.isClosed, busy: model.busy,
+                                  error: model.error, installationError: model.installationError)
     }
 
     private static func browser(in window: NSWindow, host: AppDelegate,
@@ -203,8 +214,9 @@ import Foundation
                                              profileID: browser.store.activeProfileID),
                     "Normal extension manager refused the exact owned profile")
         try await wait("authoritative normal manager catalog") {
-            let manager = BrowserNativeExtensionManagerWindow.active
-            return manager?.model.profileID == browser.store.activeProfileID && manager?.model.catalog != nil
+            guard let manager = BrowserNativeExtensionManagerWindow.active,
+                  manager.model.profileID == browser.store.activeProfileID else { return false }
+            return try readback(manager.model) != nil
         }
         guard let manager = BrowserNativeExtensionManagerWindow.active,
               manager.model.profileID == browser.store.activeProfileID else { throw FixtureError("Normal manager disappeared") }
@@ -213,13 +225,13 @@ import Foundation
 
     private static func setEnabled(_ enabled: Bool, id: String, manager: BrowserNativeExtensionManagerWindow) async throws {
         manager.surface()
-        guard let row = manager.model.catalog?.entries.first(where: { $0.id == id }),
-              row.enabled != enabled, manager.model.canModify(row) else {
+        guard let row = try readback(manager.model)?.installed(id: id, enabled: !enabled),
+              manager.model.canModify(row) else {
             throw FixtureError("Normal manager did not expose the exact actionable row")
         }
         manager.model.perform(.setEnabled(id, enabled))
         try await wait("confirmed enabled=\(enabled) registry readback") {
-            !manager.model.busy && manager.model.catalog?.entries.contains(where: { $0.id == id && $0.enabled == enabled }) == true
+            try readback(manager.model)?.installed(id: id, enabled: enabled) != nil
         }
     }
 
@@ -270,8 +282,13 @@ import Foundation
         return parent
     }
 
-    private static func confirm(in parent: NSWindow, message: String, button title: String) async throws {
+    private static func confirm(in parent: NSWindow, message: String, button title: String,
+                                monitoring model: BrowserNativeExtensionManagerModel? = nil) async throws {
         try await wait("owned sheet approval: \(title)", seconds: 90) {
+            if let model {
+                _ = try readback(model)
+                try require(model.busy, "Normal uBlock installation ended before the review sheet appeared")
+            }
             guard let sheet = parent.attachedSheet, sheet.sheetParent === parent, NSApp.keyWindow === sheet,
                   let view = sheet.contentView else { return false }
             return elements(view, type: NSTextField.self).contains { $0.stringValue == message } &&
@@ -363,3 +380,39 @@ import Foundation
 }
 
 #endif
+
+protocol UBlockCatalogRow {
+    var id: String { get }
+    var name: String { get }
+    var version: String { get }
+    var enabled: Bool { get }
+    var incognito: Bool { get }
+}
+
+/// The manager retains its previous catalog when a refresh fails. Never use
+/// that snapshot as evidence of the outcome of the requested operation.
+struct UBlockCatalogReadback<Row: UBlockCatalogRow> {
+    private let rows: [Row]
+    private let version: String
+
+    init?(rows: [Row]?, version: String, isClosed: Bool, busy: Bool,
+          error: Error?, installationError: Error?) throws {
+        guard !isClosed else { throw FixtureFailure("Normal extension manager closed during the diagnostic") }
+        guard installationError == nil else { throw FixtureFailure("Normal uBlock installation failed") }
+        guard error == nil else { throw FixtureFailure("Normal extension registry operation failed") }
+        guard !busy, let rows else { return nil }
+        self.rows = rows
+        self.version = version
+    }
+
+    func installed(id: String? = nil, enabled: Bool) -> Row? {
+        let matches = rows.filter { $0.name == "uBlock Origin" }
+        guard matches.count == 1, let row = matches.first, row.version == version,
+              id == nil || row.id == id, row.enabled == enabled, !row.incognito else { return nil }
+        return row
+    }
+
+    func absent(id: String? = nil) -> Bool {
+        !rows.contains { $0.name == "uBlock Origin" || $0.id == id }
+    }
+}
