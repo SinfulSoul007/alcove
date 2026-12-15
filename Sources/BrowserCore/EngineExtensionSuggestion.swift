@@ -40,6 +40,25 @@ public struct EngineExtensionSuggestion: Identifiable, Sendable {
              "Saves pages to your Notion workspace.", .productivity, "bookmark.fill")
     ].compactMap { $0 }
 
+    /// An explicit match can surface the original installer alongside store
+    /// results. This never produces a store package or starts a download.
+    public static func matchesOriginalUBlock(_ input: String, category: Category? = nil) -> Bool {
+        guard category == nil || category == .privacy,
+              let destination = EngineExtensionInstallationDestination(storeInput: input) else { return false }
+        switch destination {
+        case .listing(let listing):
+            return EngineExtensionStoreListing.isOriginalUBlock(listing)
+        case .search:
+            let terms = input.split(whereSeparator: \.isWhitespace)
+            let keywords = "uBlock Origin original full uBO ad blocker adblocker gorhill privacy"
+            return terms.allSatisfy { keywords.localizedStandardContains(String($0)) }
+        case .webStore:
+            return category == .privacy
+        case .originalUBlockReleases:
+            return true
+        }
+    }
+
     /// No search terms leave the device until the user explicitly opens the store.
     public static func matching(_ input: String, category: Category? = nil) -> [Self] {
         let terms = input.split(whereSeparator: \.isWhitespace)

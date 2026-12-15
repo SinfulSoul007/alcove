@@ -51,9 +51,13 @@ public enum EngineExtensionStoreListing {
         return listing
     }
 
+    public static func isOriginalUBlock(_ listing: ExtensionStoreLocation) -> Bool {
+        listing.id == "cjpalhdlnbpafiamejdnhcphjbkeiagm"
+    }
+
     public static func permitsPackage(_ listing: ExtensionStoreLocation) -> Bool {
         // Original uBlock Origin stays on its reviewed, hash-pinned release path.
-        listing.id != "cjpalhdlnbpafiamejdnhcphjbkeiagm"
+        !isOriginalUBlock(listing)
     }
 }
 

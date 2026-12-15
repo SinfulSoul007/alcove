@@ -239,7 +239,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     }
     init(model:BrowserNativeExtensionManagerModel,sourceWindow:NSWindow,closed:@escaping @MainActor()->Void){
         self.model=model;self.closed=closed
-        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:700,height:560),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
+        let window=NSWindow(contentRect:NSRect(x:0,y:0,width:700,height:610),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         super.init(window:window)
         window.title="Extensions · "+model.profileName+" · Alcove";window.minSize=NSSize(width:560,height:400);window.isReleasedWhenClosed=false
         window.delegate=self;Self.registry[ObjectIdentifier(window)]=Weak(self)
@@ -308,6 +308,10 @@ private struct NativeExtensionManagerView:View {
     let load:()->Void
     let installCRX:()->Void
     let installOriginalUBlock:()->Void
+    private var showOriginalResult: Bool {
+        model.section == .discover && model.hasOriginalUBlockInstallationAction &&
+            EngineExtensionSuggestion.matchesOriginalUBlock(storeInput, category: category)
+    }
     var body:some View {
         VStack(alignment:.leading,spacing:12){
             HStack{
@@ -339,7 +343,7 @@ private struct NativeExtensionManagerView:View {
             if model.hasInstallationActions, !model.isClosed {
                 Divider()
                 HStack {
-                    if model.hasOriginalUBlockInstallationAction {
+                    if model.hasOriginalUBlockInstallationAction && !showOriginalResult {
                         Button("Install uBlock Origin…",systemImage:"shield.lefthalf.filled",action:installOriginalUBlock)
                     }
                     Button("Releases",systemImage:"arrow.up.right.square"){model.browse(.originalUBlockReleases)}
@@ -371,9 +375,9 @@ private struct NativeExtensionManagerView:View {
                 Text(value.rawValue).tag(Optional(value))
             }
         }.labelsHidden().pickerStyle(.segmented)
-        Text("Compatibility with Alcove is unverified. Open a listing and choose Extensions → Review This Extension to check permissions.")
+        Text("Compatibility is unverified. On a store listing, use Extensions → Review This Extension to check permissions.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        if suggestions.isEmpty {
+        if suggestions.isEmpty && !showOriginalResult {
             VStack(spacing: 8) {
                 Text("No matching suggestions").font(.headline)
                 Button("Show All Suggestions") { storeInput = ""; category = nil }
@@ -381,10 +385,26 @@ private struct NativeExtensionManagerView:View {
         } else {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
+                    if showOriginalResult { originalResult }
                     ForEach(suggestions) { item in suggestionCard(item) }
                 }.padding(3)
             }
         }
+    }
+
+    // The original is a reviewed release from the project's own repository.
+    // Keep the installer separate from both store navigation and CRX import.
+    private var originalResult: some View {
+        Button(action: installOriginalUBlock) {
+            resultLabel(name: "uBlock Origin", symbol: "shield.lefthalf.filled", tint: .teal,
+                        summary: "Original release by gorhill. Updates are manual.",
+                        detail: EngineOriginalUBlockRelease.version,
+                        action: "Download & Review…", icon: "arrow.down.circle")
+                .background(.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain).disabled(model.busy)
+        .accessibilityIdentifier("AlcoveOriginalUBlockResult")
+        .help("Download the original release from GitHub and review its permissions before installing")
     }
 
     private func suggestionCard(_ item: EngineExtensionSuggestion) -> some View {
@@ -395,27 +415,34 @@ private struct NativeExtensionManagerView:View {
         case .productivity: .orange
         }
         return Button { model.openSuggestion(item) } label: {
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Image(systemName: item.symbol).foregroundStyle(tint).frame(width: 24, height: 24)
-                        .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
-                    Text(item.name).font(.headline)
-                }
-                Text(item.summary).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
-                HStack {
-                    Text(installed ? "Installed" : item.category.rawValue).foregroundStyle(.secondary)
-                    Spacer()
-                    Label(installed ? "Manage" : "View Listing", systemImage: installed ? "slider.horizontal.3" : "arrow.up.right")
-                        .foregroundStyle(.tint).fontWeight(.medium)
-                }.font(.caption)
-            }
-            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
-            .contentShape(Rectangle())
+            resultLabel(name: item.name, symbol: item.symbol, tint: tint, summary: item.summary,
+                        detail: installed ? "Installed" : item.category.rawValue,
+                        action: installed ? "Manage" : "View Listing",
+                        icon: installed ? "slider.horizontal.3" : "arrow.up.right")
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain).disabled(model.busy)
         .accessibilityIdentifier("AlcoveExtensionSuggestion-" + item.id)
         .help(installed ? "Show this extension in Installed" : "Open this listing in the Chrome Web Store")
+    }
+
+    private func resultLabel(name: String, symbol: String, tint: Color, summary: String,
+                             detail: String, action: String, icon: String) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Image(systemName: symbol).foregroundStyle(tint).frame(width: 24, height: 24)
+                    .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
+                Text(name).font(.headline)
+            }
+            Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+            HStack {
+                Text(detail).foregroundStyle(.secondary)
+                Spacer()
+                Label(action, systemImage: icon).foregroundStyle(.tint).fontWeight(.medium)
+            }.font(.caption)
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder private var installed: some View {

@@ -57,6 +57,16 @@ import Foundation
         check(EngineExtensionSuggestion.matching(id).isEmpty &&
               EngineExtensionSuggestion.matching("ublock").map(\.name) == ["uBlock Origin Lite"],
               "The original uBlock Origin package never appears as a generic store suggestion")
+        check(["ublock", "Original uBlock Origin", "uBO", "ad blocker", "full ublock", id,
+               home + "detail/ublock-origin/" + id].allSatisfy {
+            EngineExtensionSuggestion.matchesOriginalUBlock($0)
+        }, "Original uBlock searches surface its separate installer by name, ID or listing")
+        check(EngineExtensionSuggestion.matchesOriginalUBlock("", category: .privacy) &&
+              !EngineExtensionSuggestion.matchesOriginalUBlock("ublock", category: .reading) &&
+              ["", "uBlock Origin Lite", "Dark Reader", readerID, "https://unrelated.example/ublock",
+               "ddkjiahejlhfcafbddmgiahcphecmpfh"].allSatisfy {
+                  !EngineExtensionSuggestion.matchesOriginalUBlock($0)
+              }, "Lite and unrelated requests stay separate from the original in Discover")
         check(store("   ") == home, "An empty marketplace request browses the store home")
         check(store(" privacy badger ") == home + "search/privacy%20badger", "Marketplace names open the matching store results")
         check(store("猫 / C++ #1?x&y%") == home + "search/%E7%8C%AB%20%2F%20C%2B%2B%20%231%3Fx%26y%25",
