@@ -27,7 +27,7 @@ on:
       page_command:
         description: Focus one native page command; all runs every page-command fixture
         type: choice
-        options: [all, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, browser-local-file-open-test, browser-local-file-acceptance-test, stored-page-source-test, browser-native-reader-test, browser-native-pdf-test, browser-native-easel-capture-test, native-extension-sidepanel-test, native-extension-permission-controls-test, browser-native-developer-tools-test, native-url-navigation-test, native-extension-control-test, native-extension-shortcut-test, native-original-ublock-review-test, device-chooser-native-test, autofill-prompt-native-test, browser-cast-dialog-native-test, browser-pane-focus-native-test, chromium-incoming-link-test, chromium-compact-presentation-test, easel-live-preview-history-ui-test, easel-live-preview-history-cold-tab-test]
+        options: [all, connection-information-native-test, browser-page-print-test, browser-tab-audio-test, browser-native-bookmark-test, browser-page-save-test, browser-local-file-open-test, browser-local-file-acceptance-test, stored-page-source-test, browser-native-reader-test, browser-native-pdf-test, browser-native-easel-capture-test, native-extension-sidepanel-test, native-extension-permission-controls-test, browser-native-developer-tools-test, native-url-navigation-test, native-extension-control-test, native-extension-shortcut-test, native-original-ublock-review-test, device-chooser-native-test, autofill-prompt-native-test, browser-cast-dialog-native-test, browser-pane-focus-native-test, chromium-incoming-link-test, chromium-compact-presentation-test, easel-live-preview-history-ui-test, easel-live-preview-history-cold-tab-test]
         default: all
       sidebar_diagnostic:
         description: Experimental owned-page sidebar diagnostics; production gates remain unchanged
@@ -700,10 +700,18 @@ jobs:
         env:
           ALCOVE_POLICY_EVIDENCE_DIR: ${{ github.workspace }}/.build/chromium-sprint-evidence
         run: bash scripts/build.sh chromium-policy-test
-      - name: Verify actual native model and routing
+      - name: Verify connection status and origin formatting
+        if: matrix.mode == 'connection-information-native-test'
         run: |
           set -o pipefail
-          bash scripts/build.sh "${{ matrix.mode }}" 2>&1 | tee .build/chromium-sprint-evidence/native.log
+          bash scripts/build.sh connection-information-core-test 2>&1 | tee .build/chromium-sprint-evidence/connection-core.log
+      - name: Verify actual native model and routing
+        env:
+          ALCOVE_CONNECTION_RENDER_DIR: ${{ github.workspace }}/.build/chromium-sprint-evidence/connection
+          PAGE_CHECK: ${{ matrix.mode }}
+        run: |
+          set -o pipefail
+          bash scripts/build.sh "$PAGE_CHECK" 2>&1 | tee .build/chromium-sprint-evidence/native.log
       - name: Verify the shared WebKit Reader presentation
         if: matrix.mode == 'browser-native-reader-test'
         run: |
