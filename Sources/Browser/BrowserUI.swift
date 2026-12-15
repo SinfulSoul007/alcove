@@ -356,15 +356,15 @@ struct BrowserUI: View {
                     .modifier(SidebarPageMotion(animatableData: sidebarDock == .hidden ? 0 : 1))
                     .padding(pagePadding)
                 if !compact {
-                    HStack(spacing: 7) {
-                        Color.clear.frame(width: max(0, chrome.leadingEdge - 17)).allowsHitTesting(false)
-                        mini("sidebar.left", "Show Sidebar") { store.sidebarVisible = true }
-                        Spacer(minLength: 0)
-                    }.padding(.horizontal, 10).frame(height: store.sidebarVisible ? 0 : chrome.height).clipped()
+                    BrowserNavigationBar(store: store, width: geometry.size.width, leadingEdge: chrome.leadingEdge)
+                        .frame(height: reservesSidebar ? 0 : chrome.height).clipped()
+                        .background { theme.surface }
                         .background(NativeChromeReader(chrome: chrome))
                         .frame(maxHeight: .infinity, alignment: .top)
-                        .opacity(store.sidebarVisible ? 0 : 1)
-                        .allowsHitTesting(!store.sidebarVisible).accessibilityHidden(store.sidebarVisible)
+                        .opacity(reservesSidebar ? 0 : 1)
+                        .allowsHitTesting(!reservesSidebar && !store.sidebarVisible)
+                        .accessibilityHidden(reservesSidebar || store.sidebarVisible)
+                        .animation(nil, value: reservesSidebar)
                     BrowserSidebar(store: store, chrome: chrome, reveal: reveal, width: width, windowHeight: geometry.size.height,
                                    motion: motion, interactionBlocked: sidebarInteractionBlocked, resizing: resize.temporaryWidth != nil)
                         .frame(width: width, alignment: .leading)
@@ -407,7 +407,9 @@ struct BrowserUI: View {
                     SpacesPanel(store:store,topInset:chrome.height).frame(width:managerWidth).frame(maxHeight:.infinity)
                         .transition(reduceMotion ? .opacity : .move(edge:.leading).combined(with:.opacity))
                 }
-                if !managerShown { EaselDraftRecovery(store: store) }
+                if !managerShown {
+                    EaselDraftRecovery(store: store, sidebarInset: !compact && reservesSidebar ? width : 0)
+                }
                 if let switcher = store.visibleRecentTabSwitcher {
                     Color.black.opacity(0.24).ignoresSafeArea().onTapGesture { store.cancelRecentTabSwitcher() }
                         .accessibilityHidden(true)
@@ -550,9 +552,6 @@ struct BrowserUI: View {
             }
         }.padding(.horizontal, 8).frame(height: max(34, chrome.height))
             .background { theme.surface }.background(NativeChromeReader(chrome: chrome))
-    }
-    private func mini(_ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 12, weight: .medium)).frame(width: 20, height: 24) }.buttonStyle(.plain).opacity(0.65).help(help)
     }
     @ViewBuilder private func pane(_ id: UUID?) -> some View {
         let presentation = id.flatMap { store.windowGroup?.presentation(tabID: $0, in: store) }

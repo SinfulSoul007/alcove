@@ -89,30 +89,14 @@ struct BrowserSidebar: View {
                 mini("arrow.left", "Back") { store.primaryPageBackend?.navigate(.back) }.disabled(navigation?.canGoBack != true)
                 mini("arrow.right", "Forward") { store.primaryPageBackend?.navigate(.forward) }.disabled(navigation?.canGoForward != true)
                 mini(navigation?.isLoading == true ? "xmark" : "arrow.clockwise", "Reload / Stop") { store.primaryPageBackend?.navigate(.reloadOrStop) }
-                if extensionsInTitlebar { extensions }
+                if extensionsInTitlebar && store.sidebarVisible { extensions }
             }.padding(.leading, chromeLeading).padding(.trailing, chromeTrailing)
                 .frame(maxWidth: .infinity, alignment: .leading).frame(height: chrome.height)
                 .background(NativeChromeReader(chrome: chrome))
             HStack(spacing: 8) {
-                HStack(spacing: 0) {
-                    if store.pageEngine != .chromium {
-                        ConnectionInformationControl(store: store, web: store.primaryWebsiteView).padding(.leading, 4)
-                    }
-                    Button { store.showCommand() } label: {
-                        Text(EaselRoute.isNative(address?.absoluteString ?? "") ? "Easel" :
-                                (address?.isFileURL == true ? address?.lastPathComponent : address?.host) ?? "Search or enter URL")
-                            .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
-                            .frame(maxWidth: .infinity, alignment: .leading).frame(height: 36)
-                            .padding(.leading, store.pageEngine == .chromium ? 10 : 3).padding(.trailing, 4)
-                            .contentShape(Rectangle())
-                    }.buttonStyle(.plain).help("Search or enter URL (⌘L)")
-                    if isWebsite || address?.isFileURL == true {
-                        SidebarCopyAddressButton { store.copyPrimaryAddress(to: .general) }
-                            .id(address).padding(.trailing, 4)
-                    }
-                }.background(theme.tile, in: RoundedRectangle(cornerRadius: 10))
+                BrowserAddressControl(store: store, inTitlebar: false)
                 ReaderControl(store: store, web: store.primaryPeekView ?? store.currentView)
-                if !extensionsInTitlebar { extensions }
+                if !extensionsInTitlebar && store.sidebarVisible { extensions }
             }.padding(.horizontal, 8).padding(.bottom, 8)
             VStack(alignment: .leading, spacing: 0) {
                 if !favorites.isEmpty {
@@ -278,33 +262,5 @@ struct BrowserSidebar: View {
     }
     private func mini(_ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).font(.system(size: 12, weight: .medium)).frame(width: 20, height: 24) }.buttonStyle(.plain).opacity(0.65).help(help)
-    }
-}
-
-private struct SidebarCopyAddressButton: View {
-    let copy: () -> Bool
-    @State private var confirmation: UUID?
-    @State private var hovering = false
-
-    var body: some View {
-        Button {
-            confirmation = copy() ? UUID() : nil
-        } label: {
-            Image(systemName: confirmation == nil ? "link" : "checkmark")
-                .font(.system(size: 12, weight: .medium))
-                .frame(width: 24, height: 26)
-                .background(.primary.opacity(hovering ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 6))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(confirmation == nil ? "Copy Current URL (⇧⌘C)" : "URL copied")
-        .accessibilityLabel("Copy Current URL")
-        .accessibilityValue(confirmation == nil ? "" : "Copied")
-        .onHover { hovering = $0 }
-        .task(id: confirmation) {
-            guard confirmation != nil else { return }
-            do { try await Task.sleep(for: .milliseconds(1300)) } catch { return }
-            confirmation = nil
-        }
     }
 }
