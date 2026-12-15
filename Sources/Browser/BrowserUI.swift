@@ -231,6 +231,24 @@ struct WebPane: NSViewRepresentable {
     }
 }
 
+/// The page recedes underneath the moving panel and returns to native size
+/// at either end. Keep the bottom and trailing edges fixed and scale both
+/// axes equally so the live document, its overlays and controls move together.
+private struct SidebarPageMotion: GeometryEffect {
+    var animatableData: CGFloat
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        let progress = animatableData
+        guard progress > 0, progress < 1, size.width > 0, size.height > 0 else {
+            return ProjectionTransform(CGAffineTransform.identity)
+        }
+        let depth = min(0.025, 16 / max(size.width, size.height))
+        let inset = depth * 4 * progress * (1 - progress)
+        return ProjectionTransform(CGAffineTransform(a: 1 - inset, b: 0, c: 0, d: 1 - inset,
+                                                      tx: size.width * inset, ty: size.height * inset))
+    }
+}
+
 struct BrowserUI: View {
     @ObservedObject var store: BrowserStore
     @EnvironmentObject private var updates: UpdateController
@@ -244,10 +262,15 @@ struct BrowserUI: View {
     @StateObject private var reveal = SidebarRevealController()
     @StateObject private var chrome: NativeWindowChrome
     @State private var resize = SidebarResizeState()
+    private enum SidebarDock: Equatable {
+        case hidden, opening(UUID), pinned
+    }
+    @State private var sidebarDock: SidebarDock
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     init(store: BrowserStore, sidebarDefaults: UserDefaults? = nil, windowChrome: NativeWindowChrome? = nil, nativeExtensionSidePanel:BrowserNativeExtensionSidePanelModel? = nil) {
         self.store = store
         self.nativeExtensionSidePanel=nativeExtensionSidePanel
+        _sidebarDock = State(initialValue: store.sidebarVisible ? .pinned : .hidden)
         _chrome = StateObject(wrappedValue:windowChrome ?? NativeWindowChrome())
         _savedSidebarWidth = AppStorage(wrappedValue: SidebarSizing.defaultWidth, "sidebarWidth", store: sidebarDefaults)
         let savedWidth = (sidebarDefaults ?? .standard).object(forKey: "sidebarWidth") as? Double
@@ -258,6 +281,7 @@ struct BrowserUI: View {
         return store.windowSidebarWidth ?? initialSidebarWidth
     }
     private func setSidebarWidth(_ width: Double) {
+        if store.sidebarVisible { sidebarDock = .pinned }
         if store.windowGroupID != nil { store.windowSidebarWidth = width }
         savedSidebarWidth = width
     }
@@ -277,7 +301,32 @@ struct BrowserUI: View {
     }
     var theme: AppearanceTheme { store.activeTheme }
     var appearance: AppearanceSettings { store.appearance }
-    var motion: Animation? { reduceMotion || !appearance.animationsEnabled ? nil : .spring(response: 0.28, dampingFraction: 0.88) }
+    private var motionEnabled: Bool { !reduceMotion && appearance.animationsEnabled }
+    var motion: Animation? { motionEnabled ? .spring(response: 0.28, dampingFraction: 0.88) : nil }
+    private var sidebarSlide: Animation? {
+        motionEnabled ? .timingCurve(0.25, 0.08, 0.25, 1, duration: 0.24) : nil
+    }
+    private var reservesSidebar: Bool {
+        store.sidebarVisible && (sidebarDock == .pinned || !motionEnabled)
+    }
+    private func moveSidebar(pinned: Bool, animated: Bool) {
+        guard animated, let slide = sidebarSlide else {
+            sidebarDock = pinned ? .pinned : .hidden
+            return
+        }
+        guard pinned else {
+            withAnimation(slide) { sidebarDock = .hidden }
+            return
+        }
+        let opening = SidebarDock.opening(UUID())
+        withAnimation(slide, completionCriteria: .logicallyComplete) {
+            sidebarDock = opening
+        } completion: {
+            // A second toggle may already have reversed or restarted this slide.
+            guard store.sidebarVisible, sidebarDock == opening else { return }
+            sidebarDock = .pinned
+        }
+    }
     @ViewBuilder var body: some View {
         if store.awaitingInitialMetadata { MetadataStartupView(store: store) }
         else { browserBody }
@@ -292,12 +341,17 @@ struct BrowserUI: View {
             let managerShown = store.presentedPanel == .spaces
             let managerWidth = max(0,min(geometry.size.width - 16,min(900,max(520,geometry.size.width * 0.62))))
             let shown = store.sidebarVisible || reveal.revealed
+            let panelOnScreen = motionEnabled ? (sidebarDock != .hidden || reveal.revealed) : shown
             let floatingAllowed = !compact && !store.sidebarVisible && !sidebarInteractionBlocked
             ZStack(alignment: .leading) {
-                // Keep web content and sidebar mounted; transitions change layout, not view ownership.
-                nativeContent.padding(pagePadding).padding(.leading, managerShown ? managerWidth : (!compact && store.sidebarVisible ? width : 0))
-                    .animation(resize.temporaryWidth == nil ? motion : nil, value: store.sidebarVisible)
+                // Slide the opaque sidebar over the expanded live page. Reserve its
+                // final width and titlebar clearance together, once per toggle.
+                // Resizing the document on every tick can outrun WebKit's paint.
+                nativeContent.padding(.leading, managerShown ? managerWidth : (!compact && reservesSidebar ? width : 0))
+                    .animation(nil, value: reservesSidebar)
                     .animation(motion,value:managerShown)
+                    .modifier(SidebarPageMotion(animatableData: sidebarDock == .hidden ? 0 : 1))
+                    .padding(pagePadding)
                 if !compact {
                     HStack(spacing: 7) {
                         Color.clear.frame(width: max(0, chrome.leadingEdge - 17)).allowsHitTesting(false)
@@ -318,6 +372,7 @@ struct BrowserUI: View {
                         .overlay(alignment: .trailing) {
                             SidebarResizeHandle(interactionEnabled: !sidebarInteractionBlocked && shown, width: width,
                                                 canInteract: { !sidebarInteractionBlocked && (store.sidebarVisible || reveal.revealed) }, onBegin: {
+                                if store.sidebarVisible { sidebarDock = .pinned }
                                 reveal.beginResize()
                                 resize.begin(at: SidebarSizing.width(saved: sidebarWidth, windowWidth: geometry.size.width))
                             }, onDrag: { resize.drag(by: $0, windowWidth: geometry.size.width) }, onEnd: {
@@ -329,10 +384,9 @@ struct BrowserUI: View {
                                 resize.cancel(); setSidebarWidth(value); reveal.endResize()
                             }, onFocusChange: { reveal.setKeyboardFocus($0) }).frame(width: 6)
                         }
-                        .offset(x: shown ? 0 : -width - 16)
-                        .opacity(shown ? 1 : 0)
+                        .offset(x: panelOnScreen ? 0 : -width - 16)
                         .allowsHitTesting(shown).accessibilityHidden(!shown)
-                        .animation(motion, value: shown)
+                        .animation(sidebarSlide, value: reveal.revealed)
                     SidebarTracking(controller: reveal, region: .edge, enabled: floatingAllowed).frame(width: 8)
                 }
                 if store.primaryPeekView != nil {
@@ -367,12 +421,23 @@ struct BrowserUI: View {
             .animation(motion, value: store.visibleRecentTabSwitcher != nil)
             .animation(motion, value: store.commandVisible)
             .animation(motion, value: store.primaryPeekView != nil)
-            .onAppear { reveal.setEnabled(floatingAllowed) }
+            .onAppear {
+                sidebarDock = store.sidebarVisible ? .pinned : .hidden
+                reveal.setEnabled(floatingAllowed)
+            }
             .onChange(of: store.windowGroupID, initial: true) { _, windowID in
                 if !compact, windowID != nil, store.windowSidebarWidth == nil { store.windowSidebarWidth = initialSidebarWidth }
             }
             .onChange(of: floatingAllowed) { _, value in reveal.setEnabled(value) }
-            .onChange(of: store.sidebarVisible) { _, _ in resize.cancel(); reveal.endResize() }
+            .onChange(of: store.sidebarVisible) { _, pinned in
+                let animated = !compact && !managerShown && !sidebarInteractionBlocked && resize.temporaryWidth == nil
+                resize.cancel()
+                reveal.endResize()
+                moveSidebar(pinned: pinned, animated: animated)
+            }
+            .onChange(of: motionEnabled) { _, enabled in
+                if !enabled { sidebarDock = store.sidebarVisible ? .pinned : .hidden }
+            }
             .sheet(item: sheetPanel) { panel in
                 Group {
                     switch panel {
@@ -405,7 +470,7 @@ struct BrowserUI: View {
         VStack(spacing: 0) {
             if store.extensionPopupProfileID != nil { popupControls }
             else {
-                let clearance = store.sidebarVisible ? 0 : max(chrome.height, chrome.pageTopInset)
+                let clearance = reservesSidebar ? 0 : max(chrome.height, chrome.pageTopInset)
                 Color.clear.frame(height: max(0, clearance - 8)).accessibilityHidden(true)
             }
             if !store.savingEnabled && !store.isPrivate {
