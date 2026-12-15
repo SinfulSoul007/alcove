@@ -175,6 +175,22 @@ import BrowserCore
             check(sample.sidebarAddressURL?.host == "example.org" && required > 60 && required <= available,
                   "A short host fits beside the connection, copy, reader and extension controls at 196 points")
             if required > available { print("Address needs \(required) points with \(available) available") }
+            var pin = sample.tab(sample.selectedID!)!
+            pin.title = "Example Domain"
+            pin.pinned = true
+            pin.homeURL = pin.url
+            pin.folder = "Reading"
+            var settings = sample.appearance
+            settings.alwaysShowCloseButtons = true
+            let row = NSHostingView(rootView: SidebarTabRow(tab: pin, spaceID: sample.space.id, store: sample,
+                theme: sample.activeTheme, appearance: settings, motion: nil)
+                .fixedSize(horizontal: true, vertical: true))
+            // The pinned list has 8-point margins and indents its first folder by 11.
+            let rowSpace: CGFloat = 169
+            let rowWidth = row.fittingSize.width
+            check(rowWidth > 110 && rowWidth <= rowSpace,
+                  "A short selected tab title fits a first-level folder with the close button visible")
+            if rowWidth > rowSpace { print("Folder row needs \(rowWidth) points with \(rowSpace) available") }
         }
         for width in [196.0, 223.0, 236.0] {
             let chromeStore = BrowserStore(isPrivate: true)

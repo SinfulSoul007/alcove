@@ -95,7 +95,10 @@ struct ConnectionInformationControl: View {
         Button {
             source = web.flatMap { ConnectionInformationSource(store: store, web: $0) }
             showing = source != nil
-        } label: { Image(systemName: information.symbol).font(.system(size: 11)).frame(width: 24, height: 26) }
+        } label: {
+            Image(systemName: information.symbol).font(.system(size: 11))
+                .frame(width: 24, height: 26).contentShape(Rectangle())
+        }
             .buttonStyle(.plain).foregroundStyle(.secondary)
             .disabled(web == nil || store.isShuttingDown)
             .help("Connection Information — " + information.title)

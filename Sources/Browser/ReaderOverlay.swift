@@ -131,6 +131,7 @@ struct ReaderControl: View {
             else if let web { store.toggleReader(web) }
         } label: {
             Image(systemName: active ? "doc.plaintext.fill" : "doc.plaintext").frame(width: 24, height: 26)
+                .contentShape(Rectangle())
         }.buttonStyle(.plain).disabled(!available)
             .help(active ? "Exit Reader" : "Show Reader")
             .accessibilityLabel(active ? "Exit Reader" : "Show Reader")

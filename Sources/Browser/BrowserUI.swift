@@ -761,7 +761,7 @@ struct SidebarTabRow: View {
         let canReturn = tab.homeURL != tab.url && actions.canReturn
         return HStack(spacing: 7) {
             if let rename {
-                HStack(spacing: 9) {
+                HStack(spacing: 7) {
                     SiteBadge(url: tab.homeURL ?? tab.url, image: appearance.showFavicons ? store.siteIcons[tab.id] : nil)
                     FocusedInput(text: $renameText, placeholder: "Tab name", size: 12 * appearance.textScale,
                                  selectAll: true, onSubmit: { saveRename(rename) }, onCancel: { self.rename = nil },
@@ -769,25 +769,26 @@ struct SidebarTabRow: View {
                         .frame(height: max(18, appearance.rowHeight - 8))
                 }.padding(.trailing, 6)
             } else {
-                HStack(spacing: 9) {
+                HStack(spacing: 7) {
                     if canReturn {
                         PinnedAddressButton(store: store, tabID: tab.id, accent: theme.accent)
                             .onDrag { store.beginSidebarTabDrag(tab.id) }
                     }
                     Button { store.select(tab.id) } label: {
-                        HStack(spacing: 9) {
+                        HStack(spacing: 7) {
                             if !canReturn {
                                 SiteBadge(url: tab.homeURL ?? tab.url, image: appearance.showFavicons ? store.siteIcons[tab.id] : nil)
                             }
                             Text(tab.sidebarTitle)
                                 .font(.system(size: 12 * appearance.textScale, weight: store.focusedID == tab.id ? .semibold : .medium)).lineLimit(1)
-                            Spacer(minLength: 0)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             if let split {
                                 Image(systemName: split.axis == .columns ? "rectangle.split.2x1" : "rectangle.split.1x2")
                                     .font(.system(size: 10)).foregroundStyle(.secondary).accessibilityHidden(true)
                             }
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
+                        .help(tab.sidebarTitle)
                         .accessibilityHint(split == nil ? "" : "Opens this page in its split group")
                         .simultaneousGesture(TapGesture(count: 2).onEnded { startRename() })
                         .onDrag { store.beginSidebarTabDrag(tab.id) }

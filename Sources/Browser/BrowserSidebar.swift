@@ -293,6 +293,9 @@ struct BrowserSidebar: View {
         }
     }
     private func mini(_ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 12, weight: .medium)).frame(width: 20, height: 24) }.buttonStyle(.plain).opacity(0.65).help(help)
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 12, weight: .medium))
+                .frame(width: 20, height: 24).contentShape(Rectangle())
+        }.buttonStyle(.plain).opacity(0.65).help(help)
     }
 }
