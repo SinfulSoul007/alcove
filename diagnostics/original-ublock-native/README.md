@@ -20,6 +20,30 @@ python3 -B diagnostics/original-ublock-native/prepare-ublock-fixture.py \
 
 The package and receipt are under `$fresh_output/package`. The receipt records the actual linked owner, engine and helpers. The package is unsealed. Launch qualification separately requires a disposable environment that accepts the actual bundle without changing native protections.
 
+## Build and verify from a local compiler
+
+Use the [local compiler and approval procedure](../../docs/research/2026-12-07-persistent-engine-compile.md) to produce the framework bundle and a reviewed local manifest. Set `DEVELOPER_DIR` to the same Xcode installation used for that framework. The app and diagnostic both check the exact build of Xcode and the SDK settings recorded by the compiler. The hosted workflow continues to use its own artifact verifier.
+
+```sh
+python3 -B diagnostics/original-ublock-native/prepare-ublock-fixture.py \
+  --local-producer --derived-inputs "$approved_engine_bundle" \
+  --approval-manifest "$approved_manifest" --approval-sha256 "$approved_manifest_sha256" \
+  --app-source-commit "$fixture_commit" --sdk "$matching_macos_sdk" --output "$fresh_output"
+```
+
+Review the build receipt and the loopback script and supply their separate SHA-256 digests. Keep the app and producer Git commits available in the checkout. The verifier reads the package without opening a browser, rechecks its original compiler receipts, compares the source inputs against both commits and checks the framework and owner bytes. It reports `engineExecuted: false` even on success.
+
+```sh
+python3 -B diagnostics/original-ublock-native/run-ublock-fixture.py \
+  --verify-only --local-producer --app-source-commit "$fixture_commit" \
+  --approval-sha256 "$approved_manifest_sha256" --receipt "$fresh_output/package/receipt.json" \
+  --receipt-sha256 "$diagnostic_build_receipt_sha256" --loopback-sha256 "$reviewed_loopback_sha256"
+```
+
+For core smoke or sidebar motion, add `--core-smoke` or `--sidebar-motion` to both commands and use the corresponding loopback script's digest. Each build needs a fresh output directory. Keep local diagnostic packages private because their receipts contain absolute build paths.
+
+The local producer option only selects the engine's origin. The uBlock and core smoke supervisor still requires the hosted environment below to run a prebuilt diagnostic. On that runner, keep the same verification arguments and replace `--verify-only` with `--evidence "$RUNNER_TEMP/alcove-local-evidence"`. The existing hosted workflow fetches hosted builds only. It does not transfer local packages. The separate sidebar motion runner accepts hosted builds only.
+
 ## Run the diagnostic on the qualified hosted runner
 
 Use the reviewed SHA-256 of the linked diagnostic build receipt and the reviewed SHA-256 of `loopback_ublock.py`. Run from the same diagnostic source as the built fixture.
@@ -42,6 +66,7 @@ Each probe compares the exact mounted Chromium tab's nonce-specific rendered tit
 
 ```sh
 python3 -B -m unittest discover -s diagnostics/chromium-delivery -p 'original_ublock_*checks.py' -v
+python3 -B -m unittest discover -s diagnostics/chromium-delivery -p 'local_native_diagnostic_checks.py' -v
 ```
 
 The existing Ubuntu package-input job discovers these checks. They cover response generation, request accounting, evidence validation, bounded process logs and timeout cleanup using an owned Python process. Native filtering and installer behavior require the separately launched fixture.

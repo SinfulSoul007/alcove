@@ -6,7 +6,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import platform
 import plistlib
 import shutil
 import subprocess
@@ -48,6 +47,9 @@ class Diagnostic(NamedTuple):
 
 UBLOCK_RECIPE = Diagnostic(EXECUTABLE, BUNDLE_ID, 'Alcove Chromium uBlock Diagnostic',
                            'liveFilteringQualified', QA_FILES, ())
+LOCAL_UBLOCK_RECIPE = UBLOCK_RECIPE._replace(support=(
+    DIAGNOSTIC + 'run-ublock-fixture.py', DIAGNOSTIC + 'loopback_ublock.py', DIAGNOSTIC + 'official-filter-source.json',
+))
 SMOKE_RECIPE = Diagnostic('AlcoveChromiumCoreSmoke', 'dev.openbrowser.chromium-derived-core-smoke',
                           'Alcove Chromium Core Smoke', 'coreSmokeQualified', SMOKE_FILES,
                           (CORE_SMOKE + 'loopback_core_smoke.py', CORE_SMOKE + 'check_core_smoke.py',
@@ -61,6 +63,14 @@ MOTION_RECIPE = Diagnostic('AlcoveChromiumSidebarMotion', 'dev.openbrowser.chrom
                            }, (SIDEBAR_MOTION + 'loopback_sidebar_motion.py',
                                SIDEBAR_MOTION + 'run-sidebar-motion-fixture.py', DIAGNOSTIC + 'run-ublock-fixture.py'),
                            ('-D', 'ALCOVE_DERIVED_SIDEBAR_MOTION'))
+
+
+def select_recipe(options):
+    if options.sidebar_motion:
+        return MOTION_RECIPE
+    if options.core_smoke:
+        return SMOKE_RECIPE
+    return LOCAL_UBLOCK_RECIPE if options.local_producer else UBLOCK_RECIPE
 
 
 def load_packager():
@@ -106,24 +116,19 @@ def use_diagnostic_entry(commands, source, diagnostic_paths, require, compiler_o
 def package(options):
     packager = load_packager()
     require = packager.require
-    recipe = MOTION_RECIPE if options.sidebar_motion else SMOKE_RECIPE if options.core_smoke else UBLOCK_RECIPE
+    recipe = select_recipe(options)
     output = options.output.parent.resolve(strict=True) / options.output.name
     require(not output.exists() and not output.is_symlink(), 'Require a fresh diagnostic output directory')
-    approval_path = options.approval_manifest.absolute()
-    approval = packager.VERIFIER.read_approval(approval_path, options.approval_sha256)
-    raw_manifest = packager.SOURCE.read_bounded(approval_path.parent, approval_path.name, 64_000)
-    require(hashlib.sha256(raw_manifest).hexdigest() == options.approval_sha256, 'Approval changed before link')
-    with packager.VERIFIER.verified_inputs(options.derived_inputs.absolute(), approval, inspect_macho=True) as verified:
-        require(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'Require ARM64 macOS')
-        sdk = options.sdk.resolve(strict=True)
-        sdk_settings = packager.SOURCE.read_bounded(sdk, 'SDKSettings.json', 64_000)
-        require(packager.SOURCE.object_from_json(sdk_settings).get('CanonicalName') == 'macosx26.5', 'Require macOS SDK 26.5')
+    with packager.verified_build_inputs(options.derived_inputs.absolute(), options.approval_manifest.absolute(),
+                                        options.approval_sha256, options.sdk, local_producer=options.local_producer) as checked:
+        approval, raw_manifest, verified, sdk, sdk_settings = checked
         output.mkdir(mode=0o700)
         prefix = '.sidebar-motion-' if options.sidebar_motion else '.core-smoke-' if options.core_smoke else '.ublock-diagnostic-'
         with tempfile.TemporaryDirectory(prefix=prefix, dir=output) as storage:
             work = Path(storage)
             source = work / 'source'
-            frozen = packager.freeze_app_source(options.app_source_commit, source)
+            additional_scripts = packager.LOCAL_BUILD_SCRIPTS if options.local_producer else ()
+            frozen = packager.freeze_app_source(options.app_source_commit, source, additional_scripts)
             diagnostic = work / 'diagnostic'
             diagnostic_paths, fixture_inputs = frozen_diagnostic(options.app_source_commit, diagnostic, packager, recipe)
             build = work / 'build'
@@ -188,6 +193,8 @@ def main():
         parser.add_argument('--' + name, required=True, type=Path)
     for name in ('approval-sha256', 'app-source-commit'):
         parser.add_argument('--' + name, required=True)
+    parser.add_argument('--local-producer', action='store_true',
+                        help='Use the approved local framework and its matching Xcode and SDK')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--core-smoke', action='store_true')
     mode.add_argument('--sidebar-motion', action='store_true')

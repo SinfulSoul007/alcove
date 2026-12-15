@@ -2,6 +2,7 @@
 """Build an unsealed derived Chromium preview from separately approved inputs."""
 import argparse
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -31,6 +32,10 @@ BUNDLE_ID = 'dev.openbrowser.chromium-derived-preview'
 BUILD_SCRIPTS = (
     'scripts/prepare-derived-chromium-preview.py', 'scripts/verify-derived-chromium-inputs.py',
     'scripts/prepare-chromium-preview.py', 'scripts/build-hosted-derived-engine.py', 'scripts/check-engine-source.py',
+)
+LOCAL_BUILD_SCRIPTS = (
+    'scripts/verify-local-derived-chromium-inputs.py', 'scripts/build-local-derived-engine.py',
+    'scripts/local-engine-compiler-readiness.py',
 )
 SOURCE_PATHS = (
     'Sources/Browser', 'Sources/BrowserCore', 'Sources/ChromiumPreview/main.swift',
@@ -206,15 +211,14 @@ def copy_resources(source, app, verified, approval, manifest):
     (engine / 'approved-inputs.json').write_bytes(manifest)
 
 
-def package(bundle, manifest_path, manifest_hash, output, sdk, source_commit, *, local_producer=False):
-    output = output.parent.resolve(strict=True) / output.name
-    require(not output.exists() and not output.is_symlink(), 'Require a fresh derived output directory')
-    verifier = VERIFIER
-    additional_scripts = ()
-    if local_producer:
-        verifier = VERIFIER.load_repo_script('verify-local-derived-chromium-inputs.py')
-        additional_scripts = ('scripts/verify-local-derived-chromium-inputs.py',
-                              'scripts/build-local-derived-engine.py', 'scripts/local-engine-compiler-readiness.py')
+def producer_verifier(local_producer):
+    return VERIFIER.load_repo_script('verify-local-derived-chromium-inputs.py') if local_producer else VERIFIER
+
+
+@contextmanager
+def verified_build_inputs(bundle, manifest_path, manifest_hash, sdk, *, local_producer):
+    """Keep the verified framework snapshot alive throughout either app or diagnostic compilation."""
+    verifier = producer_verifier(local_producer)
     approval = verifier.read_approval(manifest_path, manifest_hash)
     manifest = SOURCE.read_bounded(manifest_path.parent, manifest_path.name, 64_000)
     require(SOURCE.digest(manifest) == manifest_hash, 'Approval file changed before packaging')
@@ -237,11 +241,19 @@ def package(bundle, manifest_path, manifest_hash, output, sdk, source_commit, *,
                     and version['output'].strip() == sdk_version
                     and Path(selected['output'].strip()).resolve(strict=True) == sdk,
                     'Select the matching full Xcode and SDK for local app packaging')
+        yield approval, manifest, verified, sdk, settings
+
+
+def package(bundle, manifest_path, manifest_hash, output, sdk, source_commit, *, local_producer=False):
+    output = output.parent.resolve(strict=True) / output.name
+    require(not output.exists() and not output.is_symlink(), 'Require a fresh derived output directory')
+    with verified_build_inputs(bundle, manifest_path, manifest_hash, sdk, local_producer=local_producer) as checked:
+        approval, manifest, verified, sdk, settings = checked
         output.mkdir(mode=0o700)
         with tempfile.TemporaryDirectory(prefix='.derived-app-', dir=output) as temporary:
             work = Path(temporary)
             source = work / 'source'
-            inputs = freeze_app_source(source_commit, source, additional_scripts)
+            inputs = freeze_app_source(source_commit, source, LOCAL_BUILD_SCRIPTS if local_producer else ())
             build = work / 'compile'
             build.mkdir()
             module_hashes = stage_modules(verified, source, build)

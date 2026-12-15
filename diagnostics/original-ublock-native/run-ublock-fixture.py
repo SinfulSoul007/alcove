@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run an approved single-process diagnostic bundle on a qualified hosted Mac."""
+"""Verify a prebuilt diagnostic, or run it on a qualified hosted Mac."""
 import argparse
 from importlib.util import module_from_spec, spec_from_file_location
 from itertools import chain
@@ -16,6 +16,7 @@ import sys
 import tempfile
 from threading import Thread
 import time
+from typing import NamedTuple
 import uuid
 
 
@@ -71,7 +72,35 @@ def runner_tools():
     return {'macOS': macos, 'xcode': xcode, 'sdk': sdk, 'architecture': platform.machine()}
 
 
-def checked_bundle(receipt_path, approved_sha, recipe=RECIPE.UBLOCK_RECIPE):
+class LocalApproval(NamedTuple):
+    app_source_commit: str
+    approval_sha256: str
+
+
+def check_local_build(engine, receipt, local, verifier, approved, recipe):
+    # The package contains all approved inputs except the compressed framework.
+    # Replay the local build receipts against a private snapshot before trusting
+    # their SDK and Git identities. The installed framework is checked below.
+    require(engine.resolve(strict=True) == engine, 'Redirected local producer resources')
+    with tempfile.TemporaryDirectory(prefix='alcove-check-diagnostic-') as directory:
+        work = Path(directory)
+        snapshot = work / 'producer'
+        for name, pin in approved['files'].items():
+            if name != VERIFIER.FRAMEWORK_ARCHIVE:
+                VERIFIER.copy_approved(engine, snapshot, name, pin)
+        compiler = verifier.check_receipt(snapshot, approved)['localCompiler']
+        require(receipt['frameworkSource']['localCompiler'] == compiler
+                and receipt['sdkSettingsSHA256'] == compiler['sdkSettingsSHA256'],
+                'Diagnostic was built with a different local compiler or SDK')
+        VERIFIER.check_inventory(receipt['frameworkInventory'],
+                                 SOURCE.object_from_json((snapshot / VERIFIER.FRAMEWORK_INVENTORY).read_bytes()))
+        frozen = PACKAGER.freeze_app_source(local.app_source_commit, work / 'app', PACKAGER.LOCAL_BUILD_SCRIPTS)
+        require(receipt['appSourceSHA256'] == frozen, 'Local diagnostic app inputs differ from the selected Git commit')
+        _, diagnostic = RECIPE.frozen_diagnostic(local.app_source_commit, work / 'diagnostic', PACKAGER, recipe)
+        require(receipt['fixtureSHA256'] == diagnostic, 'Local diagnostic fixture differs from the selected Git commit')
+
+
+def checked_bundle(receipt_path, approved_sha, recipe=RECIPE.UBLOCK_RECIPE, *, local=None):
     executable_name, bundle_id = recipe.executable, recipe.bundle_id
     raw = SOURCE.read_bounded(receipt_path.parent, receipt_path.name, 5 * 1024 * 1024)
     require(SOURCE.hex_digest(approved_sha, 64) and SOURCE.digest(raw) == approved_sha,
@@ -82,6 +111,9 @@ def checked_bundle(receipt_path, approved_sha, recipe=RECIPE.UBLOCK_RECIPE):
             and receipt.get('executable') == executable_name and receipt.get('bundleIdentifier') == bundle_id
             and receipt.get('compilerExits') == [0, 0] and SOURCE.hex_digest(receipt.get('appSourceCommit'), 40)
             and SOURCE.hex_digest(receipt.get('sdkSettingsSHA256'), 64), 'Receipt is not for the reviewed diagnostic build')
+    if local is not None:
+        require(receipt['appSourceCommit'] == local.app_source_commit and receipt['approvalSHA256'] == local.approval_sha256,
+                'Local diagnostic source or approval differs from the reviewed inputs')
     inputs = (*recipe.swift, *recipe.support, RECIPE.PREPARER)
     require(receipt['fixtureSHA256'] == {
         name: SOURCE.digest(SOURCE.read_bounded(REPO, name, 128 * 1024)) for name in inputs
@@ -95,14 +127,19 @@ def checked_bundle(receipt_path, approved_sha, recipe=RECIPE.UBLOCK_RECIPE):
     require(info['CFBundleExecutable'] == executable_name and info['CFBundleIdentifier'] == bundle_id
             and SOURCE.digest(raw_info) == receipt['infoSHA256'] and contents.resolve(strict=True) == contents,
             'Diagnostic bundle identity or Info.plist differs')
-    approved = VERIFIER.read_approval(contents / 'Resources/DerivedEngineSource/approved-inputs.json',
-                                    receipt['approvalSHA256'])
+    engine = contents / 'Resources/DerivedEngineSource'
+    verifier = PACKAGER.producer_verifier(local is not None)
+    approved = verifier.read_approval(engine / 'approved-inputs.json', receipt['approvalSHA256'])
     framework_source = receipt['frameworkSource']
     require(info['AlcoveChromiumEngineSource'] == approved['provenance']['derivedCommit']
             and framework_source['approvedArtifact'] == approved['provenance']
             and framework_source['frameworkImage'] == approved['image']
             and framework_source['machoInspection'] == 'passed'
             and framework_source['runtimeQualified'] is False, 'Derived engine source or build inspection differs')
+    if local is not None:
+        check_local_build(engine, receipt, local, verifier, approved, recipe)
+    else:
+        require('localCompiler' not in framework_source, 'Hosted diagnostic cannot claim a local compiler')
     framework = frameworks / PREVIEW.FRAMEWORK
     require(framework.resolve(strict=True) == framework and {p.name for p in frameworks.iterdir()} == {PREVIEW.FRAMEWORK},
             'Extra or redirected framework directory')
@@ -283,17 +320,25 @@ ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, plistlib.Inv
 
 
 def run(options):
-    tools = runner_tools()
+    tools = None if options.verify_only else runner_tools()
     smoke = options.core_smoke
-    recipe = RECIPE.SMOKE_RECIPE if smoke else RECIPE.UBLOCK_RECIPE
+    recipe = RECIPE.select_recipe(options)
+    local = LocalApproval(options.app_source_commit, options.approval_sha256) if options.local_producer else None
     receipt = options.receipt.parent.resolve(strict=True) / options.receipt.name
-    executable, build = checked_bundle(receipt, options.receipt_sha256, recipe)
+    executable, build = checked_bundle(receipt, options.receipt_sha256, recipe, local=local)
     loopback = REPO / RECIPE.CORE_SMOKE / 'loopback_core_smoke.py' if smoke else HERE / 'loopback_ublock.py'
+    if options.sidebar_motion:
+        loopback = REPO / RECIPE.SIDEBAR_MOTION / 'loopback_sidebar_motion.py'
     loopback_data = SOURCE.read_bounded(loopback.parent, loopback.name, 128 * 1024)
     require(SOURCE.digest(loopback_data) == options.loopback_sha256, 'Owned loopback source differs')
-    if smoke:
+    if recipe.support:
         require(build['fixtureSHA256'][loopback.relative_to(REPO).as_posix()] == options.loopback_sha256,
-                'Smoke loopback bytes differ from the Git-bound package receipt')
+                'Loopback bytes differ from the Git-bound package receipt')
+    if options.verify_only:
+        print(json.dumps({'verified': True, 'engineExecuted': False, 'productQualified': False,
+                          'appSourceCommit': build['appSourceCommit'], 'approvalSHA256': build['approvalSHA256'],
+                          'producer': build['frameworkSource']['approvedArtifact'], 'executable': recipe.executable}))
+        return 0
     output = options.evidence.parent.resolve(strict=True) / options.evidence.name
     output.mkdir(mode=0o700)
     allow = ('PATH', 'HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'DEVELOPER_DIR', 'GITHUB_ACTIONS',
@@ -304,6 +349,9 @@ def run(options):
     result = {'diagnosticOnly': True, 'productQualified': False, 'diagnosticPassed': False, 'toolchain': tools,
               'buildReceiptSHA256': options.receipt_sha256, 'loopbackSHA256': options.loopback_sha256,
               'appSourceCommit': build['appSourceCommit']}
+    if local is not None:
+        result.update(approvalSHA256=local.approval_sha256, localCompiler=build['frameworkSource']['localCompiler'],
+                      producer=build['frameworkSource']['approvedArtifact'])
     if smoke:
         result['diagnostic'] = 'core-smoke'
     smoke_token = uuid.uuid4().hex if smoke else None
@@ -353,7 +401,7 @@ def run(options):
             except ERRORS as error:
                 result[role + 'RecordFailure'] = str(error)
     try:
-        checked_bundle(receipt, options.receipt_sha256, recipe)
+        checked_bundle(receipt, options.receipt_sha256, recipe, local=local)
         require(SOURCE.read_bounded(loopback.parent, loopback.name, 128 * 1024) == loopback_data,
                 'Loopback source changed during the run')
         result['bundleReverified'] = True
@@ -380,9 +428,23 @@ def main():
     parser.add_argument('--receipt', required=True, type=Path)
     parser.add_argument('--receipt-sha256', required=True)
     parser.add_argument('--loopback-sha256', required=True)
-    parser.add_argument('--evidence', required=True, type=Path)
-    parser.add_argument('--core-smoke', action='store_true')
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument('--evidence', type=Path, help='Run the diagnostic on the qualified hosted runner')
+    action.add_argument('--verify-only', action='store_true', help='Inspect the prebuilt package without launching it')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--core-smoke', action='store_true')
+    mode.add_argument('--sidebar-motion', action='store_true', help='Verify the separate sidebar motion diagnostic')
+    parser.add_argument('--local-producer', action='store_true', help='Require local compiler provenance')
+    parser.add_argument('--app-source-commit', help='Reviewed app commit for a local build')
+    parser.add_argument('--approval-sha256', help='Reviewed local engine approval digest')
     options = parser.parse_args()
+    if options.sidebar_motion and not options.verify_only:
+        parser.error('Use the dedicated sidebar motion runner for execution')
+    if options.local_producer:
+        if not SOURCE.hex_digest(options.app_source_commit, 40) or not SOURCE.hex_digest(options.approval_sha256, 64):
+            parser.error('--local-producer requires --app-source-commit and --approval-sha256')
+    elif options.app_source_commit is not None or options.approval_sha256 is not None:
+        parser.error('Local engine approval and app source arguments require --local-producer')
 
     def interrupted(_signal, _frame):
         raise KeyboardInterrupt
@@ -391,7 +453,7 @@ def main():
     try:
         return run(options)
     except ERRORS + (KeyboardInterrupt,) as error:
-        label = 'Core smoke' if options.core_smoke else 'uBlock'
+        label = RECIPE.select_recipe(options).display_name
         print(label + ' diagnostic refused: ' + (str(error) or type(error).__name__), file=sys.stderr)
         return 1
 
