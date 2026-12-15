@@ -60,7 +60,7 @@ final class OutputKeyCounter { var reads = 0 }
             return { self.cancellations += 1 }
         }, print: { web, window, done in
             self.prints.append((web, window, done)); return { self.cancellations += 1 }
-        }, write: { data, url, done in
+        }, write: { [self] data, url, done in
             self.writes += 1; self.writeCompletions.append(done)
             let operation = { [weak self] in
                 do { try data.write(to: url, options: .atomic); done(.success(())) }
