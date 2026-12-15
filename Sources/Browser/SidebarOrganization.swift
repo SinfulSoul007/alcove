@@ -61,7 +61,7 @@ extension BrowserStore {
         guard !name.isEmpty, name.count <= 80, !name.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) else { throw SidebarFolderError.invalidName }
         return name
     }
-    private func uniqueFolderName(_ value:String,in space:Space,excluding:String? = nil) throws -> String {
+    func uniqueFolderName(_ value:String,in space:Space,excluding:String? = nil) throws -> String {
         let name = try cleanFolderName(value)
         guard !space.folderNames.contains(where:{$0 != excluding && $0.compare(name,options:[.caseInsensitive,.diacriticInsensitive]) == .orderedSame}) else {throw SidebarFolderError.duplicate}
         return name
