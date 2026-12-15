@@ -5,6 +5,52 @@ import BrowserCore
 
 private enum FullscreenCloseError: Error { case timeout(String), fixture }
 
+/// The navigation and lifecycle runners use the same two-page setup. Preserve
+/// the original short-circuit order and record which page held up the wait.
+/// A timeout must not trigger an extra WebKit request or expose a page token.
+@MainActor final class OwnedEaselDocumentReadiness {
+    private var lastProbe: [ObjectIdentifier: String] = [:]
+    private var polls = 0
+
+    func ready(_ pages: [WKWebView]) async -> Bool {
+        polls += 1
+        for web in pages {
+            let id = ObjectIdentifier(web)
+            if web.isLoading { lastProbe[id] = "loading"; return false }
+            do {
+                guard try await web.evaluateJavaScript("window.ownedDocument") is String else {
+                    lastProbe[id] = "missing-token"
+                    return false
+                }
+                lastProbe[id] = "ready"
+            } catch {
+                let failure = error as NSError
+                lastProbe[id] = "\(failure.domain)/\(failure.code)"
+                return false
+            }
+        }
+        return true
+    }
+
+    func reportTimeout(_ pages: [WKWebView], scope: String, store: BrowserStore, window: NSWindow, address: URL) {
+        for (index, web) in pages.enumerated() {
+            let id = ObjectIdentifier(web)
+            let record = store.liveCaptureID(for: web).flatMap { store.liveCapturePage($0) }
+            let protection = store.websiteProtectionTickets.values.first { $0.source.web === web && $0.isPending }
+            let preparing = store.extensionNavigationTickets.values.contains { $0.source.web === web }
+            print("EASEL_DOCUMENT_TIMEOUT", scope, "page", index, "polls", polls,
+                  "lastProbe", lastProbe[id] ?? "not-reached", "loading", web.isLoading,
+                  "progress", web.estimatedProgress, "url", web.url == nil ? "none" : (web.url == address ? "fixture" : "other"),
+                  "committed", web.backForwardList.currentItem?.url == address,
+                  "finished", record?.initialScrollPending == false, "mounted", record?.host?.isCurrentMount == true,
+                  "inWindow", web.window === window, "delegate", web.navigationDelegate === store,
+                  "protectionPending", protection != nil, "warning", protection?.assessment != nil,
+                  "extensionPending", preparing, "extensionFailed", store.extensionNavigationProblem?.source.web === web,
+                  "loadFailed", store.navigationFailureNotice?.web === web, "processRecovery", store.websiteProcessRecoveries[id] != nil)
+        }
+    }
+}
+
 /// Lifecycle-only: fullscreen begins through WKWebView's native JavaScript API.
 /// Trusted activating mouse entry is a separate, still unqualified input gate.
 @main struct EaselLiveFullscreenLifecycleChecks {
@@ -77,12 +123,12 @@ private enum FullscreenCloseError: Error { case timeout(String), fixture }
             try await require("actual active browser canvas") { NSApp.isActive && window.isKeyWindow && delegate.easelCanvas(in: window) != nil }
             guard let canvas = delegate.easelCanvas(in: window) else { throw FullscreenCloseError.fixture }
             let pages = try items.map { try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: $0.id), in: canvas) }
-            try await require("actual child documents") {
-                for web in pages {
-                    if web.isLoading { return false }
-                    if (try? await web.evaluateJavaScript("window.ownedDocument")) as? String == nil { return false }
-                }
-                return true
+            let readiness = OwnedEaselDocumentReadiness()
+            do {
+                try await require("actual child documents") { await readiness.ready(pages) }
+            } catch {
+                readiness.reportTimeout(pages, scope: scope, store: store, window: window, address: address)
+                throw error
             }
             let web = pages[0], ids = pages.map { store.liveCaptureID(for: $0)! }, documents = pages.map { store.documentIdentity(for: $0) }
             check(pages.allSatisfy { $0.configuration.preferences.isElementFullscreenEnabled && $0.navigationDelegate === store }, "\(scope) uses production configured and registered live pages")

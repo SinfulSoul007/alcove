@@ -64,9 +64,12 @@ private enum ItemNavigationError: Error { case timeout(String), fixture }
             try await require("actual active item canvas") { NSApp.isActive && window.isKeyWindow && delegate.easelCanvas(in: window) != nil }
             guard let canvas = delegate.easelCanvas(in: window) else { throw ItemNavigationError.fixture }
             let pages = try items.map { try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: $0.id), in: canvas) }
-            try await require("actual live item documents") {
-                for web in pages { if web.isLoading { return false }; if (try? await web.evaluateJavaScript("window.ownedDocument")) as? String == nil { return false } }
-                return true
+            let readiness = OwnedEaselDocumentReadiness()
+            do {
+                try await require("actual live item documents") { await readiness.ready(pages) }
+            } catch {
+                readiness.reportTimeout(pages, scope: scope, store: store, window: window, address: address)
+                throw error
             }
             let web = pages[0], sibling = pages[1], id = store.liveCaptureID(for: pages[0])!, siblingID = store.liveCaptureID(for: pages[1])!
             let document = store.documentIdentity(for: web), siblingDocument = store.documentIdentity(for: sibling)
