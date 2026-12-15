@@ -5,6 +5,12 @@ import Combine
 import BrowserCore
 
 @MainActor final class ExtensionManagerModel:ObservableObject {
+    enum Section { case discover, installed, manual }
+    @Published var section: Section = .discover
+    @Published var search = ""
+    @Published var category: EngineExtensionSuggestion.Category?
+    @Published var installedQuery = "" { didSet { focusedSuggestionID = nil } }
+    private var focusedSuggestionID: UUID?
     let session:ExtensionManagerSession
     weak var window:NSWindow?
     @Published var storeInput=""
@@ -41,6 +47,7 @@ import BrowserCore
     }
     init(session:ExtensionManagerSession,privateOwnerProvider:(@MainActor ()->BrowserWindowOwner?)? = nil) {
         self.session=session;self.privateOwnerProvider=privateOwnerProvider ?? {(NSApp.delegate as? AppDelegate)?.normalOwner}
+        if !records.isEmpty { section = .installed }
         subscription=session.store?.objectWillChange.sink{[weak self] _ in self?.revision &+= 1}
         refreshPrivateOwner()
     }
@@ -64,10 +71,39 @@ import BrowserCore
         session.cancelReview();busy=false
     }
     func close() {closed=true;cancel();session.close();marketplace?.webView.stopLoading();marketplace=nil;subscription=nil;normalSubscription=nil;privateOwner=nil}
-    func browseMarketplace() {
-        guard !closed, !busy, session.canManage else { return }
+    private var canDiscover: Bool {
+        !closed && !busy && section == .discover && session.canManage &&
+            session.currentReview == nil && session.currentPermissions == nil
+    }
+    func installedSuggestion(_ item: EngineExtensionSuggestion) -> BrowserExtensionRecord? {
+        records.first { $0.runtimeIdentifier == item.id }
+    }
+    func filteredRecords(_ records: [BrowserExtensionRecord]) -> [BrowserExtensionRecord] {
+        if let focusedSuggestionID { return records.filter { $0.id == focusedSuggestionID } }
+        let term = installedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return records.filter { term.isEmpty || $0.name.localizedStandardContains(term) }
+    }
+    func openSuggestion(_ item: EngineExtensionSuggestion) {
+        guard canDiscover else { return }
+        if let record = installedSuggestion(item) {
+            installedQuery = record.name
+            focusedSuggestionID = record.id
+            section = .installed
+        } else {
+            browseMarketplace(item.id)
+        }
+    }
+    func browseMarketplace(_ input: String) {
+        guard canDiscover else { return }
+        guard let destination = EngineExtensionInstallationDestination(storeInput: input),
+              ExtensionMarketplace.allows(destination.url) else {
+            error = "Enter a search term, a Chrome Web Store listing link or an extension ID."
+            return
+        }
+        error = nil
+        notice = nil
         if marketplace == nil {
-            marketplace = ExtensionMarketplaceBrowser()
+            marketplace = ExtensionMarketplaceBrowser(destination: destination)
             if let window, let screen = window.screen {
                 let visible = screen.visibleFrame.insetBy(dx: 16, dy: 12)
                 var frame = window.frame
@@ -78,7 +114,7 @@ import BrowserCore
                     window.setFrame(frame, display: true, animate: false)
                 }
             }
-        }
+        } else { marketplace?.open(destination) }
         showsMarketplace = true
     }
     func reviewMarketplaceListing(_ listing: ExtensionStoreLocation) {
@@ -88,15 +124,20 @@ import BrowserCore
     func reviewStoreListing(_ listing: ExtensionStoreLocation, from profileID: UUID? = nil) {
         guard !closed, !busy, session.currentReview == nil, session.currentPermissions == nil else { return }
         if let profileID {
+            let previous = session.profileID
             do { try session.selectProfile(profileID) }
             catch { self.error = error.localizedDescription; return }
+            if previous != profileID { resetDiscovery() }
             showsMarketplace = false
         }
         guard session.canManage else { return }
         switch ExtensionMarketplaceAction(listing: listing, records: records) {
         case .install: reviewStore(location: listing)
         case .update(let record): reviewStore(replacing: record, location: listing)
-        case .manage: showsMarketplace = false
+        case .manage:
+            installedQuery = ""
+            section = .installed
+            showsMarketplace = false
         }
     }
     func openNormalWindow() {
@@ -118,7 +159,23 @@ import BrowserCore
     }
     func selectProfile(_ id:UUID) {
         guard !busy else {return}
-        do {try session.selectProfile(id);error=nil;notice=nil} catch {self.error=error.localizedDescription}
+        do {
+            let previous = session.profileID
+            try session.selectProfile(id)
+            if previous != id { resetDiscovery() }
+            error = nil
+            notice = nil
+        } catch {self.error=error.localizedDescription}
+    }
+    private func resetDiscovery() {
+        marketplace?.webView.stopLoading()
+        marketplace = nil
+        showsMarketplace = false
+        search = ""
+        category = nil
+        storeInput = ""
+        installedQuery = ""
+        section = records.isEmpty ? .discover : .installed
     }
     func run(_ body:@escaping @MainActor ()async throws->Void) {
         guard !busy,!closed else {return};busy=true;error=nil;notice=nil
@@ -189,6 +246,8 @@ import BrowserCore
             guard let self else {return}
             if let install {
                 _ = try await self.session.approve(install,permissions:permissions,hostPatterns:sites,allowPrivate:allowPrivate)
+                self.installedQuery = ""
+                self.section = .installed
                 self.showsMarketplace = false
             }
             else if let existing {try await self.session.savePermissions(existing,permissions:permissions,hostPatterns:sites,allowPrivate:allowPrivate)}
@@ -332,20 +391,39 @@ private struct ExtensionManagerView:View {
     private var diagnostics:[String] {session.currentReview?.diagnostics ?? session.currentPermissions?.diagnostics ?? []}
     private var reviewing:Bool {manifest != nil}
     private var browsing: Bool { model.showsMarketplace && !reviewing && session.canManage }
+    private var showingCatalog: Bool { !reviewing && !browsing && session.canManage }
+    private var profilePicker: some View {
+        Picker("Profile", selection: Binding(get: { session.profileID }, set: model.selectProfile)) {
+            ForEach(model.profiles) { profile in Text(profile.name).tag(profile.id) }
+        }
+        .lineLimit(1).disabled(model.busy || reviewing || !session.canManage)
+    }
     var body:some View {
         VStack(spacing:0) {
             HStack {
                 Label(reviewing ? "Review Extension" : (browsing ? "Chrome Web Store" : "Extensions"), systemImage: "puzzlepiece.extension").font(.title2.weight(.semibold))
                 Spacer()
+                if showingCatalog {
+                    profilePicker.frame(maxWidth: 260)
+                    Spacer()
+                }
                 if model.busy {ProgressView().controlSize(.small);Button("Cancel",action:model.cancel)}
                 else {Button(reviewing ? "Cancel Review":"Done") {if reviewing {model.cancel()} else {model.window?.performClose(nil)}}}
-            }.padding(20)
-            HStack {
-                Picker("Profile",selection:Binding(get:{session.profileID},set:model.selectProfile)) {
-                    ForEach(model.profiles) {profile in Text(profile.name).tag(profile.id)}
-                }.disabled(model.busy || reviewing || !session.canManage)
-                if model.store?.isPrivate==true {Text("Private window").foregroundStyle(.secondary)}
-            }.padding(.horizontal,20).padding(.bottom,16)
+            }.padding(.horizontal, 20).padding(.vertical, 14)
+            if showingCatalog {
+                Picker("Extensions", selection: $model.section) {
+                    Text("Discover").tag(ExtensionManagerModel.Section.discover)
+                    Text("Installed").tag(ExtensionManagerModel.Section.installed)
+                    Text("Add Manually").tag(ExtensionManagerModel.Section.manual)
+                }
+                .labelsHidden().pickerStyle(.segmented).padding(.horizontal, 20).padding(.bottom, 12)
+                .disabled(model.busy)
+            } else {
+                HStack {
+                    profilePicker
+                    if model.store?.isPrivate == true { Text("Private window").foregroundStyle(.secondary) }
+                }.padding(.horizontal, 20).padding(.bottom, 16)
+            }
             Divider()
             if browsing, let marketplace = model.marketplace {
                 if let error = model.error {
@@ -409,12 +487,46 @@ private struct ExtensionManagerView:View {
         if session.currentPermissions != nil { return "Save Permissions" }
         return session.currentReview?.previous == nil ? "Approve and Install" : "Approve and Update"
     }
-    private var catalog:some View {
+    @ViewBuilder private var catalog: some View {
+        switch model.section {
+        case .discover: discovery
+        case .installed: installed
+        case .manual: manual
+        }
+    }
+
+    private var discovery: some View {
+        let suggestions = EngineExtensionSuggestion.matching(model.search, category: model.category)
+        return VStack(alignment: .leading, spacing: 12) {
+            ExtensionDiscoveryControls(storeInput: $model.search, category: $model.category,
+                                       busy: model.busy, browse: model.browseMarketplace)
+            if EngineExtensionSuggestion.matchesOriginalUBlock(model.search, category: model.category) {
+                Label("WebKit supports uBlock Origin Lite. The original is unavailable here.", systemImage: "info.circle")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Filter locally or open the Chrome Web Store. Choose Add to Alcove on a listing to review permissions. Compatibility varies.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if suggestions.isEmpty {
+                VStack(spacing: 10) {
+                    Text("No matching suggestions").font(.headline)
+                    Button("Show All Suggestions") { model.search = ""; model.category = nil }
+                }.frame(maxWidth: .infinity).padding(.vertical, 24)
+            } else {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 12)], spacing: 12) {
+                    ForEach(suggestions) { item in
+                        ExtensionSuggestionCard(item: item, installed: model.installedSuggestion(item) != nil, busy: model.busy) {
+                            model.openSuggestion(item)
+                        }
+                    }
+                }
+            }
+        }.disabled(model.busy)
+    }
+
+    private var manual: some View {
         VStack(alignment:.leading,spacing:16) {
             Text("Add an extension").font(.headline)
-            Button(action: model.browseMarketplace) {
-                Label("Browse Chrome Web Store", systemImage: "storefront")
-            }.buttonStyle(.borderedProminent)
             Text("Review compatibility and permissions before installing an extension.").foregroundStyle(.secondary)
             HStack {
                 TextField("Chrome Web Store link or extension ID",text:$model.storeInput).textFieldStyle(.roundedBorder).accessibilityLabel("Chrome Web Store link or extension ID")
@@ -425,10 +537,26 @@ private struct ExtensionManagerView:View {
                 Button("Get uBlock Origin Lite") {model.storeInput="ddkjiahejlhfcafbddmgiahcphecmpfh";model.reviewStore()}
             }
             Text("uBlock Origin Lite is a separate extension from full uBlock Origin. Full uBlock Origin is not supported by this WebKit browser.").font(.caption).foregroundStyle(.secondary)
-            Divider()
+        }.disabled(model.busy)
+    }
+
+    private var installed: some View {
+        let records = model.records
+        let query = model.installedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filtered = model.filteredRecords(records)
+        return VStack(alignment:.leading,spacing:16) {
             HStack {Text("Installed in this profile").font(.headline);Spacer();Button("Retry Loading",action:model.retry)}
-            if model.records.isEmpty {Text("No extensions installed yet.").foregroundStyle(.secondary).padding(.vertical,20)}
-            ForEach(model.records) {record in
+            if records.isEmpty {
+                Text("No extensions installed yet.").foregroundStyle(.secondary)
+                Button("Discover Extensions") { model.section = .discover }
+            } else {
+                HStack {
+                    TextField("Search installed extensions", text: $model.installedQuery).textFieldStyle(.roundedBorder)
+                    if !query.isEmpty { Button("Show All") { model.installedQuery = "" } }
+                }
+                if filtered.isEmpty { Text("No matching extensions").foregroundStyle(.secondary) }
+            }
+            ForEach(filtered) {record in
                 VStack(alignment:.leading,spacing:10) {
                     HStack(alignment:.top) {
                         VStack(alignment:.leading) {Text(record.name).font(.headline);Text("Version \(record.version) · \(sourceLabel(record.source,verified:record.publisherVerified==true))").font(.caption).foregroundStyle(.secondary)}

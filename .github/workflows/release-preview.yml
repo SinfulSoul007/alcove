@@ -175,6 +175,10 @@ jobs:
           cat > release-notes.txt <<'NOTE'
           Universal preview targeting macOS 14+, with Apple Silicon and Intel binaries. Full installed Intel and minimum-OS hardware qualification remain open.
 
+          The sidebar follows your selection through Favorites, Pinned and Today. Opening a tab in a closed folder reveals the matching folder without expanding it. If you scroll away, the arrow returns you to the active tab. Press ⌘S to move navigation into the title bar. Choose Customize in the Space menu to adjust the theme and gradient direction.
+
+          In Extensions, Discover filters suggestions locally. Open a listing in the Chrome Web Store and choose Add to Alcove to review it. Use Installed to search this profile and manage permissions or updates. Add Manually still accepts a store link, extension ID, folder, ZIP or CRX3.
+
           A compact Mini Player appears above the Space dock for a background playing page in the current window and profile. Pause and Play control its native WebKit media. Show Tab returns to the original live page; Close stops playback without closing the tab. A paused page stays paused when shown, while its own playback controls become available. Navigation, window transfer, profile changes and shutdown release browser playback holds. Normal and private media state stays transient and separate.
 
           Automatic startup no longer opens a Keychain authorization dialog when an unsigned update cannot access the existing saved-data key. Choose Unlock Local Data to start macOS authorization explicitly. The existing key and saved data are preserved; private browsing remains available.
@@ -191,7 +195,7 @@ jobs:
 
           Existing sidebar, Spaces, profiles, nested folders, split pages, Peek, Quick Browse, customization and first-launch setup remain available. The bundled local phishing-domain checks continue to warn before navigation; data older than 30 days is marked stale, and coverage remains limited.
 
-          Future update offers are checked against Alcove's publisher signature. Download and install updates manually; Alcove never silently replaces or executes a downloaded app.
+          Alcove verifies update offers with its publisher key. Choose Download & Verify in Alcove Updates to save a checked installer. Installation is manual.
 
           Download the DMG and drag Alcove.app to Applications. The ZIP contains the same app as an alternative. This preview is ad hoc signed, without Apple Developer ID signing or notarization. macOS may block it. Keep system security enabled; build from source or wait for a notarized release if needed.
 

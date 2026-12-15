@@ -360,21 +360,7 @@ private struct NativeExtensionManagerView:View {
 
     @ViewBuilder private var discovery: some View {
         let suggestions = EngineExtensionSuggestion.matching(storeInput, category: category)
-        HStack {
-            TextField("Filter suggestions or paste a store link or ID", text: $storeInput)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Filter suggestions, search the Chrome Web Store or paste a listing link or extension ID")
-                .onSubmit { model.browseStore(storeInput) }
-            Button(storeInput.isEmpty ? "Browse Store" : "Open in Store", systemImage: "storefront") {
-                model.browseStore(storeInput)
-            }.disabled(model.busy)
-        }
-        Picker("Suggestions", selection: $category) {
-            Text("All").tag(nil as EngineExtensionSuggestion.Category?)
-            ForEach(EngineExtensionSuggestion.Category.allCases, id: \.self) { value in
-                Text(value.rawValue).tag(Optional(value))
-            }
-        }.labelsHidden().pickerStyle(.segmented)
+        ExtensionDiscoveryControls(storeInput: $storeInput, category: $category, busy: model.busy, browse: model.browseStore)
         Text("Compatibility is unverified. On a store listing, use Extensions → Review This Extension to check permissions.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if suggestions.isEmpty && !showOriginalResult {
@@ -386,7 +372,11 @@ private struct NativeExtensionManagerView:View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
                     if showOriginalResult { originalResult }
-                    ForEach(suggestions) { item in suggestionCard(item) }
+                    ForEach(suggestions) { item in
+                        ExtensionSuggestionCard(item: item, installed: model.installedSuggestion(item) != nil, busy: model.busy) {
+                            model.openSuggestion(item)
+                        }
+                    }
                 }.padding(3)
             }
         }
@@ -396,7 +386,7 @@ private struct NativeExtensionManagerView:View {
     // Keep the installer separate from both store navigation and CRX import.
     private var originalResult: some View {
         Button(action: installOriginalUBlock) {
-            resultLabel(name: "uBlock Origin", symbol: "shield.lefthalf.filled", tint: .teal,
+            ExtensionDiscoveryLabel(name: "uBlock Origin", symbol: "shield.lefthalf.filled", tint: .teal,
                         summary: "Original release by gorhill. Updates are manual.",
                         detail: EngineOriginalUBlockRelease.version,
                         action: "Download & Review…", icon: "arrow.down.circle")
@@ -405,44 +395,6 @@ private struct NativeExtensionManagerView:View {
         .buttonStyle(.plain).disabled(model.busy)
         .accessibilityIdentifier("AlcoveOriginalUBlockResult")
         .help("Download the original release from GitHub and review its permissions before installing")
-    }
-
-    private func suggestionCard(_ item: EngineExtensionSuggestion) -> some View {
-        let installed = model.installedSuggestion(item) != nil
-        let tint: Color = switch item.category {
-        case .privacy: .teal
-        case .reading: .indigo
-        case .productivity: .orange
-        }
-        return Button { model.openSuggestion(item) } label: {
-            resultLabel(name: item.name, symbol: item.symbol, tint: tint, summary: item.summary,
-                        detail: installed ? "Installed" : item.category.rawValue,
-                        action: installed ? "Manage" : "View Listing",
-                        icon: installed ? "slider.horizontal.3" : "arrow.up.right")
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
-        }
-        .buttonStyle(.plain).disabled(model.busy)
-        .accessibilityIdentifier("AlcoveExtensionSuggestion-" + item.id)
-        .help(installed ? "Show this extension in Installed" : "Open this listing in the Chrome Web Store")
-    }
-
-    private func resultLabel(name: String, symbol: String, tint: Color, summary: String,
-                             detail: String, action: String, icon: String) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Image(systemName: symbol).foregroundStyle(tint).frame(width: 24, height: 24)
-                    .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
-                Text(name).font(.headline)
-            }
-            Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
-            HStack {
-                Text(detail).foregroundStyle(.secondary)
-                Spacer()
-                Label(action, systemImage: icon).foregroundStyle(.tint).fontWeight(.medium)
-            }.font(.caption)
-        }
-        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
     }
 
     @ViewBuilder private var installed: some View {

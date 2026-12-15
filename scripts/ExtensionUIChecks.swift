@@ -31,6 +31,19 @@ actor OwnedExtensionUITransport {
         var failures=0
         func check(_ value:Bool,_ title:String) {print("\(value ? "PASS":"FAIL"): \(title)");if !value {failures+=1}}
         let listing = try ExtensionStoreLocation("ddkjiahejlhfcafbddmgiahcphecmpfh")
+        guard let lite = EngineExtensionSuggestion.matching("ublock").first, lite.listing == listing else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        func capture(_ window: NSWindow?, _ name: String) async throws {
+            guard let output = ProcessInfo.processInfo.environment["ALCOVE_DISCOVERY_SCREENSHOTS"],
+                  let view = window?.contentView else { return }
+            try await Task.sleep(for: .milliseconds(250))
+            view.layoutSubtreeIfNeeded()
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CocoaError(.coderInvalidValue) }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to:
+                URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
+        }
         let signedID = listing.id
         var marketplaceRecord = BrowserExtensionRecord(name: "Recorded Store Package", version: "1",
             manifestVersion: 3, packageDigest: String(repeating: "a", count: 64), source: .webStore)
@@ -101,6 +114,43 @@ actor OwnedExtensionUITransport {
             // Browser navigation and manager selection are deliberately separate.
             let other=try store.createProfile(name:"Owned UI Account B")
             try websites.register(other);try controllers.register(store.profiles.first(where:{$0.id==other})!.extensionControllerID!)
+            do {
+                let session = try ExtensionManagerSession(store: store, sourceWindow: w, profileID: profile)
+                let controller = ExtensionManagerWindowController(session: session)
+                let model = controller.model
+                defer { controller.close(); model.close() }
+                check(model.section == .discover && model.marketplace == nil && !model.showsMarketplace,
+                      "An empty profile opens local Discover without a store request")
+                try await capture(controller.window, "Discover")
+                model.search = "ublock"
+                model.category = .privacy
+                check(EngineExtensionSuggestion.matching(model.search, category: model.category).map(\.id) == [listing.id] &&
+                      model.marketplace == nil && session.currentReview == nil,
+                      "Filtering privacy suggestions locally offers Lite without downloading a package")
+                try await capture(controller.window, "Privacy")
+                controller.window?.setContentSize(NSSize(width: 500, height: 400))
+                try await capture(controller.window, "Compact")
+                model.browseMarketplace("https://example.org/not-an-extension")
+                check(model.error != nil && model.marketplace == nil, "A pasted unrelated link cannot become a store search")
+                model.storeInput = listing.id
+                model.installedQuery = "filter"
+                model.selectProfile(other)
+                check(session.profileID == other && model.search.isEmpty && model.category == nil &&
+                      model.storeInput.isEmpty && model.installedQuery.isEmpty && model.error == nil,
+                      "Profile changes clear the previous profile's extension searches and pasted links")
+                model.section = .manual
+                model.openSuggestion(lite)
+                check(model.marketplace == nil, "A stale suggestion cannot navigate from another section")
+                try await capture(controller.window, "Manual")
+                model.section = .discover
+                model.busy = true
+                model.openSuggestion(lite)
+                check(model.marketplace == nil && !model.showsMarketplace, "A busy manager cannot start another store operation")
+                model.busy = false
+                model.close()
+                model.openSuggestion(lite)
+                check(model.marketplace == nil && !model.showsMarketplace, "A dismissed manager cannot open a listing")
+            }
             let id=try await manager.approve(review,permissions:["storage"],hostPatterns:["https://example.com/*"],allowPrivate:false)
             let installed=store.extensionRecords(profileID:profile).first!
             check(installed.id==id && installed.enabled && installed.grants?.allowPrivate==false && store.extensionRecords(profileID:other).isEmpty,"Approval stays in the reviewed account when the browser switches Spaces")
@@ -167,6 +217,9 @@ actor OwnedExtensionUITransport {
             await rejects("Private review cannot start a persistent installation") {_ = try await privateManager.reviewFile(source)}
             check(privateKeyReads==0 && !fm.fileExists(atPath:privateRoot.path),"Opening private extension controls requests no normal key and creates no data directory")
             let detachedModel=ExtensionManagerModel(session:privateManager,privateOwnerProvider:{nil})
+            detachedModel.openSuggestion(lite)
+            check(detachedModel.marketplace == nil && !detachedModel.showsMarketplace,
+                  "Private windows cannot open the persistent extension store")
             check(detachedModel.privateProfiles.isEmpty && privateStore.extensionHosting==nil,"A private manager without an open normal owner cannot create or silently associate one")
             detachedModel.close()
             let privateSelection=try ExtensionManagerSession(store:privateStore,sourceWindow:privateWindow,profileID:privateStore.activeProfileID)
@@ -265,11 +318,25 @@ actor OwnedExtensionUITransport {
                 return false
             }
             let address = URL(string: "https://chromewebstore.google.com/detail/ublock-origin-lite/" + listing.id)!
+            do {
+                let session = try ExtensionManagerSession(store: store, sourceWindow: w, profileID: profile)
+                let controller = ExtensionManagerWindowController(session: session)
+                defer { controller.close() }
+                let model = controller.model
+                model.openSuggestion(lite)
+                let opened = await wait { model.marketplace?.listing == listing || model.marketplace?.error != nil }
+                check(opened && model.marketplace?.listing == listing && session.currentReview == nil &&
+                      store.extensionRecords(profileID: profile).isEmpty,
+                      "Selecting a suggestion visits its committed store listing without approving an extension")
+                try await capture(controller.window, "LiveListing")
+                model.reviewMarketplaceListing(try ExtensionStoreLocation(String(repeating: "a", count: 32)))
+                check(!model.busy && session.currentReview == nil, "A different listing cannot use the visible page for review")
+            }
             store.navigate(address.absoluteString)
             guard let web = store.currentView else { throw CocoaError(.coderInvalidValue) }
             let ready = await wait { store.extensionMarketplaceListing(for: web) == listing && web.window === w }
             check(ready, "The regular browser reaches an eligible committed Chrome Web Store listing")
-            guard ready else { print("LISTING STATE \(web.url?.absoluteString ?? "none") \(store.message)"); return }
+            guard ready else { print("LISTING STATE \(web.url?.absoluteString ?? "none") \(store.message ?? "none")"); return }
             if let output = ProcessInfo.processInfo.environment["ALCOVE_LISTING_SCREENSHOT_PATH"],
                let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
                 host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -290,6 +357,10 @@ actor OwnedExtensionUITransport {
                   "The listing action reviews the signed package in the originating profile before saving anything")
             let installedID = try await model.session.approve(review, permissions: [], hostPatterns: [], allowPrivate: false, enable: false)
             let installed = store.extensionRecords(profileID: profile)
+            model.section = .discover
+            model.openSuggestion(lite)
+            check(model.section == .installed && model.filteredRecords(installed).map(\.id) == [installedID] &&
+                  !model.showsMarketplace && !model.busy, "Manage opens the exact installed suggestion without downloading it again")
             check(installed.count == 1 && installed.first?.id == installedID &&
                   installed.first.map { ExtensionMarketplaceAction(listing: listing, records: installed) == .update($0) } == true,
                   "Installing the real package changes the same listing to its native update action")

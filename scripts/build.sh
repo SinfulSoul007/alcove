@@ -210,7 +210,7 @@ run_extension_management_core_checks() {
 }
 if [[ "${1:-}" == "extension-management-test" ]]; then run_extension_management_core_checks; exit; fi
 if [[ "${1:-}" == "native-extension-permission-controls-test" ]]; then
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionPermissionControlsChecks.swift -o "$MANUAL/native-extension-permission-controls-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift Sources/Browser/ExtensionDiscovery.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionPermissionControlsChecks.swift -o "$MANUAL/native-extension-permission-controls-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-permission-controls-checks"; fi
     exit
 fi
@@ -281,7 +281,7 @@ if [[ "${1:-}" == "chromium-policy-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "native-extension-crx-ui-test" ]]; then
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionCRXActionsChecks.swift -o "$MANUAL/native-extension-crx-ui-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift Sources/Browser/ExtensionDiscovery.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionCRXActionsChecks.swift -o "$MANUAL/native-extension-crx-ui-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-crx-ui-checks"; fi
     exit
 fi
@@ -526,7 +526,7 @@ if [[ "${1:-}" == "native-url-navigation-test" ]]; then
     exit
 fi
 if [[ "${1:-}" == "native-extension-installation-ui-test" ]]; then
-    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionInstallationActionsChecks.swift -o "$MANUAL/native-extension-installation-actions-checks"
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" Sources/Browser/BrowserNativeExtensionManager.swift Sources/Browser/ExtensionDiscovery.swift diagnostics/sidebar-display-clock/CaptureRuntime.swift scripts/NativeExtensionInstallationActionsChecks.swift -o "$MANUAL/native-extension-installation-actions-checks"
     if [[ "${2:-}" != "--compile-only" ]]; then "$MANUAL/native-extension-installation-actions-checks"; fi
     exit
 fi
