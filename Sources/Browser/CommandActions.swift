@@ -1,7 +1,44 @@
 import AppKit
 import BrowserCore
+import WebKit
+
+extension AppDelegate {
+    var activeAddressForCopy: URL? {
+        guard !EngineNativeEvents.isDelivering, let window = activeBrowserWindow,
+              let store = browserStore(in: window) else { return nil }
+        let quick = activeQuick
+        let profile = quick.flatMap { store.quickProfileID($0.pageID) } ?? store.activeProfileID
+        func current() -> Bool {
+            !terminalCleanupComplete && activeBrowserWindow === window && browserStore(in: window) === store &&
+                window.isVisible && window.attachedSheet == nil && NSApp.keyWindow?.sheetParent == nil &&
+                store.acceptsNewRuntimeWork && !store.awaitingInitialMetadata && !store.profileInUse &&
+                !store.profileDataOperationInProgress && !store.profileUnavailable(profile) &&
+                !store.onboardingVisible && store.presentedPanel == nil
+        }
+        guard current() else { return nil }
+        let address = store.pageEngine == .chromium ? store.focusedCommittedAddress(in: window) : activeWebView?.url
+        guard let address, address.user == nil, address.password == nil,
+              address.isFileURL || QuickBrowseRouting.host(for: address) != nil, current() else { return nil }
+        return address
+    }
+
+    @discardableResult func copyActiveAddress(to pasteboard: NSPasteboard) -> Bool {
+        pasteboard.writePageAddress(activeAddressForCopy)
+    }
+}
+
+private extension NSPasteboard {
+    func writePageAddress(_ address: URL?) -> Bool {
+        guard let address else { return false }
+        clearContents()
+        return setString(address.absoluteString, forType: .string)
+    }
+}
 
 extension BrowserStore {
+    @discardableResult func copyPrimaryAddress(to pasteboard: NSPasteboard) -> Bool {
+        pasteboard.writePageAddress(primaryAddressForCopy?())
+    }
     private var canChangeTabMetadata: Bool {
         canModifyLocalMetadata && !isShuttingDown && !profileDataOperationInProgress && (isPrivate || !profileUnavailable(activeProfileID))
     }
@@ -18,7 +55,7 @@ extension BrowserStore {
             case .unpin: return canChangeTabMetadata && selectedTab?.pinned == true
             case .favorite: return canChangeTabMetadata && selectedTab?.url.isEmpty == false
             case .unfavorite: return canChangeTabMetadata && selectedTab?.favorite == true
-            case .copyURL: return currentView?.url != nil
+            case .copyURL: return primaryAddressForCopy?() != nil
             case .profiles: return !isPrivate
             case .spaces,.deletedSpaces: return !isShuttingDown && !awaitingInitialMetadata
             case .newSpace,.renameSpace,.deleteSpace,.newFolder,.newEasel: return canManageSpace(space.id)
@@ -85,8 +122,7 @@ extension BrowserStore {
         case .linkRouting: presentedPanel = .links
         case .boosts:
             do { try requestBoostEditor(for: primaryPeekView ?? currentView) } catch { message = error.localizedDescription }
-        case .copyURL:
-            if let url = currentView?.url { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(url.absoluteString, forType: .string) }
+        case .copyURL: copyPrimaryAddress(to: .general)
         }
     }
 }

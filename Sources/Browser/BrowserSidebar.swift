@@ -79,6 +79,8 @@ struct BrowserSidebar: View {
         let extensionsInTitlebar = availableChrome >= navigationButtonsWidth + extensionsWidth + 4 * standardSpacing
         let chromeSpacing = extensionsInTitlebar ? standardSpacing : max(0, min(standardSpacing, (availableChrome - navigationButtonsWidth) / 3))
         let navigation = store.primaryPageBackend?.navigationSnapshot?.state
+        let address = store.primaryWebsiteView?.url ?? store.sidebarAddressURL
+        let isWebsite = address.flatMap(QuickBrowseRouting.host(for:)) != nil
         let extensions = ExtensionControls(store: store, web: store.primaryWebsiteView)
             .frame(width: extensionsWidth, height: 26)
         return VStack(alignment: .leading, spacing: 0) {
@@ -93,13 +95,21 @@ struct BrowserSidebar: View {
                 .background(NativeChromeReader(chrome: chrome))
             HStack(spacing: 8) {
                 HStack(spacing: 0) {
-                    ConnectionInformationControl(store: store, web: store.currentView).padding(.leading, 6)
+                    if store.pageEngine != .chromium {
+                        ConnectionInformationControl(store: store, web: store.primaryWebsiteView).padding(.leading, 4)
+                    }
                     Button { store.showCommand() } label: {
-                    HStack {
-                        Text(EaselRoute.isNative(store.sidebarAddressURL?.absoluteString ?? "") ? "Easel" : (store.sidebarAddressURL?.host ?? "Search or enter URL")).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                        Spacer(minLength: 0)
-                    }.padding(.horizontal, 8).frame(height: 36)
-                    }.buttonStyle(.plain)
+                        Text(EaselRoute.isNative(address?.absoluteString ?? "") ? "Easel" :
+                                (address?.isFileURL == true ? address?.lastPathComponent : address?.host) ?? "Search or enter URL")
+                            .font(.system(size: 12, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: .infinity, alignment: .leading).frame(height: 36)
+                            .padding(.leading, store.pageEngine == .chromium ? 10 : 3).padding(.trailing, 4)
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("Search or enter URL (⌘L)")
+                    if isWebsite || address?.isFileURL == true {
+                        SidebarCopyAddressButton { store.copyPrimaryAddress(to: .general) }
+                            .id(address).padding(.trailing, 4)
+                    }
                 }.background(theme.tile, in: RoundedRectangle(cornerRadius: 10))
                 ReaderControl(store: store, web: store.primaryPeekView ?? store.currentView)
                 if !extensionsInTitlebar { extensions }
@@ -150,7 +160,9 @@ struct BrowserSidebar: View {
                         Button("Extensions…") {store.requestExtensionManager()}
                         Menu("Theme") { ForEach(SidebarTheme.allCases) { choice in Button(choice.name) { withAnimation(motion) { store.setTheme(choice) } } } }.disabled(!store.canModifyLocalMetadata)
                         Button("Split View") { store.toggleSplit() }
-                        Button("Bookmark Page") { store.addBookmark() }.disabled(store.isPrivate || !store.savingEnabled || store.profileUnavailable(store.activeProfileID))
+                        Button("Bookmark Page") { store.addBookmark() }
+                            .disabled(store.isPrivate || !store.savingEnabled || store.profileUnavailable(store.activeProfileID) ||
+                                      store.profileDataOperationInProgress || (store.pageEngine == .chromium && !isWebsite))
                         spaceProfileMenu
                     } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).accessibilityLabel("Space settings")
                 }.padding(.horizontal, 16).frame(height: 36)
@@ -255,5 +267,33 @@ struct BrowserSidebar: View {
     }
     private func mini(_ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: icon).font(.system(size: 12, weight: .medium)).frame(width: 20, height: 24) }.buttonStyle(.plain).opacity(0.65).help(help)
+    }
+}
+
+private struct SidebarCopyAddressButton: View {
+    let copy: () -> Bool
+    @State private var confirmation: UUID?
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            confirmation = copy() ? UUID() : nil
+        } label: {
+            Image(systemName: confirmation == nil ? "link" : "checkmark")
+                .font(.system(size: 12, weight: .medium))
+                .frame(width: 24, height: 26)
+                .background(.primary.opacity(hovering ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(confirmation == nil ? "Copy Current URL (⇧⌘C)" : "URL copied")
+        .accessibilityLabel("Copy Current URL")
+        .accessibilityValue(confirmation == nil ? "" : "Copied")
+        .onHover { hovering = $0 }
+        .task(id: confirmation) {
+            guard confirmation != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(1300)) } catch { return }
+            confirmation = nil
+        }
     }
 }

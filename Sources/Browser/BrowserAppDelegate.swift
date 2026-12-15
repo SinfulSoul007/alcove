@@ -282,6 +282,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                   self.windows[window] === store else { return }
             _ = self.toggleNativeReader(in: window)
         }
+        store.nativeBookmarkRequested = { [weak self, weak store] in
+            guard let self, let store, let window = self.activeBrowserWindow,
+                  self.windows[window] === store else { return }
+            self.nativeBookmarkAction(in: window)?()
+        }
+        store.primaryAddressForCopy = { [weak self, weak store] in
+            guard let self, let store, let window = self.activeBrowserWindow,
+                  self.windows[window] === store else { return nil }
+            return self.activeAddressForCopy
+        }
         store.easelExportRequested = { [weak self, weak store] format in
             guard let self, let store, let window = self.activeBrowserWindow, self.windows[window] === store else { return }
             self.performEaselExport(format, in: window)
@@ -735,6 +745,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let redo = NSMenuItem(title: "Redo", action: #selector(EaselCanvasDocumentView.redo(_:)), keyEquivalent: "Z")
         redo.keyEquivalentModifierMask = .command
         edit.insertItem(redo, at: 1); edit.insertItem(.separator(), at: 2)
+        add(edit, "Copy Current URL", #selector(copyCurrentURL), "c", [.command, .shift])
         add(edit, "Find in Page…", #selector(find), "f")
         let view = submenu("View")
         add(view, "Reload", #selector(reload), "r"); add(view, "Toggle Sidebar", #selector(sidebar), "s")
@@ -853,6 +864,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case #selector(newQuick), #selector(newSpace), #selector(newFolder), #selector(newEasel): return store.canModifyLocalMetadata && !store.profileDataOperationInProgress && available
         case #selector(pin), #selector(reopen): return store.canModifyLocalMetadata && available
         case #selector(duplicateTab): return quick == nil && (store.focusedID.map(store.canDuplicateSidebarTab) ?? false)
+        case #selector(copyCurrentURL): return available && activeAddressForCopy != nil
         case #selector(bookmark):
             if store.pageEngine == .chromium { return nativeBookmarkAction(in: activeBrowserWindow) != nil }
             return !store.isPrivate && store.savingEnabled && available && activeWebView?.url != nil
@@ -1068,6 +1080,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             store.libraryVisible = true
         } catch { store.message = error.localizedDescription }
     }
+    @objc func copyCurrentURL() { _ = copyActiveAddress(to: .general) }
     @objc func bookmark() {
         if pageEngine == .chromium { nativeBookmarkAction(in: activeBrowserWindow)?(); return }
         guard let store = activeStore, let web = activeWebView else { return }

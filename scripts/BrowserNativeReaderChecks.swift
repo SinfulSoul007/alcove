@@ -121,6 +121,11 @@ import CryptoKit
         try privateEntry.store.attachPageSource(privateSource, ownerID: privateSource.ownerID)
         try await focus(normal.window)
         check(app.canShowNativeReader(in: normal.window) && source.page.requests.isEmpty, "Reader availability resolves the native page without extracting")
+        privateEntry.store.nativeReaderRequested?()
+        check(normal.store.nativeReaderAvailable?() == true && privateEntry.store.nativeReaderAvailable?() == false &&
+              !normal.store.nativeReaderVisible && !privateEntry.store.nativeReaderVisible &&
+              source.page.requests.isEmpty && privateSource.page.requests.isEmpty,
+              "A background Reader control cannot start an extraction in either window")
         app.toggleNativeReader(in: normal.window)
         var first = app.nativeReaderSession(in: normal.window)
         var oldReply = source.page.pending
@@ -128,6 +133,8 @@ import CryptoKit
               "Reader sends the exact captured document and physical context through the stored wrapper")
         check(first?.state == .loading && source.page.view.isHidden && normal.store.views.isEmpty,
               "Preparing Reader covers the original Chromium view without a fallback website")
+        check(normal.store.nativeReaderVisible && !privateEntry.store.nativeReaderVisible,
+              "Only the owning Reader control shows an active article while loading")
         check(app.nativePrintTarget(in: normal.window)?.context == source.binding.context && app.nativeSaveTarget(in: normal.window)?.context == source.binding.context,
               "Print and Save continue to resolve the original native document while Reader covers it")
         app.location()
@@ -143,6 +150,7 @@ import CryptoKit
         source.page.pending?(.success(prepared))
         for _ in 0..<500 { if first?.state == .ready { break }; try await Task.sleep(for: .milliseconds(10)) }
         check(first?.state == .ready, "A bounded extracted article loads in the actual inert Reader renderer")
+        check(normal.store.nativeReaderVisible, "The Reader control stays active when extraction finishes")
         check(normal.window.firstResponder === addressEditor,
               "Async Reader readiness preserves address-input focus while the command palette is open")
         _ = app.handleEscape(in: normal.window)
@@ -151,6 +159,7 @@ import CryptoKit
         for _ in 0..<300 { if !source.loadedURLs.isEmpty { break }; try await Task.sleep(for: .milliseconds(10)) }
         check(source.loadedURLs.map(\.absoluteString) == ["https://example.com/next"] && first?.state == .closed,
               "A fresh Reader link gesture remains authorized after actual Cmd-L and palette cancellation")
+        check(!normal.store.nativeReaderVisible, "Following an article link resets the Reader control")
         app.toggleNativeReader(in: normal.window)
         first = app.nativeReaderSession(in: normal.window); oldReply = source.page.pending
         source.page.pending?(.success(prepared))
@@ -172,6 +181,7 @@ import CryptoKit
         source.presentationVersion += 1; source.changed(.presentation)
         check(app.nativeReaderSession(in: normal.window) === first, "Unrelated presentation metadata does not discard a current article request")
         source.generation += 1; source.page.document = UUID(); source.changed()
+        check(!normal.store.nativeReaderVisible, "Replacing the source document resets the Reader control")
         check(first?.state == .closed && app.nativeReaderSession(in: normal.window) == nil && !source.page.view.isHidden,
               "Document replacement dismisses Reader and restores the original view")
         oldReply?(.success(try ReaderArticle.decode("{\"html\":\"<p>Stale article</p>\"}").get()))
@@ -193,7 +203,19 @@ import CryptoKit
         normal.store.runCommand(.reader)
         check(!normal.store.commandVisible && source.page.requests.count == before + 1,
               "The native command palette closes and dispatches one exact Reader extraction")
+        check(normal.store.nativeReaderVisible, "The Reader control reflects a command palette request")
         app.nativeReaderSession(in: normal.window)?.dismiss()
+        check(!normal.store.nativeReaderVisible, "Direct dismissal resets the Reader control")
+        let beforeToggle = source.page.requests.count
+        normal.store.nativeReaderRequested?()
+        let toggled = app.nativeReaderSession(in: normal.window)
+        check(normal.store.nativeReaderVisible && !privateEntry.store.nativeReaderVisible &&
+              toggled?.state == .loading && source.page.view.isHidden && source.page.requests.count == beforeToggle + 1,
+              "The Reader control starts one native extraction and covers the focused page")
+        normal.store.nativeReaderRequested?()
+        check(!normal.store.nativeReaderVisible && toggled?.state == .closed && !source.page.view.isHidden &&
+              source.page.requests.count == beforeToggle + 1 && app.nativeReaderSessions.isEmpty,
+              "A second Reader control request restores the page without extracting again")
         source.nativeWindow = normal.window; source.initialParent = normal.content
         let oldHost = NativePageHost(frame: normal.content.bounds), newHost = NativePageHost(frame: normal.content.bounds)
         normal.content.addSubview(oldHost); normal.content.addSubview(newHost)
@@ -234,11 +256,13 @@ import CryptoKit
         check(remounted?.state == .closed && !source.page.view.isHidden &&
               !oldHost.subviews.contains(where: { $0.identifier?.rawValue == "AlcoveNativeReader" }),
               "Actual native-host remount notification cleans Reader without a source event or accessor repair")
+        check(!normal.store.nativeReaderVisible, "The Reader control resets when the native page changes hosts")
         app.toggleNativeReader(in: normal.window)
         let detached = app.nativeReaderSession(in: normal.window)
         normal.store.detachPageSource()
         check(app.nativeReaderSession(in: normal.window) == nil && detached?.state == .closed,
               "Source detachment revokes a retained Reader session")
+        check(!normal.store.nativeReaderVisible, "The Reader control resets after source detachment")
         try await focus(privateEntry.window)
         app.location()
         check(privateEntry.store.availableCommands.contains(.reader), "Private command suggestions include native Reader")
@@ -252,9 +276,12 @@ import CryptoKit
         privateSource.page.pending?(.failure(.unavailable))
         if case .failed = privateSession?.state { check(true, "No-article extraction shows honest unavailable state") }
         else { check(false, "No-article extraction shows honest unavailable state") }
+        check(privateEntry.store.nativeReaderVisible && !normal.store.nativeReaderVisible,
+              "An unavailable article leaves the private Reader control active for dismissal")
         privateEntry.window.close()
         check(privateSession?.state == .closed && app.nativeReaderSessions.isEmpty,
               "Closing the owning window releases Reader and its content")
+        check(!privateEntry.store.nativeReaderVisible, "Closing a private window clears its Reader control")
         print("BROWSER_NATIVE_READER_CHECKS", count, "FAILURES", failures)
         return failures == 0 ? 0 : 1
     }

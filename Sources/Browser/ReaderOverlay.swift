@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import BrowserCore
 
 enum ReaderTheme: String, CaseIterable, Identifiable {
     case light = "Light", sepia = "Sepia", dark = "Dark"
@@ -125,11 +126,21 @@ struct ReaderControl: View {
     @ObservedObject var store: BrowserStore
     let web: WKWebView?
     var body: some View {
-        Button { if let web { store.toggleReader(web) } } label: {
+        Button {
+            if store.pageEngine == .chromium { store.nativeReaderRequested?() }
+            else if let web { store.toggleReader(web) }
+        } label: {
             Image(systemName: active ? "doc.plaintext.fill" : "doc.plaintext").frame(width: 24, height: 26)
-        }.buttonStyle(.plain).disabled(web.map { !store.canToggleReader(for: $0) } ?? true)
+        }.buttonStyle(.plain).disabled(!available)
             .help(active ? "Exit Reader" : "Show Reader")
             .accessibilityLabel(active ? "Exit Reader" : "Show Reader")
     }
-    private var active: Bool { web.map { store.readerSession(for: $0) != nil } ?? false }
+    private var active: Bool {
+        if store.pageEngine == .chromium { return store.nativeReaderVisible }
+        return web.map { store.readerSession(for: $0) != nil } ?? false
+    }
+    private var available: Bool {
+        if store.pageEngine == .chromium { return active || store.nativeReaderAvailable?() == true }
+        return web.map { store.canToggleReader(for: $0) } ?? false
+    }
 }

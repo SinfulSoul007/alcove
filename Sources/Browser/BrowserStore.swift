@@ -98,6 +98,9 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var nativePageCaptureRequested: (() -> Void)?
     var nativeReaderAvailable: (() -> Bool)?
     var nativeReaderRequested: (() -> Void)?
+    @Published var nativeReaderVisible = false
+    var nativeBookmarkRequested: (() -> Void)?
+    var primaryAddressForCopy: (() -> URL?)?
     var liveCapturePreviewRequested: ((EaselLivePageKey, Bool) -> Void)?
     var liveCapturePreviewIsBusy: ((NSWindow) -> Bool)?
     var easelExportRequested: ((EaselExportFormat) -> Void)?

@@ -265,6 +265,25 @@ extension BrowserStore {
               source.isCurrent(page.binding), matchesPageSourceModel(source,attachmentID:attachmentID,binding:page.binding) else { return nil }
         return page
     }
+    /// The model can already contain the next destination while the old document
+    /// is visible. Only the engine can supply the address of the committed page.
+    func focusedCommittedAddress(in window: NSWindow) -> URL? {
+        guard !EngineNativeEvents.isDelivering, let id = focusedID,
+              let source = pageSource, let attachment = pageSourceAttachmentID else { return nil }
+        let selection = tabSelectionGeneration, version = source.presentationVersion
+        let profile = activeProfileID
+        guard case let .prepared(binding) = source.pageLocation(tabID: id, profileID: profile),
+              let document = source.documentGeneration(for: binding),
+              let page = resolvedStoredPage(id), page.binding == binding,
+              let address = page.metadata.committedURL, let url = URL(string: address),
+              let view = page.backend.nativeView, source.isCurrent(binding),
+              source.documentGeneration(for: binding) == document, source.presentationVersion == version,
+              source.pageLocation(tabID: id, profileID: profile) == .prepared(binding),
+              view.window === window, focusedID == id, tabSelectionGeneration == selection,
+              activeProfileID == profile, binding.context.profileID == profile,
+              matchesPageSourceModel(source, attachmentID: attachment, binding: binding) else { return nil }
+        return url
+    }
     func resolvePagePresentation(_ source:any BrowserPageSource,attachmentID:UUID,tabID:UUID,binding:StoredPageBinding? = nil) -> BrowserBoundPagePresentation? {
         guard acceptsNewRuntimeWork, nativeProfileAuthorityValid else { return nil }
         let version = source.presentationVersion

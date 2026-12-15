@@ -2,12 +2,12 @@
   "binderStorageTypecheckSHA256": "069ef5a1b93104c3d2881bb77b32568218416e9a42f835f58e12c17f466e64a1",
   "changes": {
     "Sources/Browser/BrowserAppDelegate.swift": {
-      "afterSHA256": "a44579630c38ce8147d3f9f9d364390cf6bcd8a2d62c0b1e427aa3dc3edb28cb",
-      "beforeSHA256": "ebcbbeecae6a8e1de7d98f0fca631d5853fe7f3a576f1d03c4007a0e5c024bd1"
+      "afterSHA256": "f2231e4deb838a258a38e9c7aeda53f897bb6259a5c488b95c9e044483c8f8ac",
+      "beforeSHA256": "b019b95feb85782fbc2aedba52dc4c66d71fd0210b20c94090f7bc29383c5c82"
     },
     "Sources/Browser/BrowserStore.swift": {
-      "afterSHA256": "37d01cd5426b17990bc286050836bbe60199b6640a593fd2fb4d27d6315f3c1e",
-      "beforeSHA256": "9e31441cf283f05cbbc538057f61a6625aa67746f993a55f5b1ecbad982cbdf5"
+      "afterSHA256": "990a33f3510cea9e7f87da6e55813a9e954bf7c92bf5e273512f54098852ec65",
+      "beforeSHA256": "8436f83520a10e3e5b0f6465a244d4f0b75e2fb81bb070677d29832354da5114"
     },
     "Sources/Browser/ChromiumPrimaryWindows.swift": {
       "afterSHA256": "4806f581c128d519a49c544f192e6e8d6772a61adf6ebbe740f5b90eb497447c",

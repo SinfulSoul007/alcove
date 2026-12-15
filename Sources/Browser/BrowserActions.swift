@@ -130,6 +130,7 @@ extension BrowserStore {
     }
     func zoom(_ amount: Double) { if let web = currentView { web.pageZoom = min(3, max(0.5, web.pageZoom + amount)) } }
     func addBookmark() {
+        if pageEngine == .chromium { nativeBookmarkRequested?(); return }
         guard let web = primaryPeekView ?? currentView else {return}
         do {try bookmarkWebsite(web)} catch {message = error.localizedDescription}
     }

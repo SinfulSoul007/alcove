@@ -97,10 +97,13 @@ extension AppDelegate {
         guard let target = nativeReaderTarget(in: window), let store = target.store else { return true }
         let session = BrowserNativeReaderSession(target: target)
         let key = ObjectIdentifier(window)
-        session.onDismiss = { [weak self, weak session] in
-            if self?.nativeReaderSessions[key] === session { self?.nativeReaderSessions.removeValue(forKey: key) }
+        session.onDismiss = { [weak self, weak session, weak store] in
+            guard let self, let session, self.nativeReaderSessions[key] === session else { return }
+            self.nativeReaderSessions.removeValue(forKey: key)
+            store?.nativeReaderVisible = false
         }
         nativeReaderSessions[key] = session
+        store.nativeReaderVisible = true
         store.stopNativePageFind(); store.findVisible = false
         session.start()
         return true
