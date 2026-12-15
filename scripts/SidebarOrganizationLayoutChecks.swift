@@ -129,9 +129,18 @@ import BrowserCore
         readiness.cancel()
         replies[3]()
         check(readiness.heldWidth == nil, "Cancelling the drag discards a late page response")
-        readiness.wait(at: 268, for: [second], limit: .milliseconds(15)) { _, _ in }
+        var hides = 0
+        readiness.wait(at: 268, for: [first], completion: { hides += 1 }) { _, reply in replies.append(reply) }
+        readiness.cancel()
+        replies[4]()
+        check(hides == 0, "Repinning prevents an old loading pane from hiding the sidebar")
+        readiness.wait(at: 268, for: [first], completion: { hides += 1 }) { _, reply in replies.append(reply) }
+        readiness.finish()
+        replies[5]()
+        check(hides == 1, "A pane change releases a pending hide exactly once")
+        readiness.wait(at: 268, for: [second], limit: .milliseconds(15), completion: { hides += 1 }) { _, _ in }
         for _ in 0..<50 where readiness.heldWidth != nil { try await Task.sleep(for: .milliseconds(10)) }
-        check(readiness.heldWidth == nil, "An unresponsive tab cannot hold the divider indefinitely")
+        check(readiness.heldWidth == nil && hides == 2, "An unresponsive tab cannot hold the divider indefinitely")
     }
 
     @MainActor static func run() async throws {

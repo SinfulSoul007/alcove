@@ -263,6 +263,7 @@ struct BrowserUI: View {
     @StateObject private var chrome: NativeWindowChrome
     @State private var resize = SidebarResizeState()
     @StateObject private var resizeReadiness = SidebarResizeReadiness()
+    @StateObject private var hideReadiness = SidebarResizeReadiness()
     private enum SidebarDock: Equatable {
         case hidden, opening(UUID), pinned, expanding
 
@@ -321,7 +322,22 @@ struct BrowserUI: View {
         // Commit the viewport change with the slide. Reading the requested
         // visibility first can resize WebKit a layout pass before the panel
         // starts moving, exposing the wide document inside the old frame.
-        motionEnabled ? sidebarDock == .pinned : store.sidebarVisible
+        sidebarDock == .pinned
+    }
+    private func requestSidebarMove(pinned: Bool, animated: Bool, width: Double) {
+        let wasWaiting = hideReadiness.heldWidth != nil
+        hideReadiness.cancel()
+        if pinned && wasWaiting { return }
+        if !pinned && sidebarDock == .pinned {
+            // Keep the original viewport and the undo control together until
+            // the newly exposed area can be drawn. Never block the UI thread.
+            let waiting = hideReadiness.waitForLoadingPanes(at: width, in: store) {
+                guard !store.sidebarVisible, sidebarDock == .pinned else { return }
+                moveSidebar(pinned: false, animated: animated)
+            }
+            if waiting { return }
+        }
+        moveSidebar(pinned: pinned, animated: animated)
     }
     private func moveSidebar(pinned: Bool, animated: Bool) {
         viewportTransition.cancel()
@@ -369,12 +385,13 @@ struct BrowserUI: View {
         GeometryReader { geometry in
             let compact = store.extensionPopupProfileID != nil
             let requestedWidth = SidebarSizing.width(saved: resize.temporaryWidth ?? sidebarWidth, windowWidth: geometry.size.width)
-            let width = SidebarSizing.width(saved: resizeReadiness.heldWidth ?? requestedWidth, windowWidth: geometry.size.width)
+            let width = SidebarSizing.width(saved: hideReadiness.heldWidth ?? resizeReadiness.heldWidth ?? requestedWidth, windowWidth: geometry.size.width)
             let managerShown = store.presentedPanel == .spaces
             let managerWidth = max(0,min(geometry.size.width - 16,min(900,max(520,geometry.size.width * 0.62))))
-            let shown = store.sidebarVisible || reveal.revealed
-            let panelOnScreen = motionEnabled ? (sidebarDock != .hidden || reveal.revealed) : shown
-            let floatingAllowed = !compact && !store.sidebarVisible && !sidebarInteractionBlocked
+            let pendingHide = hideReadiness.heldWidth != nil
+            let shown = store.sidebarVisible || reveal.revealed || pendingHide
+            let panelOnScreen = sidebarDock != .hidden || reveal.revealed
+            let floatingAllowed = !compact && !store.sidebarVisible && !sidebarInteractionBlocked && !pendingHide
             ZStack(alignment: .leading) {
                 // Slide the opaque sidebar over the expanded live page. Reserve its
                 // final width and titlebar clearance together, once per toggle.
@@ -395,14 +412,15 @@ struct BrowserUI: View {
                         .accessibilityHidden(reservesSidebar || store.sidebarVisible)
                         .animation(nil, value: reservesSidebar)
                     BrowserSidebar(store: store, chrome: chrome, reveal: reveal, width: width, windowHeight: geometry.size.height,
-                                   motion: motion, interactionBlocked: sidebarInteractionBlocked, resizing: resize.temporaryWidth != nil)
+                                   motion: motion, interactionBlocked: sidebarInteractionBlocked, resizing: resize.temporaryWidth != nil,
+                                   pendingHide: pendingHide)
                         .frame(width: width, alignment: .leading)
                         .background { theme.surface }
                         .background(SidebarTracking(controller: reveal, region: .panel, enabled: floatingAllowed && shown))
-                        .clipShape(RoundedRectangle(cornerRadius: store.sidebarVisible ? 0 : appearance.cornerRadius + 4))
-                        .shadow(color: .black.opacity(!store.sidebarVisible && shown ? 0.25 : 0), radius: 20, x: 8, y: 0)
+                        .clipShape(RoundedRectangle(cornerRadius: store.sidebarVisible || pendingHide ? 0 : appearance.cornerRadius + 4))
+                        .shadow(color: .black.opacity(!store.sidebarVisible && reveal.revealed ? 0.25 : 0), radius: 20, x: 8, y: 0)
                         .overlay(alignment: .trailing) {
-                            SidebarResizeHandle(interactionEnabled: !sidebarInteractionBlocked && shown, width: requestedWidth,
+                            SidebarResizeHandle(interactionEnabled: !sidebarInteractionBlocked && shown && !pendingHide, width: requestedWidth,
                                                 canInteract: { !sidebarInteractionBlocked && (store.sidebarVisible || reveal.revealed) }, onBegin: {
                                 if store.sidebarVisible { sidebarDock = .pinned }
                                 reveal.beginResize()
@@ -482,10 +500,10 @@ struct BrowserUI: View {
                 if !compact, windowID != nil, store.windowSidebarWidth == nil { store.windowSidebarWidth = initialSidebarWidth }
             }
             .onChange(of: floatingAllowed) { _, value in reveal.setEnabled(value) }
-            .onChange(of: store.visiblePaneIDs) { _, _ in resizeReadiness.cancel() }
-            .onChange(of: geometry.size.width) { _, _ in resizeReadiness.cancel() }
+            .onChange(of: store.visiblePaneIDs) { _, _ in resizeReadiness.cancel(); hideReadiness.finish() }
+            .onChange(of: geometry.size.width) { _, _ in resizeReadiness.cancel(); hideReadiness.finish() }
             .onChange(of: sidebarInteractionBlocked) { _, blocked in
-                if blocked { resizeReadiness.cancel() }
+                if blocked { resizeReadiness.cancel(); hideReadiness.finish() }
             }
             .onChange(of: store.appearance.showFavicons) { _, enabled in
                 guard enabled else { return }
@@ -498,15 +516,16 @@ struct BrowserUI: View {
                 resizeReadiness.cancel()
                 resize.cancel()
                 reveal.endResize()
-                moveSidebar(pinned: pinned, animated: animated)
+                requestSidebarMove(pinned: pinned, animated: animated, width: width)
             }
             .onChange(of: motionEnabled) { _, enabled in
                 if !enabled {
+                    hideReadiness.cancel()
                     viewportTransition.cancel()
                     sidebarDock = store.sidebarVisible ? .pinned : .hidden
                 }
             }
-            .onDisappear { viewportTransition.cancel(); resizeReadiness.cancel() }
+            .onDisappear { viewportTransition.cancel(); resizeReadiness.cancel(); hideReadiness.cancel() }
             .sheet(item: sheetPanel) { panel in
                 Group {
                     switch panel {

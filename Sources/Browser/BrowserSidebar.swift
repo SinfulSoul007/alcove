@@ -17,8 +17,11 @@ struct BrowserSidebar: View {
     let motion: Animation?
     let interactionBlocked: Bool
     let resizing: Bool
+    let pendingHide: Bool
     init(store: BrowserStore, chrome: NativeWindowChrome, reveal: SidebarRevealController,
-         width: Double, windowHeight: Double, motion: Animation?, interactionBlocked: Bool, resizing: Bool) {
+         width: Double, windowHeight: Double, motion: Animation?, interactionBlocked: Bool, resizing: Bool,
+         pendingHide: Bool = false) {
+        self.pendingHide = pendingHide
         self.store = store; self.chrome = chrome; self.reveal = reveal
         self.width = width; self.windowHeight = windowHeight; self.motion = motion
         self.interactionBlocked = interactionBlocked; self.resizing = resizing
@@ -87,18 +90,22 @@ struct BrowserSidebar: View {
             .frame(width: extensionsWidth, height: 26)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: chromeSpacing) {
-                mini("sidebar.left", "Hide Sidebar") { store.sidebarVisible = false }
+                if pendingHide {
+                    mini("arrow.uturn.backward", "Cancel Hiding Sidebar") { store.sidebarVisible = true }
+                } else {
+                    mini("sidebar.left", "Hide Sidebar") { store.sidebarVisible = false }
+                }
                 mini("arrow.left", "Back") { store.primaryPageBackend?.navigate(.back) }.disabled(navigation?.canGoBack != true)
                 mini("arrow.right", "Forward") { store.primaryPageBackend?.navigate(.forward) }.disabled(navigation?.canGoForward != true)
                 mini(navigation?.isLoading == true ? "xmark" : "arrow.clockwise", "Reload / Stop") { store.primaryPageBackend?.navigate(.reloadOrStop) }
-                if extensionsInTitlebar && store.sidebarVisible { extensions }
+                if extensionsInTitlebar && (store.sidebarVisible || pendingHide) { extensions }
             }.padding(.leading, chromeLeading).padding(.trailing, chromeTrailing)
                 .frame(maxWidth: .infinity, alignment: .leading).frame(height: chrome.height)
                 .background(NativeChromeReader(chrome: chrome))
             HStack(spacing: extensionsInTitlebar ? 8 : 4) {
                 BrowserAddressControl(store: store, inTitlebar: false)
                 ReaderControl(store: store, web: store.primaryPeekView ?? store.currentView)
-                if !extensionsInTitlebar && store.sidebarVisible { extensions }
+                if !extensionsInTitlebar && (store.sidebarVisible || pendingHide) { extensions }
             }.padding(.horizontal, 8).padding(.bottom, 8)
             VStack(alignment: .leading, spacing: 0) {
                 if !favorites.isEmpty {
