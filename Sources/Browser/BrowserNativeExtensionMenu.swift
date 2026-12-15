@@ -24,8 +24,16 @@ import BrowserCore
 
 @MainActor enum BrowserNativeExtensionMenu {
     static func make(catalog:EngineExtensionCatalog,states:[String:EngineExtensionActionState],
-                     isCurrent:@escaping @MainActor()->Bool,perform:@escaping @MainActor(String)->Void,manage:(@MainActor()->Void)?=nil,managerIsCurrent:(@MainActor()->Bool)?=nil)->NSMenu {
+                     isCurrent:@escaping @MainActor()->Bool,perform:@escaping @MainActor(String)->Void,manage:(@MainActor()->Void)?=nil,managerIsCurrent:(@MainActor()->Bool)?=nil,
+                     reviewListing:(@MainActor()->Void)?=nil)->NSMenu {
         let menu=NSMenu(title:"Extensions");menu.autoenablesItems=false
+        if let reviewListing {
+            let action = NativeExtensionMenuAction(enabled: true, isCurrent: isCurrent, perform: reviewListing)
+            let item = NSMenuItem(title: "Review This Extension…", action: #selector(NativeExtensionMenuAction.invoke(_:)), keyEquivalent: "")
+            item.target = action
+            item.representedObject = action
+            menu.addItem(item)
+        }
         let actions=catalog.entries.filter{$0.enabled && !$0.blockedByPolicy && states[$0.id] != nil}
         let pinned=actions.filter{$0.pinned}.sorted{($0.pinnedIndex ?? 4096)<($1.pinnedIndex ?? 4096)}
         let regular=actions.filter{!$0.pinned}
@@ -33,6 +41,7 @@ import BrowserCore
             if index==1,!pinned.isEmpty,!regular.isEmpty{menu.addItem(.separator())}
             for entry in group {
                 guard let state=states[entry.id],state.extensionID==entry.id else{continue}
+                if reviewListing != nil, menu.items.count == 1 { menu.addItem(.separator()) }
                 let badge=String(state.badgeText.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ").prefix(40))
                 let title=state.menuTitle(fallback:entry.name)+(badge.isEmpty ? "" : " · "+badge)
                 let action=NativeExtensionMenuAction(enabled:state.enabled,isCurrent:isCurrent,perform:{perform(entry.id)})

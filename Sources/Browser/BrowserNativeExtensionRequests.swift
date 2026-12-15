@@ -19,12 +19,15 @@ import BrowserCore
     let execute:@MainActor(String,@escaping Current)->String?
     let create:@MainActor(String,String,@escaping Current,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?
     let sidePanel:(@MainActor(String,Bool?)->Bool)?
+    let listingReview: @MainActor (EngineExtensionCatalog) -> (@MainActor () -> Void)?
     init(isCurrent:@escaping Current,cacheCurrent:@escaping Current,observe:@escaping @MainActor(@escaping CurrentChange)->Cancel,
          catalog:@escaping @MainActor(@escaping Current,@escaping Completion)->Cancel,
          states:@escaping @MainActor([String],@escaping Current)->[String:EngineExtensionActionState]?,
          execute:@escaping @MainActor(String,@escaping Current)->String?,
          create:@escaping @MainActor(String,String,@escaping Current,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?,
-         sidePanel:(@MainActor(String,Bool?)->Bool)?=nil) {
+         sidePanel:(@MainActor(String,Bool?)->Bool)?=nil,
+         listingReview: @escaping @MainActor (EngineExtensionCatalog) -> (@MainActor () -> Void)? = { _ in nil }) {
+        self.listingReview = listingReview
         self.isCurrent=isCurrent;self.cacheCurrent=cacheCurrent;self.observe=observe;self.catalog=catalog;self.states=states;self.execute=execute;self.create=create;self.sidePanel=sidePanel
     }
 }
@@ -279,9 +282,15 @@ import BrowserCore
         switch entry.request {
         case .menu:
             guard let states=states(enabled,entry:entry) else{unavailable(entry);return}
+            let review = entry.target?.listingReview(catalog).map { action in
+                { @MainActor [weak self, weak entry] in
+                    guard let self, let entry, self.actionHandoff(entry) else { return }
+                    action()
+                }
+            }
             let menu=BrowserNativeExtensionMenu.make(catalog:catalog,states:states,isCurrent:{[weak self,weak entry] in
                 guard let self,let entry else{return false};return self.current(entry)
-            },perform:{[weak self,weak entry] id in guard let self,let entry else{return};self.perform(id,entry:entry)},manage:managerAction(entry),managerIsCurrent:{[weak self,weak entry] in guard let self,let entry else{return false};return self.managerCurrent(entry)})
+            },perform:{[weak self,weak entry] id in guard let self,let entry else{return};self.perform(id,entry:entry)},manage:managerAction(entry),managerIsCurrent:{[weak self,weak entry] in guard let self,let entry else{return false};return self.managerCurrent(entry)},reviewListing:review)
             present(menu,entry:entry)
         case .shortcut(let id,_):
             guard enabled.contains(id) else{invalidate(entry);return}

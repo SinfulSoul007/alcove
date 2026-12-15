@@ -107,6 +107,25 @@ private final class OwnedMetadataGate:@unchecked Sendable {
         do {_ = try await ExtensionStoreDownload.fetch(id:String(wrongID),stagingRoot:root,platform:.arm64,transport:{wrong.respond($0,$1,$2)})}
         catch {rejectedIdentity = error.localizedDescription.localizedCaseInsensitiveContains("requested extension")}
         check(rejectedIdentity,"The complete fetch pipeline binds the downloaded developer key to the requested extension ID")
+        let native = OwnedPackageResponses(metadata: metadata, archive: package.bytes)
+        for (id, reason) in [(package.id, "publisher"), (String(wrongID), "requested extension")] {
+            do {
+                _ = try await ExtensionStoreDownload.fetchNative(listing: ExtensionStoreLocation(id), stagingRoot: root,
+                    platform: .arm64, transport: { native.respond($0, $1, $2) })
+                check(false, "Native package review must reject a missing or mismatched signature")
+            } catch {
+                check(error.localizedDescription.localizedCaseInsensitiveContains(reason) && !manager.fileExists(atPath: root.path),
+                      "Native store action checks \(reason) before creating an installable package")
+            }
+        }
+        let before = native.observation().0
+        do {
+            _ = try await ExtensionStoreDownload.fetchNative(listing: ExtensionStoreLocation("cjpalhdlnbpafiamejdnhcphjbkeiagm"),
+                stagingRoot: root, platform: .arm64, transport: { native.respond($0, $1, $2) })
+            check(false, "Original uBlock must use its separate pinned route")
+        } catch {
+            check(native.observation().0 == before, "Original uBlock never starts a generic store package transfer")
+        }
         let invalid = OwnedPackageResponses(metadata:metadata,archive:package.bytes)
         do {_ = try await ExtensionStoreDownload.fetch(id:"invalid",stagingRoot:root,platform:.arm64,transport:{invalid.respond($0,$1,$2)});check(false,"Invalid input cannot begin a store transfer")}
         catch {check(invalid.observation().0.isEmpty,"Invalid input cannot begin a store transfer")}

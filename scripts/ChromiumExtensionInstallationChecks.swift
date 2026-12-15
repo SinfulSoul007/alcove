@@ -1,5 +1,5 @@
 import Foundation
-import BrowserCore
+@testable import BrowserCore
 
 @main struct Checks {
     @MainActor static var count=0,failures=0
@@ -42,6 +42,40 @@ import BrowserCore
                       "//unrelated.example/private", ".", "..", "one\ntwo", String(repeating: "a", count: 513)] {
             check(store(input) == nil, "Malformed links and invalid queries cannot fall through to a Web Store search")
         }
+        let storeID = String(repeating: "a", count: 32)
+        let committed = URL(string: home + "detail/sample/" + storeID + "?hl=en")!
+        let visible = URL(string: home + "detail/" + storeID + "#overview")!
+        let empty = try EngineExtensionCatalog(data: Data(#"{"extensions":[]}"#.utf8))
+        func listing(_ address: URL, loading: Bool = false, isPrivate: Bool = false) -> String? {
+            EngineExtensionStoreListing.reviewable(committed: committed, visible: address, loading: loading,
+                                                    isPrivate: isPrivate, catalog: empty)?.id
+        }
+        check(listing(visible) == storeID, "A matching committed listing can be reviewed without copying its ID")
+        check(listing(visible, loading: true) == nil && listing(visible, isPrivate: true) == nil,
+              "Provisional navigation and private browsing cannot offer a store install")
+        let original = URL(string: home + "detail/" + id)!
+        check(listing(original) == nil && listing(URL(string: home + "search/" + storeID)!) == nil,
+              "A different visible listing or search page cannot use the earlier document")
+        check(EngineExtensionStoreListing.reviewable(committed: original, visible: original, loading: false,
+                                                     isPrivate: false, catalog: empty) == nil,
+              "Original uBlock keeps its dedicated pinned release review")
+        func canReview(_ worker: String, legacy: String, version: Int = 3, chromium: Bool = true) -> Bool {
+            let bytes = Data(#"{"name":"Example","version":"1","manifest_version":\#(version),"background":{"service_worker":"\#(worker)","scripts":["\#(legacy)"],"type":"module"}}"#.utf8)
+            let resources = [
+                ExtensionZIPEntry(path: "manifest.json", isDirectory: false, data: bytes),
+                ExtensionZIPEntry(path: "background.js", isDirectory: false, data: Data()),
+                ExtensionZIPEntry(path: "other.js", isDirectory: false, data: Data())
+            ]
+            return (try? ExtensionPackage.inspectedManifest(resources, chromiumStoreReview: chromium)) != nil
+        }
+        check(canReview("background.js", legacy: "background.js"),
+              "Chromium can review an MV3 cross-browser package with the same worker and fallback script")
+        check(!canReview("background.js", legacy: "background.js", chromium: false) &&
+              !canReview("background.js", legacy: "background.js", version: 2),
+              "WebKit imports and Manifest V2 retain the original background checks")
+        check(!canReview("background.js", legacy: "other.js") && !canReview("missing.js", legacy: "missing.js") &&
+              !canReview("background.js", legacy: "../background.js"),
+              "A distinct, missing or unsafe fallback script cannot pass review")
         guard let unpacked=EngineExtensionInstallationCommand(kind:.unpacked,url:URL(fileURLWithPath:"/tmp/Original uBlock \"sample\"",isDirectory:true)),let crx=EngineExtensionInstallationCommand(kind:.crx,url:URL(fileURLWithPath:"/tmp/extension.crx")) else {
             check(false,"Native chooser selections become installation commands");print("Installation: \(count) checks, \(failures) failures");exit(1)
         }

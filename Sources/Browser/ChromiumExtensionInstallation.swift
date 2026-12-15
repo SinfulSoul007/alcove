@@ -19,10 +19,11 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
     typealias Cancel=Session.Cancel
     typealias Completion=Session.Completion
     @MainActor private final class Selection {
-        let id=UUID(),lifetime:EngineExtensionManagementLifetime,scope:Scope,panel:NSOpenPanel,complete:Completion
+        let id=UUID(),lifetime:EngineExtensionManagementLifetime,scope:Scope,panel:NSOpenPanel?,complete:Completion
         weak var window:NSWindow?
         var session:Session?,cancelObservation:Cancel?,closing:NSObjectProtocol?,finished=false
-        init(window:NSWindow,original:Scope,panel:NSOpenPanel,cachedCurrent:@escaping @MainActor()->Bool,complete:@escaping Completion){
+        var download: Task<Void, Never>?, cancelReview: Cancel?, cancelCatalog: Cancel?
+        init(window:NSWindow,original:Scope,panel:NSOpenPanel?,cachedCurrent:@escaping @MainActor()->Bool,complete:@escaping Completion){
             self.window=window;self.panel=panel;self.complete=complete
             let lifetime=EngineExtensionManagementLifetime(cachedCurrent:cachedCurrent);self.lifetime=lifetime
             scope=Scope(profile:original.profile,directory:original.directory,isCurrent:{[weak lifetime] in lifetime?.isCurrent(original.isCurrent)==true})!
@@ -32,7 +33,10 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
             let observation=cancelObservation;cancelObservation=nil;observation?()
             if let closing{NotificationCenter.default.removeObserver(closing)};closing=nil
             session?.cancel();session=nil
-            if let parent=panel.sheetParent{parent.endSheet(panel,returnCode:.abort)}
+            download?.cancel();download=nil
+            cancelReview?();cancelReview=nil
+            cancelCatalog?();cancelCatalog=nil
+            if let panel,let parent=panel.sheetParent{parent.endSheet(panel,returnCode:.abort)}
             complete(result)
         }
     }
@@ -59,21 +63,7 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
             : "Review an extension package for \(profileName). Chromium will verify the CRX and request any required permission confirmation."
         if kind == .crx,let type=UTType(filenameExtension:"crx"){panel.allowedContentTypes=[type]}
         let selection=Selection(window:window,original:scope,panel:panel,cachedCurrent:cachedCurrent,complete:complete)
-        selections[selection.id]=selection
-        let cancel=observe{[weak self,weak selection] in
-            guard let self,let selection,self.selections[selection.id]===selection else{return}
-            selection.lifetime.authorityChanged()
-            EngineNativeEvents.scheduleAfterDelivery{[weak self,weak selection] in
-                guard let self,let selection,self.selections[selection.id]===selection else{return}
-                if !selection.scope.isCurrent(){self.finish(selection,.failure(.cancelled))}
-            }
-        }
-        guard selections[selection.id]===selection else{cancel();return {}}
-        selection.cancelObservation=cancel
-        selection.closing=NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:window,queue:.main){[weak self,weak selection] _ in
-            MainActor.assumeIsolated{guard let self,let selection else{return};self.finish(selection,.failure(.cancelled))}
-        }
-        guard selection.scope.isCurrent(),selections[selection.id]===selection else{finish(selection,.failure(.cancelled));return {}}
+        guard watch(selection, window: window, observe: observe) else { return {} }
         panel.beginSheetModal(for:window){[weak self,weak selection] response in
             guard let self,let selection,self.selections[selection.id]===selection else{return}
             guard response == .OK else{self.finish(selection,.failure(.cancelled));return}
@@ -86,6 +76,101 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
             _ = session.install(command){[weak self,weak selection] result in guard let self,let selection else{return};self.finish(selection,result)}
         }
         return{[weak self,weak selection] in guard let self,let selection else{return};self.finish(selection,.failure(.cancelled))}
+    }
+
+    private func watch(_ selection: Selection, window: NSWindow,
+                       observe: @escaping @MainActor (@escaping @MainActor () -> Void) -> Cancel) -> Bool {
+        selections[selection.id]=selection
+        let cancel=observe{[weak self,weak selection] in
+            guard let self,let selection,self.selections[selection.id]===selection else{return}
+            selection.lifetime.authorityChanged()
+            EngineNativeEvents.scheduleAfterDelivery{[weak self,weak selection] in
+                guard let self,let selection,self.selections[selection.id]===selection else{return}
+                if !selection.scope.isCurrent(){self.finish(selection,.failure(.cancelled))}
+            }
+        }
+        guard selections[selection.id]===selection else{cancel();return false}
+        selection.cancelObservation=cancel
+        selection.closing=NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:window,queue:.main){[weak self,weak selection] _ in
+            MainActor.assumeIsolated{guard let self,let selection else{return};self.finish(selection,.failure(.cancelled))}
+        }
+        guard selection.scope.isCurrent(),selections[selection.id]===selection else{finish(selection,.failure(.cancelled));return false}
+        return true
+    }
+
+    /// Only an explicit action on an uninstalled store listing reaches this
+    /// path. The usual page-provided Add to Chrome flow remains independent.
+    func reviewStoreListing(_ listing: ExtensionStoreLocation, window: NSWindow, profileName: String,
+                            target: ChromiumExtensionCatalog.Requests.Target,
+                            cachedCurrent: @escaping @MainActor () -> Bool,
+                            isCurrent: @escaping @MainActor () -> Bool, complete: @escaping Completion) {
+        guard !stopped, !EngineNativeEvents.isDelivering, let runtime, runtime.application.engineIsReady,
+              !target.isPrivate, !target.surface.profile.offTheRecord,
+              EngineExtensionStoreListing.permitsPackage(listing), cachedCurrent(), isCurrent(),
+              window.isKeyWindow, window.attachedSheet == nil, cachedCurrent(),
+              let scope = Scope(profile: target.surface.profile, directory: target.surface.directory, isCurrent: isCurrent)
+        else { complete(.failure(.unavailable)); return }
+        guard selections.count < 8, !selections.values.contains(where: {
+            $0.window === window || $0.scope.profile === scope.profile
+        }) else { complete(.failure(.busy)); return }
+        let selection = Selection(window: window, original: scope, panel: nil, cachedCurrent: cachedCurrent, complete: complete)
+        guard watch(selection, window: window, observe: target.observe) else { return }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("AlcoveStoreReviews", isDirectory: true)
+        selection.download = Task { @MainActor [weak self, weak selection] in
+            do {
+                let package = try await ExtensionStoreDownload.fetchNative(listing: listing, stagingRoot: root)
+                guard let self, let selection, self.selections[selection.id] === selection else { return }
+                selection.download = nil
+                self.presentStoreReview(package, selection: selection, profileName: profileName, target: target)
+            } catch {
+                guard let self, let selection else { return }
+                self.finish(selection, .failure(.engine("Couldn’t verify this store package. Try Add to Chrome on the listing.")))
+            }
+        }
+    }
+
+    private func presentStoreReview(_ package: ExtensionPackage.NativeStoreCRX, selection: Selection,
+                                    profileName: String, target: ChromiumExtensionCatalog.Requests.Target) {
+        guard let window = selection.window, let runtime,
+              let consent = consentTarget(selection, profileName: profileName, observe: target.observe),
+              package.checkedCommand() != nil, window.isKeyWindow, window.attachedSheet == nil else {
+            finish(selection, .failure(.cancelled)); return
+        }
+        let alert = BrowserExtensionConsentPrompt.storeReview(package, profileName: profileName)
+        guard consent.isCurrent(), window.isKeyWindow, window.attachedSheet == nil else {
+            finish(selection, .failure(.cancelled)); return
+        }
+        selection.cancelReview = { [weak window] in
+            if let window, alert.window.sheetParent === window { window.endSheet(alert.window, returnCode: .cancel) }
+        }
+        alert.beginSheetModal(for: window) { [weak self, weak selection, weak runtime] response in
+            guard let self, let selection, self.selections[selection.id] === selection else { return }
+            selection.cancelReview = nil
+            guard response == .alertSecondButtonReturn, let runtime, consent.isCurrent() else {
+                self.finish(selection, .failure(.cancelled)); return
+            }
+            // Chromium treats an existing ID as an update and may skip the
+            // installation prompt. Recheck the registry after the review.
+            let registry = ChromiumExtensionCatalog(runtime: runtime, locate: { _ in nil })
+            let cancel = registry.load(target: target, isCurrent: consent.isCurrent) { [weak self, weak selection] result in
+                guard let self, let selection, self.selections[selection.id] === selection else { return }
+                guard case .success(let catalog) = result else { self.finish(selection, .failure(.unavailable)); return }
+                guard !catalog.entries.contains(where: { $0.id == package.listing.id }) else {
+                    self.finish(selection, .failure(.engine("This extension is already installed. Open Manage Extensions to view it."))); return
+                }
+                guard consent.isCurrent(), let command = package.checkedCommand() else {
+                    self.finish(selection, .failure(.cancelled)); return
+                }
+                let session = self.makeSession(scope: selection.scope, consentTarget: consent, package: package)
+                selection.session = session
+                _ = session.install(command) { [weak self, weak selection] result in
+                    guard let self, let selection else { return }
+                    self.finish(selection, result)
+                }
+            }
+            if selection.finished { cancel(); registry.stop() }
+            else { selection.cancelCatalog = { cancel(); registry.stop() } }
+        }
     }
 
     private func consentTarget(_ selection:Selection,profileName:String,observe:@escaping @MainActor(@escaping @MainActor()->Void)->Cancel)->EnginePermissionTarget<NSWindow>? {
@@ -108,17 +193,17 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
                 return{cancel();notifications.forEach(NotificationCenter.default.removeObserver)}
             })
     }
-    private func makeSession(scope:Scope,consentTarget:EnginePermissionTarget<NSWindow>)->Session {
+    private func makeSession(scope:Scope,consentTarget:EnginePermissionTarget<NSWindow>,package:ExtensionPackage.NativeStoreCRX?=nil)->Session {
         Session(scope:scope,isReady:{[weak self] in self?.stopped==false && self?.runtime?.application.engineIsReady==true},schedule:EngineNativeEvents.scheduleAfterDelivery,
             startTimeout:{expired in
                 let task=Task{@MainActor in do{try await Task.sleep(for:.seconds(120));expired()}catch{}}
                 return{task.cancel()}
             },invoke:{[weak self] scope,command,current,answer in
                 guard let self else{answer(.failure(.unavailable));return {}}
-                return self.invoke(scope:scope,command:command,consentTarget:consentTarget,isCurrent:current,complete:answer)
+                return self.invoke(scope:scope,command:command,consentTarget:consentTarget,isCurrent:current,package:package,complete:answer)
             })
     }
-    func invoke(scope:Scope,command:EngineExtensionInstallationCommand,consentTarget:EnginePermissionTarget<NSWindow>,isCurrent:@escaping @MainActor()->Bool,complete:@escaping Completion)->Cancel {
+    func invoke(scope:Scope,command:EngineExtensionInstallationCommand,consentTarget:EnginePermissionTarget<NSWindow>,isCurrent:@escaping @MainActor()->Bool,package:ExtensionPackage.NativeStoreCRX?=nil,complete:@escaping Completion)->Cancel {
         guard !stopped,!EngineNativeEvents.isDelivering,let runtime,runtime.application.engineIsReady,
               !scope.profile.destroyed,!scope.profile.offTheRecord,scope.profile.path==scope.directory else{complete(.failure(.unavailable));return {}}
         // Individual public service exports are fixed in the authenticated pin.
@@ -126,21 +211,27 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
         let name=command.kind == .unpacked ? "ac_extensions_install":"ac_extensions_install_crx"
         guard let address=dlsym(UnsafeMutableRawPointer(bitPattern:-2),name) else{complete(.failure(.unavailable));return {}}
         let function=unsafeBitCast(address,to:ac_engine_call_t.self),tokens=EngineServiceReplyTokens.shared
+        let expectedID = package?.listing.id
         let revokeConsent:Cancel?
         if command.kind == .crx {
             guard isCurrent(),scope.isCurrent(),
-                  let revoke=runtime.extensionConsentOwners.register(profile:scope.profile,target:consentTarget,kind:.install) else{complete(.failure(.busy));return {}}
+                  let revoke=runtime.extensionConsentOwners.register(profile:scope.profile,target:consentTarget,kind:.install,extensionID:expectedID) else{complete(.failure(.busy));return {}}
             revokeConsent=revoke
         }else{revokeConsent=nil}
         guard let token=tokens.register({result in
             Task{@MainActor in
-                do{complete(.success(try EngineExtensionInstallationCommand.installedID(from:result.get())))}
+                do {
+                    let id = try EngineExtensionInstallationCommand.installedID(from: result.get())
+                    guard expectedID == nil || id == expectedID else { throw EngineExtensionCatalogFailure.invalidReply }
+                    complete(.success(id))
+                }
                 catch{complete(.failure(error as? EngineExtensionCatalogFailure ?? .invalidReply))}
             }
         }) else{revokeConsent?();complete(.failure(.busy));return {}}
         let cancel:Cancel={tokens.cancel(token);revokeConsent?()}
         scope.directory.withCString{directory in command.argumentsJSON.withCString{arguments in
-            guard !stopped,!EngineNativeEvents.isDelivering,runtime.application.engineIsReady,scope.isCurrent(),isCurrent() else{cancel();complete(.failure(.cancelled));return}
+            guard !stopped,!EngineNativeEvents.isDelivering,runtime.application.engineIsReady,scope.isCurrent(),isCurrent(),
+                  package == nil || package?.checkedCommand() == command else{cancel();complete(.failure(.cancelled));return}
             function(directory,arguments,chromiumExtensionInstallationReply,UnsafeMutableRawPointer(bitPattern:token))
         }}
         return cancel

@@ -54,6 +54,53 @@ public struct InstalledExtensionPackage:Sendable {
 }
 
 public enum ExtensionPackage {
+    /// Keep the signed CRX intact for Chromium. Inspect the same authenticated
+    /// archive in memory, without installing or executing any resources.
+    public final class NativeStoreCRX: @unchecked Sendable {
+        public let listing: ExtensionStoreLocation
+        public let manifest: ExtensionManifest
+        private let parent: ExtensionDirectory, stage: ExtensionDirectory
+        private let original: stat
+        private let file = "extension.crx"
+
+        public init(data: Data, listing: ExtensionStoreLocation, stagingRoot: URL) throws {
+            guard EngineExtensionStoreListing.permitsPackage(listing) else { throw ExtensionStoreError.invalidLocation }
+            let verified = try ExtensionCRX.verify(data, expectedID: listing.id, requireStoreProof: true)
+            manifest = try ExtensionPackage.inspectedManifest(ExtensionZIP.read(verified.archive), chromiumStoreReview: true)
+            self.listing = listing
+            parent = try ExtensionDirectory(url: stagingRoot, create: true, owned: true)
+            stage = try parent.child(UUID().uuidString, create: true, exclusive: true)
+            do {
+                try ExtensionPackage.write([ExtensionZIPEntry(path: file, isDirectory: false, data: data)], to: stage)
+                var info = stat()
+                guard fstatat(stage.fd, file, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                      info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_size == data.count else {
+                    throw ExtensionDirectory.error()
+                }
+                let descriptor = openat(stage.fd, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                guard descriptor >= 0 else { throw ExtensionDirectory.error() }
+                defer { close(descriptor) }
+                guard try ExtensionPackage.readFile(descriptor, expected: info, limit: data.count, progress: { _ in }) == data else {
+                    throw ExtensionDirectory.error()
+                }
+                original = info
+            } catch {
+                try? parent.remove(stage.url.lastPathComponent, matching: stage)
+                throw error
+            }
+        }
+
+        public func checkedCommand() -> EngineExtensionInstallationCommand? {
+            var current = stat()
+            guard (try? stage.verifyPath()) != nil,
+                  fstatat(stage.fd, file, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  ExtensionPackage.sameSnapshot(original, current) else { return nil }
+            return EngineExtensionInstallationCommand(kind: .crx, url: stage.url.appendingPathComponent(file))
+        }
+
+        deinit { try? parent.remove(stage.url.lastPathComponent, matching: stage) }
+    }
+
     /// Revalidate installed code through owned directory descriptors; saved metadata supplies no path.
     public static func inspectInstalled(record:BrowserExtensionRecord,profileID:UUID,packagesRoot:URL) throws -> (url:URL,manifest:ExtensionManifest) {
         guard profileID != BrowserProfile.zeroID, record.hasValidIdentity else {throw ExtensionValidationError.invalidResourcePath}
@@ -258,10 +305,10 @@ public enum ExtensionPackage {
         }
         return removed
     }
-    static func inspectedManifest(_ entries:[ExtensionZIPEntry]) throws -> ExtensionManifest {
+    static func inspectedManifest(_ entries:[ExtensionZIPEntry], chromiumStoreReview: Bool = false) throws -> ExtensionManifest {
         let files = Dictionary(uniqueKeysWithValues:entries.filter{!$0.isDirectory}.map { ($0.path,$0.data) })
         guard let bytes = files["manifest.json"] else { throw ExtensionValidationError.invalidManifest("manifest.json is missing from the package root") }
-        let manifest = try ExtensionManifest.parse(bytes,readResource:{files[$0]})
+        let manifest = try ExtensionManifest.parse(bytes, chromiumStoreReview: chromiumStoreReview, readResource:{files[$0]})
         guard manifest.resourcePaths.allSatisfy({files[$0] != nil}) else { throw ExtensionValidationError.invalidManifest("a declared entry resource is missing") }
         return manifest
     }

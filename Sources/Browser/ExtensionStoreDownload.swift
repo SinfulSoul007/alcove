@@ -20,7 +20,7 @@ enum ExtensionStoreDownload {
         let (data,_) = try await ExtensionStoreTransfer.fetch(url:url,resource:resource,limit:limit)
         return data
     }}
-    static func fetch(id:String,stagingRoot:URL,platform:ExtensionStorePlatform = .current,transport:Transport = liveTransport) async throws -> PreparedExtensionPackage {
+    private static func archive(id:String,platform:ExtensionStorePlatform,transport:Transport) async throws -> Data {
         guard BrowserExtensionRecord.validExternalID(id) else {throw ExtensionStoreError.invalidLocation}
         try Task.checkCancellation()
         let metadata = try await transport(ExtensionStoreCatalog.versionURL(platform:platform),.metadata(platform),1_048_576)
@@ -29,6 +29,21 @@ enum ExtensionStoreDownload {
         let address = try ExtensionStoreCatalog.downloadURL(id:id,version:version)
         let archive = try await transport(address,.package,ExtensionPackageLimits.default.inputBytes)
         try Task.checkCancellation()
+        return archive
+    }
+    static func fetchNative(listing:ExtensionStoreLocation,stagingRoot:URL,platform:ExtensionStorePlatform = .current,
+                            transport:Transport = liveTransport) async throws -> ExtensionPackage.NativeStoreCRX {
+        guard EngineExtensionStoreListing.permitsPackage(listing) else { throw ExtensionStoreError.invalidLocation }
+        let bytes = try await archive(id: listing.id, platform: platform, transport: transport)
+        let preparation = Task.detached(priority: .userInitiated) {
+            try ExtensionPackage.NativeStoreCRX(data: bytes, listing: listing, stagingRoot: stagingRoot)
+        }
+        let package = try await withTaskCancellationHandler(operation: { try await preparation.value }, onCancel: { preparation.cancel() })
+        try Task.checkCancellation()
+        return package
+    }
+    static func fetch(id:String,stagingRoot:URL,platform:ExtensionStorePlatform = .current,transport:Transport = liveTransport) async throws -> PreparedExtensionPackage {
+        let archive = try await archive(id: id, platform: platform, transport: transport)
         let preparation = Task.detached(priority:.userInitiated) {try ExtensionPackage.prepareWebStoreArchive(archive,expectedID:id,stagingRoot:stagingRoot)}
         let package = try await withTaskCancellationHandler(operation:{try await preparation.value},onCancel:{preparation.cancel()})
         try Task.checkCancellation();return package

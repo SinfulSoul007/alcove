@@ -40,8 +40,25 @@ public enum EngineExtensionInstallationDestination:Sendable {
     }
 }
 
+/// The visible address can be provisional. A toolbar review must agree with
+/// the committed document, and must never replace an installed extension.
+public enum EngineExtensionStoreListing {
+    public static func reviewable(committed: URL, visible: URL, loading: Bool, isPrivate: Bool,
+                                  catalog: EngineExtensionCatalog) -> ExtensionStoreLocation? {
+        guard !isPrivate, !loading, let listing = ExtensionMarketplace.listing(at: committed),
+              ExtensionMarketplace.listing(at: visible) == listing, permitsPackage(listing),
+              !catalog.entries.contains(where: { $0.id == listing.id }) else { return nil }
+        return listing
+    }
+
+    public static func permitsPackage(_ listing: ExtensionStoreLocation) -> Bool {
+        // Original uBlock Origin stays on its reviewed, hash-pinned release path.
+        listing.id != "cjpalhdlnbpafiamejdnhcphjbkeiagm"
+    }
+}
+
 /// Ordinary profile installer input, independent of WebKit package storage.
-/// A command is created only after the native chooser explicitly selects it.
+/// Input comes from an explicit local selection or the reviewed store package.
 public struct EngineExtensionInstallationCommand:Equatable,Sendable {
     public enum Kind:Sendable {case unpacked,crx}
     public let kind:Kind,path:String

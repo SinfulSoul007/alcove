@@ -24,6 +24,30 @@ import BrowserCore
         alert.icon=NSImage(systemSymbolName:"puzzlepiece.extension",accessibilityDescription:"Extension")
         alert.addButton(withTitle:"Cancel").keyEquivalent="\u{1b}"
         alert.addButton(withTitle:action).keyEquivalent=""
+        // Isolate the untrusted name from fixed identity labels. Warning text
+        // remains exact, including localized formatting, line breaks and repeats.
+        let warnings=request.warnings.isEmpty ? "No permission warnings for this request." : request.warnings.map{"• "+$0}.joined(separator:"\n\n")
+        alert.accessoryView = details("Profile: \u{2068}"+profileName+"\u{2069}\n\nName: \u{2068}"+request.name+"\u{2069}\nVersion: "+request.version+"\nExtension ID: "+request.extensionID+"\n\nPermission warnings\n\n"+warnings)
+        return alert
+    }
+    static func storeReview(_ package: ExtensionPackage.NativeStoreCRX, profileName: String) -> NSAlert {
+        let alert = NSAlert(), manifest = package.manifest
+        alert.icon = NSImage(systemSymbolName: "storefront", accessibilityDescription: "Chrome Web Store")
+        alert.messageText = "Review Chrome Web Store extension"
+        alert.informativeText = "Alcove verified the store signature and listing ID. Chromium will check this package and may ask you to confirm permissions."
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: "Continue Installation").keyEquivalent = ""
+        var summary = "Profile: \u{2068}\(profileName)\u{2069}\n\nName: \u{2068}\(manifest.name)\u{2069}\nVersion: \(manifest.version)\nExtension ID: \(package.listing.id)"
+        for (title, values) in [("Required permissions", manifest.requestedPermissions),
+                                ("Website access", manifest.hostPermissions),
+                                ("Optional permissions", manifest.optionalPermissions + manifest.optionalHostPermissions)] {
+            let items = values.map { "• \u{2068}\($0)\u{2069}" }.joined(separator: "\n")
+            summary += "\n\n" + title + "\n" + (items.isEmpty ? "None declared" : items)
+        }
+        alert.accessoryView = details(summary)
+        return alert
+    }
+    private static func details(_ summary: String) -> NSScrollView {
         let scroll=NSScrollView(frame:NSRect(x:0,y:0,width:460,height:230))
         scroll.hasVerticalScroller=true;scroll.borderType = .bezelBorder
         let text=NSTextView(frame:scroll.bounds)
@@ -31,13 +55,10 @@ import BrowserCore
         text.font = .systemFont(ofSize:13);text.textContainerInset=NSSize(width:10,height:10)
         text.isHorizontallyResizable=false;text.isVerticallyResizable=true
         text.autoresizingMask = [.width];text.textContainer?.widthTracksTextView=true
-        // Isolate the untrusted name from fixed identity labels. Warning text
-        // remains exact, including localized formatting, line breaks and repeats.
-        let warnings=request.warnings.isEmpty ? "No permission warnings for this request." : request.warnings.map{"• "+$0}.joined(separator:"\n\n")
-        text.string="Profile: \u{2068}"+profileName+"\u{2069}\n\nName: \u{2068}"+request.name+"\u{2069}\nVersion: "+request.version+"\nExtension ID: "+request.extensionID+"\n\nPermission warnings\n\n"+warnings
+        text.string=summary
         text.setAccessibilityLabel("Extension identity and permission warnings")
-        scroll.documentView=text;alert.accessoryView=scroll
-        return alert
+        scroll.documentView=text
+        return scroll
     }
     static var live:Self {
         Self(present:{request,target,answer in

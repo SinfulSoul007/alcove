@@ -39,6 +39,23 @@ import BrowserCore
         check(empty.items.count==1 && empty.items[0].title=="No extensions installed" && !empty.items[0].isEnabled,"An empty registry remains distinct from absent actions")
         let policy=BrowserNativeExtensionMenu.make(catalog:try catalog([(a,true,nil,true)]),states:try states(),isCurrent:{true},perform:{_ in check(false,"Policy-blocked action executed")})
         check(policy.items.count==1 && !policy.items[0].isEnabled,"Policy-blocked catalog entries never become action items")
+        var reviews = 0
+        let listingMenu = BrowserNativeExtensionMenu.make(catalog: try catalog([]), states: [:], isCurrent: { current },
+            perform: { _ in check(false, "Review cannot run an extension action") }, reviewListing: { reviews += 1 })
+        check(listingMenu.items.map(\.title) == ["Review This Extension…"], "A first-time installation has a direct toolbar action")
+        listingMenu.performActionForItem(at: 0)
+        listingMenu.performActionForItem(at: 0)
+        check(reviews == 1, "Each listing action can request only one review")
+        let expired = BrowserNativeExtensionMenu.make(catalog: try catalog(), states: try states(), isCurrent: { current },
+            perform: { _ in }, reviewListing: { reviews += 1 })
+        current = false
+        expired.performActionForItem(at: 0)
+        check(reviews == 1 && expired.items[1].isSeparatorItem && expired.items[2].title == "Pinned A",
+              "Expired listing actions cannot start a review and pinned actions keep their own section")
+        let existing = URL(string: "https://chromewebstore.google.com/detail/" + a)!
+        let installed = try catalog([(a, false, nil, true)])
+        check(EngineExtensionStoreListing.reviewable(committed: existing, visible: existing,
+            loading: false, isPrivate: false, catalog: installed) == nil, "An installed ID cannot be replaced, even if policy disables it")
         print("Native extension menu: \(count) checks, \(failures) failures")
         exit(failures==0 ? 0:1)
     }
