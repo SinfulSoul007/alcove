@@ -7,6 +7,20 @@ enum BrowserWindowHandoffTestError: Error {
     case missingWindow, pageDidNotLoad
 }
 
+/// Model the synchronous drag-pasteboard read in SplitDropWebHost. A fresh
+/// provider must be able to supply the payload before the main actor yields.
+@MainActor private func resolvesDragWhileTracking(_ expected: SidebarTabDrag) -> Bool {
+    let provider = expected.itemProvider()
+    let matched = DispatchSemaphore(value: 0)
+    let transfer = provider.loadDataRepresentation(forTypeIdentifier: SidebarTabDrag.contentType.identifier) { data, error in
+        if error == nil, SidebarTabDrag.decode(data) == expected { matched.signal() }
+    }
+    let result = withExtendedLifetime(provider) { matched.wait(timeout: .now() + .seconds(2)) }
+    if result == .success { return true }
+    transfer.cancel()
+    return false
+}
+
 @MainActor
 private final class OwnedTabDraggingInfo: NSObject, NSDraggingInfo {
     let draggingPasteboard = NSPasteboard.withUniqueName()
@@ -127,6 +141,8 @@ struct BrowserWindowHandoffChecks {
         root.update(movingTab) { $0.url = "about:blank" }
         child.update(independentTab) { $0.url = "about:blank" }
         let payload = root.sidebarTabDrag(movingTab)!
+        check(resolvesDragWhileTracking(payload),
+              "A fresh provider delivers the exact owned tab during a synchronous main-thread drag read")
         let provider = payload.itemProvider()
         let data: Data? = await withCheckedContinuation { continuation in
             provider.loadDataRepresentation(forTypeIdentifier: SidebarTabDrag.contentType.identifier) { data, _ in

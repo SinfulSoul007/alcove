@@ -21,7 +21,9 @@ struct SidebarTabDrag: Codable, Equatable {
         let provider = NSItemProvider()
         guard let data = try? JSONEncoder().encode(self) else { return provider }
         provider.registerDataRepresentation(forTypeIdentifier: Self.contentType.identifier, visibility: .ownProcess) { complete in
-            Task { @MainActor in complete(data, nil) }
+            // AppKit can be reading the drag pasteboard synchronously on the
+            // main thread. Only the immutable snapshot crosses this boundary.
+            complete(data, nil)
             return nil
         }
         return provider
