@@ -124,7 +124,9 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
                 self.presentStoreReview(package, selection: selection, profileName: profileName, target: target)
             } catch {
                 guard let self, let selection else { return }
-                self.finish(selection, .failure(.engine("Couldn’t verify this store package. Try Add to Chrome on the listing.")))
+                let message = (error as? ExtensionCRX.UnsupportedRSAKeySize)?.localizedDescription
+                    ?? "Couldn’t verify this store package. Try Add to Chrome on the listing."
+                self.finish(selection, .failure(.engine(message)))
             }
         }
     }

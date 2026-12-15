@@ -10,6 +10,14 @@ public struct VerifiedExtensionArchive:Sendable {
 
 /// CRX authentication is separate from ZIP validation and from permission/compatibility approval.
 public enum ExtensionCRX {
+    private static let supportedRSABits = 2048...8192
+    public struct UnsupportedRSAKeySize: LocalizedError {
+        public let bits: Int
+        public var errorDescription: String? {
+            "This package uses a \(bits)-bit RSA signing key. Alcove requires \(supportedRSABits.lowerBound) to \(supportedRSABits.upperBound) bits."
+        }
+    }
+
     private static let publisherKeyHash = Data([
         0x61,0xf7,0xf2,0xa6,0xbf,0xcf,0x74,0xcd,0x0b,0xc1,0xfe,0x24,0x97,0xcc,0x9b,0x04,
         0x25,0x4c,0x65,0x8f,0x79,0xf2,0x14,0x53,0x92,0x86,0x7e,0xa8,0x36,0x63,0x67,0xcf])
@@ -75,7 +83,8 @@ public enum ExtensionCRX {
             guard keyBody.finished, !modulus.isEmpty, exponent.count <= 4 else { throw invalid("invalid RSA key integers") }
             let bits = modulus.count*8 - modulus.first!.leadingZeroBitCount
             let exponentValue = exponent.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-            guard (2048...8192).contains(bits), exponentValue >= 3, exponentValue & 1 == 1 else { throw invalid("unsupported RSA key size or exponent") }
+            guard exponentValue >= 3, exponentValue & 1 == 1 else { throw invalid("unsupported RSA key exponent") }
+            guard supportedRSABits.contains(bits) else { throw UnsupportedRSAKeySize(bits: bits) }
             keyData = encodedKey; attributes = [kSecAttrKeyType:kSecAttrKeyTypeRSA,kSecAttrKeyClass:kSecAttrKeyClassPublic,kSecAttrKeySizeInBits:bits]
             signatureAlgorithm = .rsaSignatureDigestPKCS1v15SHA256
         } else {

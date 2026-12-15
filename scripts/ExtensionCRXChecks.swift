@@ -35,9 +35,9 @@ private func ownedCRX(_ signers:[OwnedCRXSigner],archive:Data,declaredID:Data? =
     header += ownedField(10_000,signed) + headerExtra
     return Data("Cr24".utf8) + ownedLE32(3) + ownedLE32(UInt32(header.count)) + header + archive
 }
-private func ownedRSA() throws -> (signer:OwnedCRXSigner,key:SecKey) {
+private func ownedRSA(bits: Int = 2048) throws -> (signer:OwnedCRXSigner,key:SecKey) {
     var error:Unmanaged<CFError>?
-    let attributes:[CFString:Any] = [kSecAttrKeyType:kSecAttrKeyTypeRSA,kSecAttrKeySizeInBits:2048,kSecAttrIsPermanent:false]
+    let attributes:[CFString:Any] = [kSecAttrKeyType:kSecAttrKeyTypeRSA,kSecAttrKeySizeInBits:bits,kSecAttrIsPermanent:false]
     guard let key = SecKeyCreateRandomKey(attributes as CFDictionary,&error), let publicKey = SecKeyCopyPublicKey(key), let bytes = SecKeyCopyExternalRepresentation(publicKey,&error) as Data? else { throw error!.takeRetainedValue() }
     let algorithm = Data([0x06,0x09,0x2a,0x86,0x48,0x86,0xf7,0x0d,0x01,0x01,0x01,0x05,0x00])
     let spki = ownedDER(0x30,ownedDER(0x30,algorithm) + ownedDER(0x03,Data([0]) + bytes))
@@ -76,6 +76,24 @@ func runExtensionCRXChecks(_ check:(Bool,String)->Void) throws {
     check(rejected(ecBytes,expected:String(repeating:"a",count:32)),"A valid package cannot impersonate a different requested extension ID")
     check(rejected(ecBytes,publisher:true),"A developer signature cannot substitute for the production Web Store publisher proof")
     check(rejected(try ownedCRX([rsa,ec],archive:archive),publisher:true),"An unrelated second valid proof cannot impersonate the pinned publisher")
+    let legacy = try ownedRSA(bits: 1024).signer
+    let shortKey = try ownedCRX([legacy], archive: archive)
+    do {
+        _ = try ExtensionCRX.verify(shortKey, expectedID: legacy.id, requireStoreProof: true)
+        check(false, "A 1024-bit RSA signing key cannot pass store review")
+    } catch let error as ExtensionCRX.UnsupportedRSAKeySize {
+        check(error.bits == 1024 && error.localizedDescription.contains("2048"),
+              "An undersized developer key is rejected with the minimum signing key size")
+    }
+    var changedRSA = rsaBytes
+    changedRSA[changedRSA.count - 1] ^= 1
+    do {
+        _ = try ExtensionCRX.verify(changedRSA, expectedID: rsa.id, requireStoreProof: true)
+        check(false, "A changed archive cannot pass store review")
+    } catch {
+        check(!(error is ExtensionCRX.UnsupportedRSAKeySize),
+              "A broken signature on a supported RSA key is not described as a key-size issue")
+    }
     var pss = rsa
     pss.sign = { message in
         var error:Unmanaged<CFError>?

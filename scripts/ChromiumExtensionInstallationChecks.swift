@@ -35,9 +35,9 @@ import Foundation
             "Privacy Badger": "pkehgijcmpdhfbdbbnkijodmdjhbjlgp",
             "uBlock Origin Lite": "ddkjiahejlhfcafbddmgiahcphecmpfh",
             "Dark Reader": "eimadpbcbfnmbkopoojfekhnkhdbieeh",
-            "Google Translate": "aapbdbdomjkkjkaonfhkkikfgjllcleb",
-            "OneTab": "chphlpgkkbolifaimnlloiipkdnihall",
-            "Todoist for Chrome": "jldhpllghnbhlbpcmnajkpdmadaolakh"
+            "Just Read": "dgmanlpmmkibanfdgjocnabmcaclkmod",
+            "Tab Session Manager": "iaiomicjabeggjcfkbimgmglanimpnae",
+            "Notion Web Clipper": "knheggckgoiihginacbkhaalnibhilkk"
         ]
         check(suggestions.count == expected.count && Set(suggestions.map(\.id)).count == expected.count &&
               suggestions.allSatisfy { expected[$0.name] == $0.id && ExtensionMarketplace.listing(at: $0.listing.url) == $0.listing },

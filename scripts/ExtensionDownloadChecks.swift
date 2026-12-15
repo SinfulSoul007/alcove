@@ -44,8 +44,33 @@ private final class OwnedMetadataGate:@unchecked Sendable {
 }
 
 @main struct ExtensionDownloadChecks {
+    /// Optional live check for changes to the suggested store packages. Uses the
+    /// real review pipeline but never passes a package to an extension engine.
+    private static func verifySuggestions() async -> Bool {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("alcove-suggestions-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var failures = 0
+        let suggestions = EngineExtensionSuggestion.matching("")
+        for suggestion in suggestions {
+            do {
+                let package = try await ExtensionStoreDownload.fetchNative(listing: suggestion.listing, stagingRoot: root)
+                guard package.listing == suggestion.listing, package.manifest.name == suggestion.name,
+                      package.checkedCommand() != nil else { throw ExtensionStoreError.invalidMetadata }
+                print("PASS: \(suggestion.name) \(package.manifest.version) passed store review checks")
+            } catch {
+                print("FAIL: \(suggestion.name) — \(error.localizedDescription)")
+                failures += 1
+            }
+        }
+        return !suggestions.isEmpty && failures == 0
+    }
+
     static func main() async throws {
         setbuf(stdout,nil)
+        if CommandLine.arguments.dropFirst().elementsEqual(["--verify-suggestions"]) {
+            guard await verifySuggestions() else { exit(1) }
+            return
+        }
         var failures = 0
         func check(_ value:Bool,_ label:String) {print("\(value ? "PASS" : "FAIL"): \(label)");if !value {failures += 1}}
         let url = try ExtensionStoreCatalog.downloadURL(id:String(repeating:"a",count:32),version:"143.0.1234.56")

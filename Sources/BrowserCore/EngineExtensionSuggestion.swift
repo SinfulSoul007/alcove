@@ -32,12 +32,12 @@ public struct EngineExtensionSuggestion: Identifiable, Sendable {
              "Ad blocking with the separate Lite extension.", .privacy, "shield.fill"),
         Self("eimadpbcbfnmbkopoojfekhnkhdbieeh", "Dark Reader",
              "Adjusts website colors for dark mode.", .reading, "moon.fill"),
-        Self("aapbdbdomjkkjkaonfhkkikfgjllcleb", "Google Translate",
-             "Translates selected text.", .reading, "character.book.closed.fill"),
-        Self("chphlpgkkbolifaimnlloiipkdnihall", "OneTab",
-             "Collects open tabs into a list.", .productivity, "rectangle.stack.fill"),
-        Self("jldhpllghnbhlbpcmnajkpdmadaolakh", "Todoist for Chrome",
-             "Saves webpages as tasks.", .productivity, "checkmark.circle.fill")
+        Self("dgmanlpmmkibanfdgjocnabmcaclkmod", "Just Read",
+             "Removes distractions from articles.", .reading, "book.fill"),
+        Self("iaiomicjabeggjcfkbimgmglanimpnae", "Tab Session Manager",
+             "Saves and restores groups of tabs.", .productivity, "rectangle.stack.fill"),
+        Self("knheggckgoiihginacbkhaalnibhilkk", "Notion Web Clipper",
+             "Saves pages to your Notion workspace.", .productivity, "bookmark.fill")
     ].compactMap { $0 }
 
     /// No search terms leave the device until the user explicitly opens the store.
