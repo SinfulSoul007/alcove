@@ -151,6 +151,44 @@ class LocalEngineCompilerChecks(unittest.TestCase):
         source.write_bytes(b'new')
         self.assertNotEqual(initial, self.driver.file_seal(self.root, [tree], [output], [game]))
 
+    def test_regenerated_chromium_inputs_require_original_bytes_and_modes(self):
+        src, ardia = self.root / 'src', self.root / 'ardia'
+        target = src / 'chrome/browser/ardia/nested/ac_tab.cc'
+        source = ardia / 'engine/chromium/src/chrome/browser/ardia/nested/ac_tab.cc'
+        for path in (target, source):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'expected')
+        profile = src / 'profile.profdata'
+        profile.write_bytes(b'profile')
+        def seal():
+            paths = self.driver.refreshed_inputs(src, ardia, profile)
+            return self.driver.file_seal(self.root, [src], content_only=paths)
+        original = seal()
+        for path in (profile, target):
+            path.unlink()
+            path.write_bytes(b'profile' if path == profile else b'expected')
+        self.assertEqual(original, seal())
+        os.chmod(target, 0o700)
+        self.assertNotEqual(original, seal())
+        os.chmod(target, source.stat().st_mode & 0o777)
+        profile.write_bytes(b'changed')
+        self.assertNotEqual(original, seal())
+        profile.write_bytes(b'profile')
+        target.write_bytes(b'modified')
+        with self.assertRaises(self.driver.BuildError):
+            seal()
+        target.unlink()
+        with self.assertRaises(self.driver.BuildError):
+            seal()
+        target.symlink_to(source)
+        with self.assertRaises(self.driver.BuildError):
+            seal()
+        target.unlink()
+        target.write_bytes(source.read_bytes())
+        target.with_name('extra.cc').write_bytes(b'extra')
+        with self.assertRaises(self.driver.BuildError):
+            seal()
+
     def test_launcher_exit_alone_cannot_authorize_resume(self):
         state = self.prepare | {
             'phase': 'build-interrupted', 'checkpoint': {'sha256': 'c' * 64}, 'launcherGroupFinished': True,

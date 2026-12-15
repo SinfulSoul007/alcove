@@ -124,6 +124,32 @@ def file_seal(root, trees, excluded=(), content_only=()):
     return {'sha256': result.hexdigest(), 'entries': count}
 
 
+def refreshed_inputs(src, ardia, profile):
+    """Check the wrapper's mirrored sources before sealing their bytes.
+
+    engine/chromium/apply.sh rsyncs this subtree on every incremental build.
+    The build also refreshes the PGO file's metadata. Both still contribute
+    their exact paths, modes and SHA-256 digests to every source seal.
+    """
+    def inventory(root):
+        require(root.resolve(strict=True) == root and root.is_dir(), 'Invalid Chromium mirror root')
+        files = {}
+        for path in root.rglob('*'):
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                continue
+            require(stat.S_ISREG(mode), f'Unexpected mirrored source type: {path}')
+            files[path.relative_to(root)] = digest(path)
+        return files
+
+    relative = Path('chrome/browser/ardia')
+    mirrored = src / relative
+    originals = inventory(ardia / 'engine/chromium/src' / relative)
+    require(originals and inventory(mirrored) == originals, 'Chromium mirror differs from derived Ardia source')
+    require(profile.resolve(strict=True) == profile and profile.is_file(), 'Invalid PGO input type')
+    return {src / GAME, profile, *(mirrored / name for name in originals)}
+
+
 def observe_compiler_session(leader):
     # Popen created this session via setsid(). WNOWAIT reserves the owner PID
     # while we census it. Siso's Setpgid children keep this same session ID.
@@ -399,7 +425,7 @@ class LocalBuilder(HOSTED.Builder):
                         f'Chromium subdependency revision changed: {name}')
         return {'ardia': self.ardia_identity(), 'files': file_seal(self.root, (self.checkout, self.ardia, self.depot, self.build / 'helium',
                                                self.build / 'helium-macos', self.build / 'series-base'),
-                                  (self.src / 'out',), (self.src / GAME,)),
+                                  (self.src / 'out',), refreshed_inputs(self.src, self.ardia, profile)),
                 'dependencyRevisionsSHA256': digest(self.root / 'dependency-revisions.json'),
                 'cipdInventorySHA256': digest(self.root / 'cipd-installed.json'),
                 'installedToolSHA256': {name: digest(self.src / name) for name in
