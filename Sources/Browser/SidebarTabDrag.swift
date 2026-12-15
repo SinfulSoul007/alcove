@@ -1,3 +1,6 @@
+// Some SDKs isolated this protocol's completion to MainActor. AppKit supplies
+// the completion and may synchronously wait on it from that very thread.
+@preconcurrency import protocol Foundation.NSItemProviderWriting
 import AppKit
 import UniformTypeIdentifiers
 import BrowserCore
