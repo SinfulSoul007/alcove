@@ -307,7 +307,10 @@ struct BrowserUI: View {
         motionEnabled ? .timingCurve(0.25, 0.08, 0.25, 1, duration: 0.24) : nil
     }
     private var reservesSidebar: Bool {
-        store.sidebarVisible && (sidebarDock == .pinned || !motionEnabled)
+        // Commit the viewport change with the slide. Reading the requested
+        // visibility first can resize WebKit a layout pass before the panel
+        // starts moving, exposing the wide document inside the old frame.
+        motionEnabled ? sidebarDock == .pinned : store.sidebarVisible
     }
     private func moveSidebar(pinned: Bool, animated: Bool) {
         guard animated, let slide = sidebarSlide else {
