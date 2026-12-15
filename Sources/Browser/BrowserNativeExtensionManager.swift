@@ -24,12 +24,15 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
 }
 
 @MainActor final class BrowserNativeExtensionManagerModel:ObservableObject {
+    enum Section { case installed, discover }
     typealias Cancel=@MainActor()->Void
     typealias Confirm=@MainActor(EngineExtensionCatalogEntry,@escaping @MainActor(Bool)->Void)->Cancel
     private final class Confirmation {var cancel:Cancel?}
     private final class Installation {let id=UUID();var cancel:Cancel?}
     let profileID:UUID,profileName:String
-    @Published var query=""
+    @Published var query="" { didSet { focusedSuggestionID = nil } }
+    private var focusedSuggestionID: String?
+    @Published private var chosenSection: Section?
     @Published private(set) var catalog:EngineExtensionCatalog?
     @Published private(set) var busy=false
     @Published private(set) var error:EngineExtensionCatalogFailure?
@@ -49,6 +52,30 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     }
     deinit{let cancel=installation?.cancel;Task{@MainActor in cancel?()}}
     var hasInstallationActions:Bool{installationActions != nil}
+    var section: Section {
+        get {
+            guard hasInstallationActions, !isClosed else { return .installed }
+            return chosenSection ?? (catalog?.entries.isEmpty == true ? .discover : .installed)
+        }
+        set { chosenSection = newValue }
+    }
+    func installedSuggestion(_ suggestion: EngineExtensionSuggestion) -> EngineExtensionCatalogEntry? {
+        catalog?.entries.first { $0.id == suggestion.id }
+    }
+    func openSuggestion(_ suggestion: EngineExtensionSuggestion) {
+        guard let actions = installationActions, !isClosed, !busy, section == .discover else { return }
+        // The registry can change while the manager is in the background.
+        // Recheck on click, including policy-blocked and disabled extensions.
+        guard let entry = installedSuggestion(suggestion) else {
+            browse(.listing(suggestion.listing))
+            return
+        }
+        guard actions.isCurrent(), !isClosed, !busy, installedSuggestion(suggestion) == entry else { return }
+        installationError = nil
+        query = entry.name
+        focusedSuggestionID = entry.id
+        section = .installed
+    }
     func browseStore(_ input: String) {
         guard hasInstallationActions, !isClosed, !busy else { return }
         guard let destination = EngineExtensionInstallationDestination(storeInput: input) else {
@@ -105,6 +132,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         let cancel=request.cancel;request.cancel=nil;cancel?();return true
     }
     var filteredEntries:[EngineExtensionCatalogEntry] {
+        if let focusedSuggestionID { return catalog?.entries.filter { $0.id == focusedSuggestionID } ?? [] }
         let term=query.trimmingCharacters(in:.whitespacesAndNewlines)
         return (catalog?.entries ?? []).filter{term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) || $0.description.localizedCaseInsensitiveContains(term) || $0.id.localizedCaseInsensitiveContains(term)}
             .sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}
@@ -168,6 +196,9 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         clearConfirmation()
         guard let session else{return}
         catalog=session.catalog;busy=session.busy || installation != nil;error=session.error;isClosed=session.isClosed
+        if let focusedSuggestionID, let catalog, !catalog.entries.contains(where: { $0.id == focusedSuggestionID }) {
+            query = ""
+        }
         if isClosed{_ = cancelInstallation()}
     }
     func close(){clearConfirmation();latestInstallationID=nil;_ = cancelInstallation();session?.close()}
@@ -272,46 +303,123 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
 private struct NativeExtensionManagerView:View {
     @ObservedObject var model:BrowserNativeExtensionManagerModel
     @State private var storeInput = ""
+    @State private var category: EngineExtensionSuggestion.Category?
     let remove:(String)->Void
     let load:()->Void
     let installCRX:()->Void
     let installOriginalUBlock:()->Void
     var body:some View {
-        VStack(alignment:.leading,spacing:16){
+        VStack(alignment:.leading,spacing:12){
             HStack{
-                VStack(alignment:.leading,spacing:4){Text("Extensions").font(.title2.weight(.semibold));Text(model.profileName).foregroundStyle(.secondary)}
+                VStack(alignment:.leading,spacing:4){Text("Extensions").font(.title2.weight(.semibold));Text(model.profileName).foregroundStyle(.secondary).lineLimit(1)}
                 Spacer()
+                if model.hasInstallationActions, !model.isClosed {
+                    Picker("Extension manager", selection: $model.section) {
+                        Text("Installed").tag(BrowserNativeExtensionManagerModel.Section.installed)
+                        Text("Discover").tag(BrowserNativeExtensionManagerModel.Section.discover)
+                    }
+                    .labelsHidden().pickerStyle(.segmented).fixedSize()
+                }
                 if model.busy{ProgressView().controlSize(.small)}
                 Button("Refresh",systemImage:"arrow.clockwise"){model.refresh()}.disabled(model.busy || model.isClosed).keyboardShortcut("r",modifiers:.command)
             }
-            if model.hasInstallationActions {
-                VStack(alignment:.leading,spacing:8){
-                    HStack {
-                        TextField("Search the Chrome Web Store or paste a listing link or ID", text: $storeInput)
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("Chrome Web Store search, listing link or extension ID")
-                            .onSubmit { model.browseStore(storeInput) }
-                        Button(storeInput.isEmpty ? "Browse Store" : "Open in Store", systemImage: "storefront") {
-                            model.browseStore(storeInput)
-                        }
-                    }
-                    HStack{
-                        if model.hasOriginalUBlockInstallationAction{Button("Install uBlock Origin…",systemImage:"shield.lefthalf.filled",action:installOriginalUBlock)}
-                        Button("Original uBlock Releases",systemImage:"arrow.up.right.square"){model.browse(.originalUBlockReleases)}
-                        Spacer(minLength:0)
-                        Menu("Add Local", systemImage: "folder.badge.plus") {
-                            if model.hasCRXInstallationAction{Button("Install CRX File…",systemImage:"shippingbox",action:installCRX)}
-                            Button("Load Unpacked Extension…",systemImage:"folder.badge.plus",action:load)
-                        }.fixedSize()
-                    }
-                    Text("On a listing, open Extensions → Review This Extension or use Add to Chrome. For original uBlock Origin, choose Install uBlock Origin here.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }.disabled(model.busy || model.isClosed)
-            }
-            TextField("Search installed extensions",text:$model.query).textFieldStyle(.roundedBorder)
             if let message=model.errorMessage{Label(message,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)}
             if model.isClosed{Label("This profile is no longer available.",systemImage:"person.crop.circle.badge.exclamationmark").frame(maxWidth:.infinity,maxHeight:.infinity)}
-            else if model.filteredEntries.isEmpty {
+            else if model.section == .discover {
+                discovery
+            } else {
+                HStack {
+                    TextField("Search installed extensions", text: $model.query).textFieldStyle(.roundedBorder)
+                    if !model.query.isEmpty {
+                        Button("Show All") { model.query = "" }
+                    }
+                }
+                installed
+            }
+            if model.hasInstallationActions, !model.isClosed {
+                Divider()
+                HStack {
+                    if model.hasOriginalUBlockInstallationAction {
+                        Button("Install uBlock Origin…",systemImage:"shield.lefthalf.filled",action:installOriginalUBlock)
+                    }
+                    Button("Releases",systemImage:"arrow.up.right.square"){model.browse(.originalUBlockReleases)}
+                        .accessibilityLabel("Original uBlock Origin releases").help("Open original uBlock Origin releases")
+                    Spacer(minLength:0)
+                    Menu("Add Local", systemImage: "folder.badge.plus") {
+                        if model.hasCRXInstallationAction{Button("Install CRX File…",systemImage:"shippingbox",action:installCRX)}
+                        Button("Load Unpacked Extension…",systemImage:"folder.badge.plus",action:load)
+                    }.fixedSize()
+                }.disabled(model.busy)
+            }
+        }.padding(20).frame(minWidth:520,minHeight:350)
+    }
+
+    @ViewBuilder private var discovery: some View {
+        let suggestions = EngineExtensionSuggestion.matching(storeInput, category: category)
+        HStack {
+            TextField("Filter suggestions or paste a store link or ID", text: $storeInput)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Filter suggestions, search the Chrome Web Store or paste a listing link or extension ID")
+                .onSubmit { model.browseStore(storeInput) }
+            Button(storeInput.isEmpty ? "Browse Store" : "Open in Store", systemImage: "storefront") {
+                model.browseStore(storeInput)
+            }.disabled(model.busy)
+        }
+        Picker("Suggestions", selection: $category) {
+            Text("All").tag(nil as EngineExtensionSuggestion.Category?)
+            ForEach(EngineExtensionSuggestion.Category.allCases, id: \.self) { value in
+                Text(value.rawValue).tag(Optional(value))
+            }
+        }.labelsHidden().pickerStyle(.segmented)
+        Text("Compatibility with Alcove is unverified. Open a listing and choose Extensions → Review This Extension to check permissions.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if suggestions.isEmpty {
+            VStack(spacing: 8) {
+                Text("No matching suggestions").font(.headline)
+                Button("Show All Suggestions") { storeInput = ""; category = nil }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
+                    ForEach(suggestions) { item in suggestionCard(item) }
+                }.padding(3)
+            }
+        }
+    }
+
+    private func suggestionCard(_ item: EngineExtensionSuggestion) -> some View {
+        let installed = model.installedSuggestion(item) != nil
+        let tint: Color = switch item.category {
+        case .privacy: .teal
+        case .reading: .indigo
+        case .productivity: .orange
+        }
+        return Button { model.openSuggestion(item) } label: {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack {
+                    Image(systemName: item.symbol).foregroundStyle(tint).frame(width: 24, height: 24)
+                        .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
+                    Text(item.name).font(.headline)
+                }
+                Text(item.summary).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+                HStack {
+                    Text(installed ? "Installed" : item.category.rawValue).foregroundStyle(.secondary)
+                    Spacer()
+                    Label(installed ? "Manage" : "View Listing", systemImage: installed ? "slider.horizontal.3" : "arrow.up.right")
+                        .foregroundStyle(.tint).fontWeight(.medium)
+                }.font(.caption)
+            }
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(model.busy)
+        .accessibilityIdentifier("AlcoveExtensionSuggestion-" + item.id)
+        .help(installed ? "Show this extension in Installed" : "Open this listing in the Chrome Web Store")
+    }
+
+    @ViewBuilder private var installed: some View {
+            if model.filteredEntries.isEmpty {
                 VStack(spacing:10){Image(systemName:"puzzlepiece.extension").font(.system(size:32)).foregroundStyle(.secondary);Text(model.busy ? "Loading extensions…" : (model.catalog == nil ? "Extensions unavailable" : (model.catalog?.entries.isEmpty==true ? "No extensions installed" : "No matching extensions"))).font(.headline)}.frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
                 ScrollView{
@@ -359,7 +467,6 @@ private struct NativeExtensionManagerView:View {
                     }}
                 }
             }
-        }.padding(20).frame(minWidth:520,minHeight:350)
     }
 
     private func permissionControl(_ permission:EngineExtensionRevocablePermission,entry:EngineExtensionCatalogEntry,title:String)->some View {

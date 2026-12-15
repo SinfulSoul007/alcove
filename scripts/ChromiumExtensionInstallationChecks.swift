@@ -30,6 +30,33 @@ import Foundation
             EngineExtensionInstallationDestination(storeInput: input)?.url.absoluteString
         }
         let home = "https://chromewebstore.google.com/"
+        let suggestions = EngineExtensionSuggestion.matching(" \n ")
+        let expected = [
+            "Privacy Badger": "pkehgijcmpdhfbdbbnkijodmdjhbjlgp",
+            "uBlock Origin Lite": "ddkjiahejlhfcafbddmgiahcphecmpfh",
+            "Dark Reader": "eimadpbcbfnmbkopoojfekhnkhdbieeh",
+            "Google Translate": "aapbdbdomjkkjkaonfhkkikfgjllcleb",
+            "OneTab": "chphlpgkkbolifaimnlloiipkdnihall",
+            "Todoist for Chrome": "jldhpllghnbhlbpcmnajkpdmadaolakh"
+        ]
+        check(suggestions.count == expected.count && Set(suggestions.map(\.id)).count == expected.count &&
+              suggestions.allSatisfy { expected[$0.name] == $0.id && ExtensionMarketplace.listing(at: $0.listing.url) == $0.listing },
+              "Each Discover card maps to its exact canonical Chrome Web Store listing")
+        check(EngineExtensionSuggestion.Category.allCases.allSatisfy { category in
+            let group = EngineExtensionSuggestion.matching("", category: category)
+            return !group.isEmpty && group.allSatisfy { $0.category == category }
+        }, "Every Discover category is browsable with no search term")
+        check(EngineExtensionSuggestion.matching("  TRACKERS   badger  ", category: .privacy).map(\.name) == ["Privacy Badger"] &&
+              EngineExtensionSuggestion.matching("badger", category: .reading).isEmpty &&
+              EngineExtensionSuggestion.matching("no such extension").isEmpty,
+              "Local search combines case-insensitive names, descriptions and the active category")
+        let readerID = expected["Dark Reader"]!
+        check(EngineExtensionSuggestion.matching(readerID).map(\.id) == [readerID] &&
+              EngineExtensionSuggestion.matching(home + "detail/dark-reader/" + readerID + "?hl=en#reviews").map(\.id) == [readerID],
+              "An exact extension ID or trusted listing selects only its matching card")
+        check(EngineExtensionSuggestion.matching(id).isEmpty &&
+              EngineExtensionSuggestion.matching("ublock").map(\.name) == ["uBlock Origin Lite"],
+              "The original uBlock Origin package never appears as a generic store suggestion")
         check(store("   ") == home, "An empty marketplace request browses the store home")
         check(store(" privacy badger ") == home + "search/privacy%20badger", "Marketplace names open the matching store results")
         check(store("猫 / C++ #1?x&y%") == home + "search/%E7%8C%AB%20%2F%20C%2B%2B%20%231%3Fx%26y%25",

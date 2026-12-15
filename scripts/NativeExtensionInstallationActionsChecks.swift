@@ -10,6 +10,7 @@ import BrowserCore
         let profile=Profile(),profileID=UUID()
         var valid=true,enabled=true,browseResult=true,synchronous=false,reenterOnCancel=false
         var loads=0,cancels=0,windows:[ObjectIdentifier]=[],destinations:[EngineExtensionInstallationDestination]=[]
+        var catalog = try! EngineExtensionCatalog(data: Data(#"{"extensions":[]}"#.utf8))
         var queue:[@MainActor()->Void]=[],answers:[BrowserNativeExtensionInstallationActions.Completion]=[]
         lazy var scope=EngineExtensionCatalogScope(profile:profile,directory:"/original/profile",isCurrent:{[weak self] in self?.valid==true})!
         lazy var actions=BrowserNativeExtensionInstallationActions(isCurrent:{[weak self] in self?.valid==true},browse:{[weak self] destination in guard let self else{return false};self.destinations.append(destination);return self.browseResult},loadUnpacked:{[weak self] window,answer in
@@ -19,7 +20,7 @@ import BrowserCore
         })
         lazy var model=BrowserNativeExtensionManagerModel(profileID:profileID,profileName:"Original Profile",installationActions:enabled ? actions:nil,makeSession:{[unowned self] changed in
             EngineExtensionManagementSession(scope:scope,isReady:{true},schedule:{[weak self] in self?.queue.append($0)},startTimeout:{_ in {}},load:{[weak self] _,gate,answer in
-                guard let self,gate() else{return {}};self.loads+=1;answer(.success(try! EngineExtensionCatalog(data:Data("{\"extensions\":[]}".utf8))));return {}
+                guard let self,gate() else{return {}};self.loads+=1;answer(.success(self.catalog));return {}
             },mutate:{_,_,_,answer in answer(.failure(.unavailable));return {}},changed:changed)
         })
         func flush(){var budget=0;while !queue.isEmpty{queue.removeFirst()();budget+=1;precondition(budget<100)}}
@@ -30,6 +31,49 @@ import BrowserCore
         _ = NSApplication.shared
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:600,height:450),styleMask:[.titled,.closable],backing:.buffered,defer:false)
         window.isReleasedWhenClosed=false;defer{window.close()}
+        do {
+            let f = Fixture(), item = EngineExtensionSuggestion.matching("Dark Reader").first!
+            f.start()
+            check(f.model.section == .discover && f.destinations.isEmpty && f.windows.isEmpty,
+                  "An empty normal profile shows local suggestions without any navigation or installer")
+            f.model.query = "my installed filter"
+            f.model.openSuggestion(item)
+            check(f.destinations.map(\.url) == [item.listing.url] && f.windows.isEmpty && f.model.query == "my installed filter",
+                  "A suggestion opens only its listing and preserves the independent installed filter")
+            let row: [String: Any] = [
+                "id": item.id, "name": "Installed under a different name", "version": "1", "description": "",
+                "state": "disabled", "location": "internal", "enabled": false, "incognito": false, "fileAccess": false,
+                "userScriptsAvailable": false, "userScripts": false, "pinned": false, "mayModify": false,
+                "blockedByPolicy": true, "permissions": [], "sites": [], "errors": [],
+                "siteAccess": NSNull(), "optionsUrl": NSNull(), "homepageUrl": NSNull(), "path": NSNull()
+            ]
+            var sameName = row
+            sameName["id"] = String(repeating: "a", count: 32)
+            f.model.section = .discover
+            f.catalog = try! EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [row, sameName]]))
+            f.model.refresh()
+            f.model.openSuggestion(item)
+            check(f.destinations.count == 1 && f.model.busy, "A pending registry refresh suppresses a stale suggestion")
+            f.flush()
+            f.model.openSuggestion(item)
+            check(f.model.section == .installed && f.model.filteredEntries.map(\.id) == [item.id] &&
+                  f.destinations.count == 1 && f.windows.isEmpty,
+                  "An installed ID resolves to local management, including a policy-disabled copy with a different name")
+            f.model.query = "different name"
+            check(f.model.filteredEntries.count == 2, "Editing the installed search leaves the exact-ID focus and finds both names")
+            f.model.section = .discover
+            f.valid = false
+            f.model.openSuggestion(EngineExtensionSuggestion.matching("Privacy Badger").first!)
+            check(f.destinations.count == 1 && f.windows.isEmpty && f.model.installationError == .unavailable,
+                  "A revoked profile cannot open a suggestion")
+            let restricted = Fixture()
+            restricted.enabled = false
+            restricted.start()
+            restricted.model.section = .discover
+            restricted.model.openSuggestion(item)
+            check(restricted.model.section == .installed && restricted.destinations.isEmpty && restricted.windows.isEmpty,
+                  "A management-only window has no Discover route")
+        }
         do{let f=Fixture();f.enabled=false;f.start();f.model.browse(.webStore);f.model.loadUnpacked(from:window);check(!f.model.hasInstallationActions && f.destinations.isEmpty && f.windows.isEmpty,"Existing callers without installer retain their manager-only behavior")}
         do{let f=Fixture();f.start();f.model.browse(.webStore);f.model.browse(.originalUBlockReleases);check(f.model.hasInstallationActions && f.destinations.map{$0.url.absoluteString}==["https://chromewebstore.google.com/","https://github.com/gorhill/uBlock/releases"],"Manager sends the two real destinations through its original native browse capability")}
         do {
