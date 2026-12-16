@@ -21,8 +21,12 @@ On macOS 26.6 or later the local compiler also accepts Xcode 27.2 build 27B52 wi
 
 ## Compile and keep the outputs
 
+For ordinary sidebar and app changes, reuse the verified framework bundle at the app packaging step below. A full Chromium build can occupy every core for hours. The final linker can use multiple threads even with a single build step left.
+
+On a shared Mac, run one phase at a time at background priority. This gives interactive apps priority and can make the build take longer. It does not cap the number of cores or prevent fan noise. Use the same prefix for `resume` and `package`.
+
 ```sh
-python3 scripts/build-local-derived-engine.py build --workspace /absolute/build-parent/alcove-engine
+/usr/sbin/taskpolicy -b /usr/bin/nice -n 16 python3 scripts/build-local-derived-engine.py build --workspace /absolute/build-parent/alcove-engine
 ```
 
 Supply `--developer-dir` on each invocation when using an alternate Xcode location. Use `--deadline-seconds` to set an optional elapsed deadline. The pinned wrapper selects local jobs from the real Mac's CPU and memory. An ordinary SIGINT or SIGTERM requests shutdown of the compiler launcher and retains the checkout, the preexisting and new outputs and bounded process logs. Siso can place actions in separate process groups. Before accepting a completed compile or publishing a checkpoint, the driver requires two empty readings of live process membership in the original owned OS session. A checkpoint also requires Siso dependency state. It reads only PID and process state for the build owner's UID and compares session IDs while the original launcher PID remains reserved. A live session member, unavailable process metadata or an abruptly killed driver leaves the files intact and makes resume unavailable. [Pinned Siso process groups](https://chromium.googlesource.com/build/+/9d159666ea23926a09173bdeeae74fc66fbfa2e4/siso/execute/localexec/proctree_unix.go)
