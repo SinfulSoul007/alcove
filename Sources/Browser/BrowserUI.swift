@@ -753,6 +753,21 @@ struct SidebarTabRow: View {
     @State private var rename: SidebarTabRename?
     @State private var renameText = ""
     @StateObject private var extensionMenuAnchor=ExtensionTabMenuAnchor()
+
+    // Keep the title and close target in their usual positions. At minimum
+    // width a separate trailing split symbol used 20 points of the title.
+    @ViewBuilder private func splitMark(_ split: BrowserSplitLayout?) -> some View {
+        if let split {
+            Image(systemName: split.axis == .columns ? "rectangle.split.2x1" : "rectangle.split.1x2")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(theme.ink)
+                .frame(width: 12, height: 10)
+                .background(theme.background, in: RoundedRectangle(cornerRadius: 3))
+                .offset(x: 5, y: 4)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+
     var body: some View {
         let split = store.splitGroup(containing: tab.id)
         let hasSplitPane = store.splitLayout?.tabIDs.contains(tab.id) == true
@@ -772,20 +787,18 @@ struct SidebarTabRow: View {
                 HStack(spacing: 7) {
                     if canReturn {
                         PinnedAddressButton(store: store, tabID: tab.id, accent: theme.accent)
+                            .overlay(alignment: .bottomTrailing) { splitMark(split) }
                             .onDrag { store.beginSidebarTabDrag(tab.id) }
                     }
                     Button { store.select(tab.id) } label: {
                         HStack(spacing: 7) {
                             if !canReturn {
                                 SiteBadge(url: tab.homeURL ?? tab.url, image: appearance.showFavicons ? store.siteIcons[tab.id] : nil)
+                                    .overlay(alignment: .bottomTrailing) { splitMark(split) }
                             }
                             Text(tab.sidebarTitle)
                                 .font(.system(size: 12 * appearance.textScale, weight: store.focusedID == tab.id ? .semibold : .medium)).lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                            if let split {
-                                Image(systemName: split.axis == .columns ? "rectangle.split.2x1" : "rectangle.split.1x2")
-                                    .font(.system(size: 10)).foregroundStyle(.secondary).accessibilityHidden(true)
-                            }
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
                         .help(tab.sidebarTitle)

@@ -191,6 +191,20 @@ import BrowserCore
             check(rowWidth > 110 && rowWidth <= rowSpace,
                   "A short selected tab title fits a first-level folder with the close button visible")
             if rowWidth > rowSpace { print("Folder row needs \(rowWidth) points with \(rowSpace) available") }
+            for axis in [BrowserSplitAxis.columns, .rows] {
+                let other = UUID()
+                let group = BrowserSplitLayout(spaceID: sample.space.id, axis: axis, tabIDs: [pin.id, other])
+                sample.splitGroups = [group]
+                for alwaysClose in [true, false] {
+                    settings.alwaysShowCloseButtons = alwaysClose
+                    let split = NSHostingView(rootView: SidebarTabRow(tab: pin, spaceID: sample.space.id, store: sample,
+                        theme: sample.activeTheme, appearance: settings, motion: nil).fixedSize())
+                    let required = split.fittingSize.width
+                    print("Split folder row", axis, "always close", alwaysClose, "needs", required, "of", rowSpace)
+                    check(sample.splitGroup(containing: pin.id)?.axis == axis && required > 110 && required <= rowSpace,
+                          "A short \(axis) split title fits the minimum folder width with always-visible close set to \(alwaysClose)")
+                }
+            }
         }
         for width in [196.0, 223.0, 236.0] {
             let chromeStore = BrowserStore(isPrivate: true)
