@@ -12,7 +12,10 @@ ditto build/arm64/Alcove.app "$APP"
 lipo -create build/arm64/Alcove.app/Contents/MacOS/Alcove build/x86_64/Alcove.app/Contents/MacOS/Alcove -output "$APP/Contents/MacOS/Alcove"
 codesign --force --sign - --options runtime --entitlements scripts/Entitlements.plist "$APP"
 codesign --verify --deep --strict "$APP"
-lipo "$APP/Contents/MacOS/Alcove" -verify_arch arm64 x86_64
+# Xcode 27.3 treats a second architecture as another input path.
+for arch in arm64 x86_64; do
+    lipo "$APP/Contents/MacOS/Alcove" -verify_arch "$arch"
+done
 ZIP="dist/Alcove-$VERSION-universal-unsigned-preview.zip"
 DMG="dist/Alcove-$VERSION-universal-unsigned-preview.dmg"
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
