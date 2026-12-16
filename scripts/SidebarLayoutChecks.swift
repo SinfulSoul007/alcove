@@ -278,6 +278,51 @@ import CryptoKit
         await settle(); await settle(); await settle()
         check(window.firstResponder !== grip && grip.convert(grip.bounds, to: nil).midX < 0,
               "Releasing accessibility focus permits the floating sidebar to hide")
+        func updatePointer(_ x: CGFloat) async {
+            window.pointer = NSPoint(x: x, y: 100)
+            descendants(hosting, SidebarTracking.Host.self).forEach { $0.updateTrackingAreas() }
+            await settle(); await settle(); await settle()
+        }
+        func extensionButtonPositions() -> [CGFloat] {
+            descendants(hosting, NSButton.self).filter { $0.accessibilityLabel() == "Extensions" }
+                .map { $0.convert($0.bounds, to: nil).midX }
+        }
+        await updatePointer(4)
+        let floatingExtensions = extensionButtonPositions()
+        guard let pinButton = descendants(hosting, NSButton.self).first(where: { $0.accessibilityLabel() == "Pin Sidebar" }) else {
+            check(false, "The revealed sidebar has a Pin Sidebar button")
+            window.contentView = nil; window.close(); store.shutdown(); exit(1)
+        }
+        check(pinButton.isEnabled && pinButton.toolTip == "Pin Sidebar" && pinButton.bounds.width >= 20,
+              "The floating sidebar exposes a full-width Pin Sidebar button")
+        let keyboardFocus = window.makeFirstResponder(pinButton)
+        await updatePointer(600)
+        check(keyboardFocus && window.firstResponder === pinButton && !store.sidebarVisible &&
+              grip.convert(grip.bounds, to: nil).midX > 0,
+              "Keyboard focus keeps the floating pin button reachable after leaving the edge")
+        pinButton.performClick(nil)
+        await updatePointer(600)
+        let pinnedExtensions = extensionButtonPositions()
+        check(store.sidebarVisible && grip.convert(grip.bounds, to: nil).midX > 0,
+              "Pin Sidebar keeps the edge-revealed panel docked after the pointer leaves")
+        check(floatingExtensions.count == 1 && floatingExtensions[0] > saved() &&
+              pinnedExtensions.count == 1 && pinnedExtensions[0] < saved(),
+              "Pinning moves the single Extensions button from the title bar to the sidebar")
+        check(pinButton.window === window && pinButton.accessibilityLabel() == "Hide Sidebar" && pinButton.isEnabled,
+              "The pin control remains mounted and becomes Hide Sidebar")
+        pinButton.performClick(nil)
+        await settle()
+        check(!store.sidebarVisible && grip.convert(grip.bounds, to: nil).midX < 0 &&
+              !pinButton.isEnabled && window.firstResponder !== pinButton,
+              "The same docked button hides the sidebar again and retires its action")
+        store.sidebarVisible = true; await settle()
+        let focusedWhenPinned = window.makeFirstResponder(pinButton)
+        store.sidebarVisible = false; await settle()
+        check(focusedWhenPinned && window.firstResponder !== pinButton && !pinButton.isEnabled,
+              "Hiding from outside the focused toolbar releases its keyboard focus")
+        let retained = try await web.evaluateJavaScript("document.getElementById('owned').value+'|'+window.scrollY") as? String
+        check(store.views[pageID] === web && retained == "kept|600",
+              "Pinning and hiding preserve the form and scroll position of the mounted page")
         store.sidebarVisible = true; await settle()
         grip.setAccessibilityValue(236 as NSNumber); await settle()
         let modal = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [], backing: .buffered, defer: false)

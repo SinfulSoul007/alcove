@@ -76,6 +76,13 @@ import BrowserCore
                     return self?.windows?.requestExtensionSidePanel(source:source,extensionID:id,open:open)==true
                 },listingReview:{ [weak self] catalog in
                     self?.listingReview(source: source, target: target, catalog: catalog)
+                }, installedListingIsCurrent: { [weak self] expected in
+                    guard let self, let store = source.store, let page = source.page, !EngineNativeEvents.isDelivering,
+                          !target.isPrivate, !store.isPrivate, store.nativeExtensionControls === self,
+                          source.displayCacheCurrent(), store.chromiumMarketplaceListing == expected,
+                          let visible = URL(string: page.url), ExtensionMarketplace.listing(at: visible) == expected,
+                          !page.loading else { return false }
+                    return source.cacheCurrent() && source.displayCacheCurrent() && mount.isCurrent()
                 })
         },cacheCurrent:source.cacheCurrent)
     }

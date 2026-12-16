@@ -183,6 +183,18 @@ private struct SidebarRenderFailure: Error, CustomStringConvertible {
         descendants(hosting,SidebarTracking.Host.self).forEach { $0.updateTrackingAreas() }
         await settle()
         try await capture("compact-floating-large",viewport:NSSize(width:760,height:400))
+        guard let pin = descendants(hosting, NSButton.self).first(where: { $0.accessibilityLabel() == "Pin Sidebar" }),
+              pin.isEnabled, !pin.isHiddenOrHasHiddenAncestor else {
+            throw SidebarRenderFailure(description: "The floating sidebar has no active pin control")
+        }
+        pin.performClick(nil)
+        window.pointer = NSPoint(x:600,y:100)
+        descendants(hosting,SidebarTracking.Host.self).forEach { $0.updateTrackingAreas() }
+        await settle()
+        try await capture("compact-pinned-after-peek",viewport:NSSize(width:760,height:400))
+        check(store.sidebarVisible && pin.window === window && pin.accessibilityLabel() == "Hide Sidebar" &&
+              handle.convert(handle.bounds, to:nil).midX > 0 && abs(defaults.double(forKey:"sidebarWidth")-308) < 0.5,
+              "Pinning the floating sidebar preserves its resized width, button and mounted content")
         check(keyReads == 0 && !FileManager.default.fileExists(atPath:root.path),"Private sidebar rendering never requests a saved-data key or writes normal metadata")
         let record:[String:Any] = ["checks":checks,"failures":failures,"captures":captures,"wideViewport":wideViewport,"scope":"Actual BrowserUI and native AppKit surface; controlled Chromium source; genuine Chromium painting and temporal motion remain unqualified"]
         try JSONSerialization.data(withJSONObject:record,options:[.prettyPrinted,.sortedKeys]).write(to:directory.appendingPathComponent("sidebar-rendering.json"),options:.atomic)

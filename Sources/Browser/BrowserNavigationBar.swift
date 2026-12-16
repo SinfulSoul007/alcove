@@ -55,9 +55,10 @@ struct BrowserNavigationBar: View {
     @ObservedObject var store: BrowserStore
     let width: CGFloat
     let leadingEdge: CGFloat
+    let visible: Bool
 
     var body: some View {
-        if !store.sidebarVisible {
+        if visible {
             let leading = max(10, leadingEdge)
             let available = width - leading
             let navigation = store.primaryPageBackend?.navigationSnapshot?.state

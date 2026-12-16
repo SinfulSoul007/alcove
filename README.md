@@ -20,7 +20,7 @@ The preview also includes Reader, bookmark HTML export, native Easels with drawi
 
 ### Try the current branch
 
-- **Browse with the sidebar hidden.** Press ⌘S to move navigation into the title bar. Click the site name or press ⌘L to edit the address. Use the sidebar button to pin the sidebar again.
+- **Browse with the sidebar hidden.** Press ⌘S to move navigation into the title bar. Click the site name or press ⌘L to edit the address. Move the pointer to the left edge to peek at your tabs, then choose **Pin Sidebar** to keep them open. The same button hides the docked sidebar.
 - **Start in your Space.** Empty tabs use the Space theme and open the same command bar as ⌘L. In small split panes the search button takes priority over the decoration.
 - **Keep your active Space in sight.** When the row of Space icons overflows, reopening a window or narrowing the sidebar scrolls just enough to show the active icon. You can still scroll along the row to look for another Space.
 - **Organize pinned pages.** Use the folder button beside Pinned, then drag a tab into the new folder. The dialog checks for a valid, unique name in the current Space as you type.
@@ -30,6 +30,7 @@ The preview also includes Reader, bookmark HTML export, native Easels with drawi
 - **Copy the focused page address** with ⇧⌘C, the link button in the sidebar or **Copy Current URL** in the command bar. In Chromium, a pending navigation keeps the previous committed page’s address available until the new page commits.
 - **Customize a Space** from its ••• menu. Choose a preset or edit the colors, turn on a gradient and use the arrow picker to set its direction. The preview follows the selected direction. The sidebar adjusts hint and section text for contrast over the gradient and grain.
 - **Find extensions** in **Extensions → Discover** in a normal profile. Filter six local suggestions or choose **Search Store** to search the Chrome Web Store. Paste a listing link or 32-letter ID to see its exact ID, even outside the suggestions. **View Listing** opens its store page. **Add to Alcove…** downloads the package for review. Check the profile and permissions before approving. **Manage** opens an installed copy in the current profile. You can also paste the URL or ID into **Installed**. Compatibility varies by extension.
+- **Open a store listing in Chromium.** Choose **View in Alcove…** to review a new extension or open the installed copy in your current profile. This also works for disabled extensions. Clearing the search in **Installed** brings back the full list.
 - **Original uBlock Origin** has a separate installer in the Chromium development app. In **Discover**, select **Privacy** or search for `ublock`. The original offers **Download & Review…** for a pinned release from gorhill. Lite opens its Chrome Web Store listing. Original uBlock updates are manual. Live filtering still needs verification in the compiled Alcove engine.
 
 These changes are under development. For the contents of the 0.24.0 download, see [Features](#features).

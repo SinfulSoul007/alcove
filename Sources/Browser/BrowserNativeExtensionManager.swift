@@ -82,13 +82,19 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         // extensions belong in local management, regardless of their title.
         if case .listing(let listing) = destination, let entry = catalog?.entries.first(where: { $0.id == listing.id }) {
             guard actions.isCurrent(), !isClosed, !busy, catalog?.entries.contains(entry) == true else { return }
-            installationError = nil
-            query = entry.name
-            focusedSuggestionID = entry.id
-            section = .installed
+            focusInstalled(entry)
             return
         }
         browse(destination)
+    }
+    // A listing can open a fresh manager before its first catalog arrives.
+    // Filter by the verified ID, but only render rows from this manager's own registry.
+    func focusInstalled(_ entry: EngineExtensionCatalogEntry) {
+        guard !isClosed, confirmation == nil, installation == nil else { return }
+        installationError = nil
+        query = entry.name
+        focusedSuggestionID = entry.id
+        section = .installed
     }
     func browse(_ destination:EngineExtensionInstallationDestination){
         guard let actions=installationActions,!isClosed,!busy else{return}
@@ -216,7 +222,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         clearConfirmation()
         guard let session else{return}
         catalog=session.catalog;busy=session.busy || installation != nil;error=session.error;isClosed=session.isClosed
-        if let focusedSuggestionID, let catalog, !catalog.entries.contains(where: { $0.id == focusedSuggestionID }) {
+        if !busy, error == nil, let focusedSuggestionID, let catalog, !catalog.entries.contains(where: { $0.id == focusedSuggestionID }) {
             query = ""
         }
         if isClosed{_ = cancelInstallation()}
@@ -245,6 +251,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
 
 @MainActor final class BrowserNativeExtensionManagerWindow:NSWindowController,NSWindowDelegate {
     let model:BrowserNativeExtensionManagerModel
+    private weak var sourceWindow: NSWindow?
     private let closed:@MainActor()->Void
     private var sourceObservation:(any NSObjectProtocol)?
     private var didClose=false
@@ -257,8 +264,18 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         guard let key=NSApp.keyWindow,let value=registry[ObjectIdentifier(key.sheetParent ?? key)]?.value,!value.didClose else{return nil}
         return value
     }
+    static func focusInstalled(_ entry: EngineExtensionCatalogEntry, from source: NSWindow, profileID: UUID) {
+        // Key-window changes can arrive later. Use the same source and profile
+        // that opened the manager, never whichever window happens to be key.
+        let matches = registry.values.compactMap(\.value).filter {
+            !$0.didClose && $0.sourceWindow === source && $0.model.profileID == profileID
+        }
+        guard matches.count == 1, let manager = matches.first, let window = manager.window,
+              window.delegate === manager, window.attachedSheet == nil else { return }
+        manager.model.focusInstalled(entry)
+    }
     init(model:BrowserNativeExtensionManagerModel,sourceWindow:NSWindow,closed:@escaping @MainActor()->Void){
-        self.model=model;self.closed=closed
+        self.model=model;self.closed=closed;self.sourceWindow=sourceWindow
         let window=NSWindow(contentRect:NSRect(x:0,y:0,width:700,height:610),styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
         super.init(window:window)
         window.title="Extensions · "+model.profileName+" · Alcove";window.minSize=NSSize(width:560,height:400);window.isReleasedWhenClosed=false
@@ -419,7 +436,7 @@ private struct NativeExtensionManagerView:View {
     }
 
     private var storeInstructions: some View {
-        Text("Choose Review Extension on a store listing to check permissions. Compatibility varies by extension.")
+        Text("Choose View in Alcove on a store listing to review permissions or manage an installed extension. Compatibility varies by extension.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 

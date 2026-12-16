@@ -6,6 +6,27 @@ import BrowserCore
     @MainActor static var count=0,failures=0
     @MainActor static func check(_ value:Bool,_ label:String){count+=1;if !value{failures+=1};print("\(value ? "PASS":"FAIL"): \(label)")}
     @MainActor static func run(_ body:(RequestFixture)->Void){let f=RequestFixture();body(f);f.cleanup()}
+    @MainActor static func manager(_ f: RequestFixture, from source: NSWindow, profile: UUID,
+                                   catalog: EngineExtensionCatalog) -> BrowserNativeExtensionManagerWindow {
+        let scope = EngineExtensionCatalogScope(profile: NSObject(), directory: "/owned/profile", isCurrent: { true })!
+        let actions = BrowserNativeExtensionInstallationActions(isCurrent: { true }, browse: { _ in false },
+                                                                 loadUnpacked: { _, _ in {} })
+        let model = BrowserNativeExtensionManagerModel(profileID: profile, profileName: "Owned",
+                                                       installationActions: actions, makeSession: { changed in
+            EngineExtensionManagementSession(scope: scope, isReady: { true },
+                schedule: { [weak f] in f?.queue.append($0) }, startTimeout: { _ in {} },
+                load: { _, gate, answer in
+                    if gate() { answer(.success(catalog)) }
+                    return {}
+                }, mutate: { _, _, _, answer in
+                    check(false, "Opening an installed listing must never mutate the registry")
+                    answer(.failure(.unavailable))
+                    return {}
+                }, changed: changed)
+        })
+        model.section = .discover
+        return BrowserNativeExtensionManagerWindow(model: model, sourceWindow: source, closed: {})
+    }
     @MainActor static func main(){
         _=NSApplication.shared;NSApp.setActivationPolicy(.regular)
         let listing = try! ExtensionStoreLocation(String(repeating: "a", count: 32))
@@ -59,6 +80,52 @@ import BrowserCore
             _ = f.requests.reviewListing(listing, store: f.stores[n]); f.flush()
             f.reply(enabled: false); f.flush()
             check(f.reviews.isEmpty, "A disabled installed extension cannot be replaced by toolbar review")
+        }
+        for enabled in [true, false] {
+            run { f in
+                let other = f.addWindow(), n = f.addWindow()
+                let store = f.stores[n], profile = store.activeProfileID
+                let registry = f.catalog(enabled: enabled, duplicateName: true)
+                let owner = manager(f, from: f.windows[n], profile: profile, catalog: registry)
+                let unrelated = manager(f, from: f.windows[other], profile: profile, catalog: registry)
+                let different = manager(f, from: f.windows[n], profile: UUID(), catalog: registry)
+                defer { f.onManagerOpen = nil; owner.close(); unrelated.close(); different.close() }
+                f.managerEnabled = true
+                f.onManagerOpen = { owner.surface(); owner.model.refresh() }
+                f.listing = listing
+                _ = f.requests.reviewListing(listing, store: store); f.flush()
+                check(f.managerOpens == 0 && f.reviews.isEmpty, "A listing waits for the original profile registry")
+                f.reply(enabled: enabled); f.flush()
+                f.reply(enabled: enabled); f.flush()
+                check(f.managerProfiles == [profile] && f.reviews.isEmpty && f.executes == 0 &&
+                      owner.model.section == .installed && owner.model.filteredEntries.map(\.id) == [listing.id] &&
+                      owner.model.filteredEntries.first?.enabled == enabled,
+                      "An installed listing opens its exact ID once despite duplicate names (enabled: \(enabled))")
+                check(unrelated.model.section == .discover && different.model.section == .discover,
+                      "A store listing leaves other source windows and profiles alone")
+                owner.model.query = ""
+                check(owner.model.filteredEntries.count == 2, "Clearing the listing filter restores all installed rows")
+                owner.model.requestRemoval(listing.id, confirm: { _, _ in {} })
+                BrowserNativeExtensionManagerWindow.focusInstalled(registry.entries[0], from: f.windows[n], profileID: profile)
+                check(owner.model.query.isEmpty && owner.model.cancelRemoval(),
+                      "An installed listing cannot dismiss or retarget an active removal confirmation")
+            }
+        }
+        for change in ["listing", "profile", "window", "manager"] {
+            run { f in
+                let n = f.addWindow(), store = f.stores[n]
+                f.managerEnabled = true; f.listing = listing
+                _ = f.requests.reviewListing(listing, store: store); f.flush()
+                switch change {
+                case "listing": f.listing = try! ExtensionStoreLocation(String(repeating: "b", count: 32))
+                case "profile": store.session.spaces[store.spaceIndex].profileID = UUID()
+                case "window": NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: f.windows[n])
+                default: f.managerValid = false
+                }
+                f.reply(); f.flush()
+                check(f.managerOpens == 0 && f.reviews.isEmpty,
+                      "Changing the \(change) while checking a listing prevents stale management and installation")
+            }
         }
         run { f in
             let n = f.addWindow()

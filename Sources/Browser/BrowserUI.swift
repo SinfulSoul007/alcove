@@ -325,9 +325,13 @@ struct BrowserUI: View {
         sidebarDock == .pinned
     }
     private func requestSidebarMove(pinned: Bool, animated: Bool, width: Double) {
-        let wasWaiting = hideReadiness.heldWidth != nil
         hideReadiness.cancel()
-        if pinned && wasWaiting { return }
+        // An undo can arrive during loading or while WebKit prepares the
+        // first frame. In either case the page is still at its pinned width.
+        if pinned && reservesSidebar {
+            viewportTransition.cancel()
+            return
+        }
         if !pinned && sidebarDock == .pinned {
             // Keep the original viewport and the undo control together until
             // the newly exposed area can be drawn. Never block the UI thread.
@@ -388,7 +392,7 @@ struct BrowserUI: View {
             let width = SidebarSizing.width(saved: hideReadiness.heldWidth ?? resizeReadiness.heldWidth ?? requestedWidth, windowWidth: geometry.size.width)
             let managerShown = store.presentedPanel == .spaces
             let managerWidth = max(0,min(geometry.size.width - 16,min(900,max(520,geometry.size.width * 0.62))))
-            let pendingHide = hideReadiness.heldWidth != nil
+            let pendingHide = !store.sidebarVisible && reservesSidebar
             // The pinned page leaves a gutter. Keep the floating panel's
             // hit area inside its edge so clicks beside it reach the site.
             let resizeGutter = reservesSidebar ? pagePadding : 0
@@ -405,7 +409,10 @@ struct BrowserUI: View {
                     .modifier(SidebarPageMotion(animatableData: sidebarDock.pageProgress))
                     .padding(pagePadding)
                 if !compact {
-                    BrowserNavigationBar(store: store, width: geometry.size.width, leadingEdge: chrome.leadingEdge)
+                    // Move the toolbar and its one native extension anchor
+                    // together when the page actually gains or loses space.
+                    BrowserNavigationBar(store: store, width: geometry.size.width, leadingEdge: chrome.leadingEdge,
+                                         visible: !reservesSidebar)
                         .frame(height: reservesSidebar ? 0 : chrome.height).clipped()
                         .background { theme.surface }
                         .background(NativeChromeReader(chrome: chrome))
@@ -416,7 +423,7 @@ struct BrowserUI: View {
                         .animation(nil, value: reservesSidebar)
                     BrowserSidebar(store: store, chrome: chrome, reveal: reveal, width: width, windowHeight: geometry.size.height,
                                    motion: motion, interactionBlocked: sidebarInteractionBlocked, resizing: resize.temporaryWidth != nil,
-                                   pendingHide: pendingHide)
+                                   pendingHide: pendingHide, showsExtensionControls: reservesSidebar)
                         .frame(width: width, alignment: .leading)
                         .background { theme.surface }
                         .background(SidebarTracking(controller: reveal, region: .panel, enabled: floatingAllowed && shown))
@@ -574,7 +581,7 @@ struct BrowserUI: View {
                 let action = ExtensionMarketplaceAction(listing: listing, records: store.extensionRecords(profileID: profile))
                 marketplaceBar(action.title) { store.requestExtensionMarketplaceReview(listing, from: web) }
             } else if let listing = store.chromiumMarketplaceListing {
-                marketplaceBar("Review Extension…") { store.requestChromiumMarketplaceReview(listing) }
+                marketplaceBar("View in Alcove…") { store.requestChromiumMarketplaceReview(listing) }
             }
             if store.findVisible { FindBar(store: store) }
             if let progress = store.primaryLoadingProgress { ProgressView(value: progress).progressViewStyle(.linear).tint(.purple).frame(height: 2) }

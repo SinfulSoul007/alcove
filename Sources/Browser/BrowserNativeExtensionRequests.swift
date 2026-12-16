@@ -21,14 +21,17 @@ import BrowserCore
     let sidePanel:(@MainActor(String,Bool?)->Bool)?
     typealias Review = (listing: ExtensionStoreLocation, action: @MainActor () -> Void)
     let listingReview: @MainActor (EngineExtensionCatalog) -> Review?
+    let installedListingIsCurrent: @MainActor (ExtensionStoreLocation) -> Bool
     init(isCurrent:@escaping Current,cacheCurrent:@escaping Current,observe:@escaping @MainActor(@escaping CurrentChange)->Cancel,
          catalog:@escaping @MainActor(@escaping Current,@escaping Completion)->Cancel,
          states:@escaping @MainActor([String],@escaping Current)->[String:EngineExtensionActionState]?,
          execute:@escaping @MainActor(String,@escaping Current)->String?,
          create:@escaping @MainActor(String,String,@escaping Current,@escaping Current,@escaping CurrentChange)->BrowserNativeExtensionHostedView?,
          sidePanel:(@MainActor(String,Bool?)->Bool)?=nil,
-         listingReview: @escaping @MainActor (EngineExtensionCatalog) -> Review? = { _ in nil }) {
+         listingReview: @escaping @MainActor (EngineExtensionCatalog) -> Review? = { _ in nil },
+         installedListingIsCurrent: @escaping @MainActor (ExtensionStoreLocation) -> Bool = { _ in false }) {
         self.listingReview = listingReview
+        self.installedListingIsCurrent = installedListingIsCurrent
         self.isCurrent=isCurrent;self.cacheCurrent=cacheCurrent;self.observe=observe;self.catalog=catalog;self.states=states;self.execute=execute;self.create=create;self.sidePanel=sidePanel
     }
 }
@@ -54,7 +57,7 @@ import BrowserCore
     }
     private enum Request {
         case menu, popup(String, ContinuousClock.Instant), shortcut(String, ContinuousClock.Instant)
-        case review(ExtensionStoreLocation, ContinuousClock.Instant)
+        case review(ExtensionStoreLocation, UUID, ContinuousClock.Instant)
     }
     @MainActor private final class Entry {
         let source:BrowserNativeExtensionSource,request:Request
@@ -74,7 +77,7 @@ import BrowserCore
         var menu:NSMenu?,session:EngineExtensionViewSession<BrowserNativeExtensionHostedView>?
         init(source:BrowserNativeExtensionSource,request:Request,manager:BrowserNativeExtensionManagerAction?){self.source=source;self.request=request;self.manager=manager
             switch request {
-            case .popup(_,let started),.shortcut(_,let started),.review(_,let started):
+            case .popup(_,let started),.shortcut(_,let started),.review(_,_,let started):
                 deadline=EngineExtensionPopupDeadline(startedAt:started)
             case .menu:break
             }
@@ -150,7 +153,7 @@ import BrowserCore
               let anchor = anchor(for: store), let window = anchor.window, isForeground(window),
               window.attachedSheet == nil, let captured = source(store, anchor),
               captured.anchor === anchor, captured.window === window, captured.store === store else { return false }
-        return enqueue(source: captured, request: .review(listing, now()))
+        return enqueue(source: captured, request: .review(listing, store.activeProfileID, now()))
     }
     func open(from anchor:NSView,store:BrowserStore){
         guard !stopped,!isDelivering(),self.anchor(for:store) === anchor,let window=anchor.window else{return}
@@ -210,8 +213,13 @@ import BrowserCore
     }
     /// Stop watching only after the last live foreground check and immediately
     /// before the native action. Its own popup may subsequently take key focus.
-    private func actionHandoff(_ entry:Entry)->Bool {
-        guard foreground(entry) else{return false}
+    private func actionHandoff(_ entry:Entry, installedListing: ExtensionStoreLocation? = nil)->Bool {
+        if let installedListing {
+            guard current(entry), entry.target?.installedListingIsCurrent(installedListing) == true,
+                  buttonCurrent(entry, foreground: true) else { return false }
+        } else {
+            guard foreground(entry) else{return false}
+        }
         Self.finishDepartureWatch(entry)
         return cached(entry) && (entry.target?.cacheCurrent() ?? false) && cached(entry)
     }
@@ -319,12 +327,22 @@ import BrowserCore
                 guard let self,let entry else{return false};return self.current(entry)
             },perform:{[weak self,weak entry] id in guard let self,let entry else{return};self.perform(id,entry:entry)},manage:managerAction(entry),managerIsCurrent:{[weak self,weak entry] in guard let self,let entry else{return false};return self.managerCurrent(entry)},reviewListing:review)
             present(menu,entry:entry)
-        case .review(let expected, _):
+        case .review(let expected, let profile, _):
             defer { invalidate(entry) }
-            if catalog.entries.contains(where: { $0.id == expected.id }) {
-                if foreground(entry) {
-                    entry.source.store?.message = "Already installed. Open Manage Extensions to change its settings."
+            guard let store = entry.source.store, store.activeProfileID == profile else { return }
+            if let installed = catalog.entries.first(where: { $0.id == expected.id }) {
+                // Disabled and policy-managed extensions are installed too.
+                // Never fall through to the package installer for these IDs.
+                guard let anchor = entry.source.anchor, let window = entry.source.window else { return }
+                let manager = managerSource?(store, anchor)
+                guard actionHandoff(entry, installedListing: expected), store.activeProfileID == profile else { return }
+                guard manager?.invoke() == true else {
+                    if buttonCurrent(entry, foreground: true) {
+                        store.message = "Couldn’t open Manage Extensions for this profile."
+                    }
+                    return
                 }
+                BrowserNativeExtensionManagerWindow.focusInstalled(installed, from: window, profileID: profile)
                 return
             }
             guard let review = entry.target?.listingReview(catalog), review.listing == expected,

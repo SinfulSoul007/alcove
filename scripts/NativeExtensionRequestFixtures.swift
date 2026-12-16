@@ -14,6 +14,7 @@ import BrowserCore
     var onNativeCheck:(@MainActor()->Void)?,onCreate:(@MainActor()->Void)?
     var sourceAvailable=true,canResolve=true,valid=true,actionEnabled=true,hasActionState=true,statesAvailable=true
     var managerOpens=0,managerValid=true,managerEnabled=false,managerProfiles:[UUID]=[]
+    var onManagerOpen: (@MainActor () -> Void)?
     var popup:String,foreground=true,outcome="popup",delivering=false
     var instant=ContinuousClock.now
     var onPrepareExecute:(@MainActor()->Void)?,onExecute:(@MainActor()->Void)?
@@ -33,7 +34,11 @@ import BrowserCore
         managerSource:{[weak self] store,_ in
             guard let self,self.managerEnabled else{return nil}
             let profile=store.activeProfileID
-            return BrowserNativeExtensionManagerAction(isCurrent:{[weak self] in self?.managerValid==true},perform:{[weak self] in guard let self,self.managerValid else{return false};self.managerOpens+=1;self.managerProfiles.append(profile);return true})
+            return BrowserNativeExtensionManagerAction(isCurrent:{[weak self] in self?.managerValid==true},perform:{[weak self] in
+                guard let self, self.managerValid else { return false }
+                self.managerOpens += 1; self.managerProfiles.append(profile); self.onManagerOpen?()
+                return true
+            })
         },
         schedule:{[weak self] in self?.queue.append($0)},startTimeout:{_,_ in {}},now:{[weak self] in self?.instant ?? .now},isForeground:{[weak self] _ in self?.events.append("foreground");return self?.foreground==true},
         present:{[weak self] menu,_ in self?.events.append("menu");self?.menus.append(menu)})
@@ -64,7 +69,7 @@ import BrowserCore
         },listingReview:{ [weak self] catalog in
             guard let self, let listing = self.listing else { return nil }
             return (listing, { [weak self] in self?.reviews.append(listing) })
-        })
+        }, installedListingIsCurrent: { [weak self] expected in self?.listing == expected })
         sources[ObjectIdentifier(store)]=BrowserNativeExtensionSource(window:window,anchor:anchor,store:store,locate:{[weak self] in self?.canResolve==true ? authority:nil},cacheCurrent:{[weak self] in self?.valid==true})
         shortcutSources[ObjectIdentifier(store)]=BrowserNativeExtensionSource(window:window,anchor:shortcutAnchor,store:store,locate:{[weak self] in self?.canResolve==true ? authority:nil},cacheCurrent:{[weak self] in self?.valid==true})
         store.nativeExtensionControls=requests;requests.register(anchor:anchor,store:store);requests.registerShortcut(anchor:shortcutAnchor,store:store);return n
@@ -73,12 +78,19 @@ import BrowserCore
     func shortcut(_ n:Int,id:String?=nil)->Bool {requests.receiveShortcut(["extensionId":id ?? self.id],page:pages[n])}
     func open(_ n:Int){requests.open(from:anchors[n],store:stores[n])}
     func flush(){var budget=0;while !queue.isEmpty{queue.removeFirst()();budget+=1;precondition(budget<500)}}
-    func reply(_ index:Int=0,enabled:Bool=true,blocked:Bool=false,include:Bool=true){
+    func catalog(enabled:Bool=true,blocked:Bool=false,include:Bool=true,duplicateName:Bool=false) -> EngineExtensionCatalog {
         let row:[String:Any]=["id":id,"name":"Owned action","version":"1","description":"","state":"enabled","location":"internal","enabled":enabled,
             "incognito":false,"fileAccess":false,"userScriptsAvailable":false,"userScripts":false,"pinned":false,"mayModify":true,"blockedByPolicy":blocked,
             "permissions":[],"sites":[],"errors":[],"siteAccess":NSNull(),"optionsUrl":NSNull(),"homepageUrl":NSNull(),"path":NSNull()]
-        let catalog=try! EngineExtensionCatalog(data:JSONSerialization.data(withJSONObject:["extensions":include ? [row]:[]]))
-        waits[index].1(.success(catalog))
+        var rows = include ? [row] : []
+        if duplicateName {
+            var other = row; other["id"] = String(repeating:"b",count:32)
+            rows.insert(other, at: 0)
+        }
+        return try! EngineExtensionCatalog(data:JSONSerialization.data(withJSONObject:["extensions":rows]))
+    }
+    func reply(_ index:Int=0,enabled:Bool=true,blocked:Bool=false,include:Bool=true){
+        waits[index].1(.success(catalog(enabled: enabled, blocked: blocked, include: include)))
     }
     func cleanup(){requests.stop();flush();for window in windows{window.close()};for store in stores{store.shutdown()};try? FileManager.default.removeItem(at:root)}
 }

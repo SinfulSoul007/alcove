@@ -26,6 +26,84 @@ struct SidebarFavoriteGrid {
     }
 }
 
+/// Keep keyboard focus on the same control as a floating panel docks.
+private struct SidebarDockButton: NSViewRepresentable {
+    let store: BrowserStore
+    let reveal: SidebarRevealController
+    let pinned: Bool
+    let pendingHide: Bool
+    let enabled: Bool
+    let ink: Color
+
+    final class Control: NSButton {
+        weak var store: BrowserStore?
+        weak var reveal: SidebarRevealController?
+        var pinsSidebar = false
+        private var acceptsAction = false
+
+        func updateAvailability(_ enabled: Bool) {
+            acceptsAction = enabled
+            guard !enabled, window?.firstResponder === self else {
+                if isEnabled != enabled { isEnabled = enabled }
+                return
+            }
+            // Disabling a focused NSButton makes AppKit walk the key view loop.
+            // Wait until the SwiftUI layout that hid the panel has completed.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.acceptsAction else { return }
+                if let window = self.window, window.firstResponder === self { window.makeFirstResponder(nil) }
+                if !self.acceptsAction { self.isEnabled = false }
+            }
+        }
+
+        @objc func activate() {
+            guard acceptsAction, isEnabled, let store, store.sidebarVisible != pinsSidebar else { return }
+            if !pinsSidebar, let window, window.firstResponder === self { window.makeFirstResponder(nil) }
+            store.sidebarVisible = pinsSidebar
+        }
+        override func becomeFirstResponder() -> Bool {
+            let accepted = super.becomeFirstResponder()
+            if accepted { reveal?.setKeyboardFocus(true, source: self) }
+            return accepted
+        }
+        override func resignFirstResponder() -> Bool {
+            let accepted = super.resignFirstResponder()
+            if accepted { reveal?.setKeyboardFocus(false, source: self) }
+            return accepted
+        }
+    }
+
+    func makeNSView(context: Context) -> Control {
+        let button = Control()
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.symbolConfiguration = .init(pointSize: 12, weight: .medium)
+        button.target = button
+        button.action = #selector(Control.activate)
+        return button
+    }
+
+    func updateNSView(_ button: Control, context: Context) {
+        button.store = store
+        button.reveal = reveal
+        button.pinsSidebar = !pinned
+        button.updateAvailability(enabled)
+        button.contentTintColor = NSColor(ink)
+        let title = pendingHide ? "Cancel Hiding Sidebar" : (pinned ? "Hide Sidebar" : "Pin Sidebar")
+        if button.toolTip != title {
+            let icon = pendingHide ? "arrow.uturn.backward" : (pinned ? "sidebar.left" : "pin")
+            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: title)
+            button.setAccessibilityLabel(title)
+            button.toolTip = title
+        }
+    }
+
+    static func dismantleNSView(_ button: Control, coordinator: ()) {
+        button.reveal?.setKeyboardFocus(false, source: button)
+        button.store = nil
+    }
+}
+
 /// The complete sidebar keeps its native tracking and chrome models owned by
 /// BrowserUI, while its layout has a separate SwiftUI dependency boundary.
 struct BrowserSidebar: View {
@@ -40,10 +118,12 @@ struct BrowserSidebar: View {
     let interactionBlocked: Bool
     let resizing: Bool
     let pendingHide: Bool
+    let showsExtensionControls: Bool
     init(store: BrowserStore, chrome: NativeWindowChrome, reveal: SidebarRevealController,
          width: Double, windowHeight: Double, motion: Animation?, interactionBlocked: Bool, resizing: Bool,
-         pendingHide: Bool = false) {
+         pendingHide: Bool = false, showsExtensionControls: Bool? = nil) {
         self.pendingHide = pendingHide
+        self.showsExtensionControls = showsExtensionControls ?? (store.sidebarVisible || pendingHide)
         self.store = store; self.chrome = chrome; self.reveal = reveal
         self.width = width; self.windowHeight = windowHeight; self.motion = motion
         self.interactionBlocked = interactionBlocked; self.resizing = resizing
@@ -110,22 +190,21 @@ struct BrowserSidebar: View {
             .frame(width: extensionsWidth, height: 26)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: chromeSpacing) {
-                if pendingHide {
-                    mini("arrow.uturn.backward", "Cancel Hiding Sidebar") { store.sidebarVisible = true }
-                } else {
-                    mini("sidebar.left", "Hide Sidebar") { store.sidebarVisible = false }
-                }
+                SidebarDockButton(store: store, reveal: reveal, pinned: store.sidebarVisible, pendingHide: pendingHide,
+                                  enabled: !interactionBlocked && (store.sidebarVisible || reveal.revealed || pendingHide),
+                                  ink: theme.ink)
+                    .frame(width: 20, height: 24).opacity(0.65)
                 mini("arrow.left", "Back") { store.primaryPageBackend?.navigate(.back) }.disabled(navigation?.canGoBack != true)
                 mini("arrow.right", "Forward") { store.primaryPageBackend?.navigate(.forward) }.disabled(navigation?.canGoForward != true)
                 mini(navigation?.isLoading == true ? "xmark" : "arrow.clockwise", "Reload / Stop") { store.primaryPageBackend?.navigate(.reloadOrStop) }
-                if extensionsInTitlebar && (store.sidebarVisible || pendingHide) { extensions }
+                if extensionsInTitlebar && showsExtensionControls { extensions }
             }.padding(.leading, chromeLeading).padding(.trailing, chromeTrailing)
                 .frame(maxWidth: .infinity, alignment: .leading).frame(height: chrome.height)
                 .background(NativeChromeReader(chrome: chrome))
             HStack(spacing: extensionsInTitlebar ? 8 : 4) {
                 BrowserAddressControl(store: store, inTitlebar: false, compactInsets: !extensionsInTitlebar)
                 ReaderControl(store: store, web: store.primaryPeekView ?? store.currentView)
-                if !extensionsInTitlebar && (store.sidebarVisible || pendingHide) { extensions }
+                if !extensionsInTitlebar && showsExtensionControls { extensions }
             }.padding(.horizontal, 8).padding(.bottom, 8)
             VStack(alignment: .leading, spacing: 0) {
                 if !favorites.isEmpty {
@@ -306,6 +385,6 @@ struct BrowserSidebar: View {
         Button(action: action) {
             Image(systemName: icon).font(.system(size: 12, weight: .medium))
                 .frame(width: 20, height: 24).contentShape(Rectangle())
-        }.buttonStyle(.plain).opacity(0.65).help(help)
+        }.buttonStyle(.plain).opacity(0.65).help(help).accessibilityLabel(help)
     }
 }
