@@ -191,11 +191,50 @@ import BrowserCore
             check(installs == 1 && f.model.section == .installed && f.model.filteredEntries.map(\.id) == [unpackedID],
                   "Original uBlock opens its local registry row without reinstalling or selecting a namesake")
             f.model.section = .discover
+            f.model.category = .reading
+            f.model.storeInput = "https://chromewebstore.google.com/detail/ublock-origin/" + id + "?hl=en#reviews"
+            f.model.browseStore(f.model.storeInput)
+            check(f.model.section == .installed && f.model.filteredEntries.map(\.id) == [unpackedID] &&
+                  f.destinations.isEmpty && installs == 1,
+                  "Submitting the original Store URL manages the verified unpacked release instead of a Store-ID namesake")
+            f.model.section = .discover
             f.catalog = try! EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [namesake]]))
             f.model.refresh(); f.flush()
             f.model.manageOriginalUBlock(installed)
             check(f.model.installedOriginalUBlock == nil && f.model.section == .discover && installs == 1,
                   "A stale Manage button cannot install a package or focus a different extension after removal")
+        }
+        do {
+            let f = Fixture()
+            var reviews: [ObjectIdentifier] = [], storeReviews = 0
+            f.actions.installOriginalUBlock = { owner, _ in reviews.append(ObjectIdentifier(owner)); return {} }
+            f.actions.reviewStore = { _, _, _ in storeReviews += 1; return {} }
+            f.start()
+            let manager = BrowserNativeExtensionManagerWindow(model: f.model, sourceWindow: window, closed: {})
+            defer { manager.close() }
+            let owner = ObjectIdentifier(manager.window!)
+            let link = "https://chromewebstore.google.com/detail/ublock-origin/" + id + "?src=share#reviews"
+            for input in [id, link] {
+                f.model.storeInput = input
+                check(reviews.isEmpty && f.destinations.isEmpty, "Typing an exact original uBlock listing never starts a download")
+                f.model.browseStore(input)
+                f.model.browseStore(input)
+                check(reviews == [owner] && f.model.busy && storeReviews == 0 && f.destinations.isEmpty,
+                      "Submitting original uBlock starts only its dedicated review in the owning manager")
+                _ = f.model.cancelInstallation()
+                reviews.removeAll()
+            }
+            f.model.storeInput = "uBlock Origin Lite"
+            f.model.browseStore(id)
+            check(reviews.isEmpty && f.destinations.isEmpty, "A stale original listing cannot act on an edited search")
+            f.model.browseStore(f.model.storeInput)
+            check(f.destinations.map { $0.url.absoluteString } == ["https://chromewebstore.google.com/search/uBlock%20Origin%20Lite"] &&
+                  reviews.isEmpty, "An ordinary Lite search keeps the Chrome Web Store route")
+            f.model.storeInput = id
+            f.valid = false
+            f.model.browseStore(id)
+            check(reviews.isEmpty && storeReviews == 0 && f.destinations.count == 1,
+                  "A revoked owner cannot submit the original release for review")
         }
         do {
             let f = Fixture()
@@ -247,8 +286,21 @@ import BrowserCore
             check(requested == [pasted.id, lite.id] && f.model.busy && f.destinations.isEmpty &&
                   f.windows == Array(repeating: ObjectIdentifier(window), count: 2),
                   "Add to Alcove reviews the visible Lite suggestion once in its original window without store navigation")
+            f.model.category = .reading
+            check(f.model.category == .privacy && choice.isVisible(in: f.model.storeInput, category: f.model.category),
+                  "A category change cannot hide a suggestion awaiting review")
+            f.model.storeInput = ""
+            f.model.category = nil
+            check(f.model.storeInput == "ublock" && f.model.category == .privacy,
+                  "A queued Show All action cannot reset the search during a download")
             check(f.model.cancelInstallation() && f.cancels == 2 && f.model.storeInput == "ublock" && f.model.category == .privacy,
                   "Cancelling a suggested extension review preserves the search and filter")
+            f.model.category = .reading
+            f.model.storeInput = "Dark Reader"
+            check(f.model.category == .reading && f.model.storeInput == "Dark Reader",
+                  "The search and category are editable again after cancellation")
+            f.model.category = .privacy
+            f.model.storeInput = "ublock"
             f.valid = false
             f.model.reviewSelection(choice, from: window)
             f.model.storeInput = pasted.id

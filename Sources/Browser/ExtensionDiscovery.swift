@@ -30,10 +30,11 @@ struct ExtensionDiscoveryControls: View {
     @Binding var category: EngineExtensionSuggestion.Category?
     let busy: Bool
     let browse: (String) -> Void
+    var originalListing = false
     @FocusState private var editing: Bool
 
     var body: some View {
-        let direct = EngineExtensionSuggestion.directListing(storeInput)
+        let showingListing = originalListing || EngineExtensionSuggestion.directListing(storeInput) != nil
         HStack {
             TextField("Search extensions or paste a store link or ID", text: $storeInput)
                 .textFieldStyle(.roundedBorder)
@@ -47,19 +48,19 @@ struct ExtensionDiscoveryControls: View {
                 } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                     .buttonStyle(.plain).accessibilityLabel("Clear extension search").help("Clear search")
             }
-            if direct == nil {
+            if !showingListing {
                 Button(storeInput.isEmpty ? "Browse Store" : "Search Store", systemImage: "storefront") {
                     browse(storeInput)
                 }
             }
         }.disabled(busy)
-        if direct == nil {
+        if !showingListing {
             Picker("Suggestions", selection: $category) {
                 Text("All").tag(nil as EngineExtensionSuggestion.Category?)
                 ForEach(EngineExtensionSuggestion.Category.allCases, id: \.self) { value in
                     Text(value.rawValue).tag(Optional(value))
                 }
-            }.labelsHidden().pickerStyle(.segmented)
+            }.labelsHidden().pickerStyle(.segmented).disabled(busy)
         }
     }
 }

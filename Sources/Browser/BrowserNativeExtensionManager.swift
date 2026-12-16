@@ -58,10 +58,20 @@ enum NativeExtensionInstallStatus: Equatable {
     private final class Confirmation {var cancel:Cancel?}
     private final class Installation {let id=UUID();var cancel:Cancel?}
     let profileID:UUID,profileName:String
-    @Published var category: EngineExtensionSuggestion.Category?
-    @Published var storeInput = "" {
-        didSet {
-            if !busy && oldValue != storeInput { installationError = nil }
+    // A queued picker or reset action must not hide the card whose download
+    // is awaiting review. The installer also rechecks visibility at consent.
+    @Published private var selectedCategory: EngineExtensionSuggestion.Category?
+    @Published private var searchText = ""
+    var category: EngineExtensionSuggestion.Category? {
+        get { selectedCategory }
+        set { if !busy && !isClosed { selectedCategory = newValue } }
+    }
+    var storeInput: String {
+        get { searchText }
+        set {
+            guard !busy, !isClosed, newValue != searchText else { return }
+            searchText = newValue
+            installationError = nil
         }
     }
     @Published var query="" {
@@ -79,6 +89,7 @@ enum NativeExtensionInstallStatus: Equatable {
     private var session:(any BrowserNativeExtensionManaging)?
     private var confirmation:Confirmation?
     private var installation:Installation?,latestInstallationID:UUID?
+    fileprivate weak var managerWindow: NSWindow?
     private let installationActions:BrowserNativeExtensionInstallationActions?
     private let optionsPageAction:(@MainActor(URL)->Bool)?
     init(profileID:UUID,profileName:String,installationActions:BrowserNativeExtensionInstallationActions?=nil,
@@ -108,6 +119,18 @@ enum NativeExtensionInstallStatus: Equatable {
         guard let actions = installationActions, !isClosed, !busy else { return }
         guard let destination = EngineExtensionInstallationDestination(storeInput: input) else {
             installationError = .engine("Enter an extension name, a Chrome Web Store listing link or a 32-letter extension ID.")
+            return
+        }
+        // The Store ID identifies the user's request. Only the pinned release
+        // in this profile's own installation directory identifies the local row.
+        if case .listing(let listing) = destination, hasOriginalUBlockInstallationAction,
+           EngineExtensionStoreListing.isOriginalUBlock(listing) {
+            guard section == .discover, input == storeInput, error == nil, catalog != nil else { return }
+            if let installed = installedOriginalUBlock {
+                manageOriginalUBlock(installed)
+            } else if let window = managerWindow, window.attachedSheet == nil {
+                installOriginalUBlock(from: window)
+            }
             return
         }
         // Resolve by ID again on submission. Even disabled or policy-blocked
@@ -152,6 +175,11 @@ enum NativeExtensionInstallStatus: Equatable {
         beginInstallation(from:window,choose:choose)
     }
     var hasOriginalUBlockInstallationAction:Bool{installationActions?.installOriginalUBlock != nil}
+    var isOriginalUBlockListing: Bool {
+        guard hasOriginalUBlockInstallationAction,
+              case let .listing(listing) = EngineExtensionInstallationDestination(storeInput: storeInput) else { return false }
+        return EngineExtensionStoreListing.isOriginalUBlock(listing)
+    }
     var installedOriginalUBlock: EngineExtensionCatalogEntry? {
         guard !isClosed, let catalog, let directory = installationActions?.originalUBlockProfileDirectory else { return nil }
         return EngineOriginalUBlockRelease.installedEntry(in: catalog, profileID: profileID, profileDirectory: directory)
@@ -339,6 +367,7 @@ enum NativeExtensionInstallStatus: Equatable {
         super.init(window:window)
         window.title="Extensions · "+model.profileName+" · Alcove";window.minSize=NSSize(width:560,height:400);window.isReleasedWhenClosed=false
         window.delegate=self;Self.registry[ObjectIdentifier(window)]=Weak(self)
+        model.managerWindow = window
         window.contentView = NSHostingView(rootView: NativeExtensionManagerView(
             model: model,
             remove: { [weak self] id in self?.remove(id) },
@@ -473,7 +502,8 @@ private struct NativeExtensionManagerView:View {
 
     @ViewBuilder private var discovery: some View {
         let suggestions = EngineExtensionSuggestion.matching(model.storeInput, category: model.category)
-        ExtensionDiscoveryControls(storeInput: $model.storeInput, category: $model.category, busy: model.busy, browse: model.browseStore)
+        ExtensionDiscoveryControls(storeInput: $model.storeInput, category: $model.category, busy: model.busy,
+                                   browse: model.browseStore, originalListing: model.isOriginalUBlockListing)
         if let listing = EngineExtensionSuggestion.directListing(model.storeInput) {
             let installed = model.catalog?.entries.first { $0.id == listing.id }
             ScrollView {
@@ -486,9 +516,10 @@ private struct NativeExtensionManagerView:View {
             VStack(spacing: 8) {
                 Text("No matching suggestions").font(.headline)
                 Button("Show All Suggestions") { model.storeInput = ""; model.category = nil }
+                    .disabled(model.busy)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            storeInstructions
+            if !model.isOriginalUBlockListing { storeInstructions }
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
                     if showOriginalResult { originalResult }
