@@ -121,7 +121,7 @@ extension AppDelegate {
                         }
                     }
                 })
-                window = try primaryWindows.createWindow(store: store, updates: updates, callbacks: callbacks)
+                window = try primaryWindows.createWindow(store: store, updates: store.updateController(using: updates), callbacks: callbacks)
                 guard registration.window === window, windows[window] === store,
                       primaryWindows.owns(window, store: store) else { throw BrowserPrimaryWindowError.registration }
             } else {
@@ -156,7 +156,7 @@ extension AppDelegate {
         window.minSize = minimum
         if let contentSize { window.setContentSize(contentSize) }
         let browser = configure(window, BrowserUI(store: store))
-        let hosting = NSHostingView(rootView: browser.environmentObject(updates)
+        let hosting = NSHostingView(rootView: browser.environmentObject(store.updateController(using: updates))
             .frame(minWidth: minimum.width, minHeight: minimum.height))
         hosting.safeAreaRegions = []; hosting.sizingOptions = [.minSize]; window.contentView = hosting
         return window

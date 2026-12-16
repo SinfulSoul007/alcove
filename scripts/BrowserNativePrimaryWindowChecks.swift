@@ -58,12 +58,13 @@ private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTi
 @MainActor final class PrimaryFixtureProvider: BrowserPrimaryWindowProviding {
     @MainActor final class Entry {
         let window: NSWindow, store: BrowserStore, content: NSView, foreign: NSView
+        let updates: UpdateController
         let delegate = PrimaryFixtureWindowDelegate()
         let callbacks: BrowserPrimaryWindowCallbacks
         var observations: [NSObjectProtocol] = []
         var closed = false, cancelClose = false, closeWasInDelivery = false, presentationReady = false
-        init(window: NSWindow, store: BrowserStore, callbacks: BrowserPrimaryWindowCallbacks) {
-            self.window = window; self.store = store; self.callbacks = callbacks
+        init(window: NSWindow, store: BrowserStore, updates: UpdateController, callbacks: BrowserPrimaryWindowCallbacks) {
+            self.window = window; self.store = store; self.updates = updates; self.callbacks = callbacks
             content = NSView(frame: window.contentView!.bounds)
             foreign = NSView(frame: NSRect(x: 3, y: 3, width: 24, height: 24))
             content.addSubview(foreign); window.contentView = content; window.delegate = delegate
@@ -85,7 +86,7 @@ private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTi
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 640),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let entry = Entry(window: window, store: store, callbacks: callbacks)
+        let entry = Entry(window: window, store: store, updates: updates, callbacks: callbacks)
         entries[window] = entry; history.append(entry)
         let events: [(Notification.Name, BrowserPrimaryWindowEvent)] = [
             (NSWindow.didBecomeKeyNotification, .becameKey), (NSWindow.didResignKeyNotification, .resignedKey),
@@ -161,6 +162,25 @@ private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTi
         }
     }
     do {
+        let create = creator("private-updates")
+        let first = create(true, .chromium), second = create(true, .chromium)
+        defer { first.shutdown(); second.shutdown() }
+        var requests = 0
+        let shared = UpdateController(installedTag: "v0.25.0", trustedSigningKey: Curve25519.Signing.PrivateKey().publicKey,
+                                      product: .chromiumPreview, transport: { _ in
+            requests += 1
+            return (Data("[]".utf8), HTTPURLResponse(url: UpdateCatalog.apiURL, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        })
+        let target = first.updateController(using: shared)
+        let other = second.updateController(using: shared)
+        first.preferences.updateChannel = UpdateChannel.stable.rawValue
+        first.showUpdates(using: shared)
+        let checked = await wait { target.result == .upToDate }
+        check(checked && first.updatesVisible && target.checkedChannel == .stable && requests == 1 &&
+              shared.checkedChannel == nil && other.checkedChannel == nil && !second.updatesVisible,
+              "A private update command checks only its own panel and channel")
+    }
+    do {
         let provider = PrimaryFixtureProvider()
         let app = AppDelegate(primaryWindows: provider, makeStore: creator("role"))
         defer { app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification)); provider.closeAll() }
@@ -169,6 +189,10 @@ private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTi
               let privateEntry = provider.history.first(where: { $0.store.isPrivate }) else { throw PrimaryFixtureError.missingWindow }
         check(app.pageEngine == .chromium && provider.history.count == 2 && provider.history.allSatisfy { $0.store.pageEngine == .chromium },
               "New normal and private primary stores inherit one immutable application engine")
+        check(normal.updates === app.updates && privateEntry.updates !== normal.updates &&
+              privateEntry.updates === privateEntry.store.updateController(using: app.updates) &&
+              privateEntry.updates.product == app.updates.product && privateEntry.updates.updatesEnabled == app.updates.updatesEnabled,
+              "The native private window mounts its own updater with the same product and eligibility")
         check(provider.history.allSatisfy { $0.store.views.isEmpty && $0.store.namedDataStores.isEmpty && $0.store.privateDataStore == nil && $0.store.privateUserContentController == nil && $0.store.extensionHosting == nil },
               "Native primary creation allocates no fallback WK page, storage or controller")
         check(normal.window.delegate === normal.delegate && normal.window.contentView === normal.content && normal.foreign.superview === normal.content,
@@ -234,6 +258,8 @@ private enum PrimaryFixtureError: Error { case requested, missingWindow, focusTi
         app.openWindow(isPrivate: false)
         check(provider.creationCount == 3 && app.windows.count == 2 && app.normalOwner?.leaseCount == 2,
               "Restoration continues after one failed window without leaking unpresented leases")
+        check(provider.history.count == 2 && provider.history.allSatisfy { $0.updates === app.updates },
+              "Restored normal windows share one update offer and download")
         check(app.lastPrimaryWindowError != nil && app.windows.values.allSatisfy { $0.pageEngine == .chromium },
               "Partially successful native restoration retains the failure and exact engine role")
     }

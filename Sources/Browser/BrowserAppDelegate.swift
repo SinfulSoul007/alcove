@@ -1121,8 +1121,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     @objc func checkUpdates() {
         guard updates.updatesEnabled else { return }
-        let store = primaryForActive(); store.updatesVisible = true
-        let channel = UpdateChannel(rawValue: store.preferences.updateChannel ?? "preview") ?? .preview
-        Task { await updates.checkIfIdle(channel: channel) }
+        primaryForActive().showUpdates(using: updates)
     }
 }

@@ -110,6 +110,24 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     var linkReloadRequests: [ObjectIdentifier: LinkReloadRequest] = [:]
     var automaticUpdatesDidChange: (() -> Void)?
     func setAutomaticUpdateChecks(_ enabled: Bool) { preferences.automaticUpdateChecks = enabled; save(); automaticUpdatesDidChange?() }
+    private var privateUpdates: UpdateController?
+    func updateController(using shared: UpdateController) -> UpdateController {
+        guard isPrivate else { return shared }
+        if let privateUpdates { return privateUpdates }
+        let controller = shared.makePrivateController()
+        privateUpdates = controller
+        return controller
+    }
+    func showUpdates(using shared: UpdateController) {
+        guard acceptsNewRuntimeWork, shared.updatesEnabled else { return }
+        let controller = updateController(using: shared)
+        updatesVisible = true
+        Task { [weak self] in
+            guard let self, self.acceptsNewRuntimeWork else { return }
+            let channel = UpdateChannel(rawValue: self.preferences.updateChannel ?? "preview") ?? .preview
+            await controller.checkIfIdle(channel: channel)
+        }
+    }
     var appearance: AppearanceSettings {
         get { (preferences.appearance ?? AppearanceSettings()).normalized }
         set { preferences.appearance = newValue.normalized; save() }
@@ -507,6 +525,8 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
     func shutdown() {
         guard acceptsNewRuntimeWork else { return }
         shutdownStarted = true
+        privateUpdates?.cancelDownload()
+        privateUpdates = nil
         objectWillChange.send()
         detachPageSource()
         miniPlayerController?.invalidate()

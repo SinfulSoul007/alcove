@@ -2,12 +2,12 @@
   "binderStorageTypecheckSHA256": "069ef5a1b93104c3d2881bb77b32568218416e9a42f835f58e12c17f466e64a1",
   "changes": {
     "Sources/Browser/BrowserAppDelegate.swift": {
-      "afterSHA256": "49714f02d102eda8f207522dbacb3f1b45961de27ce9b7953861433cf9b50f0a",
-      "beforeSHA256": "25705fbc2a8111180ba55d5a6e7e03ac53568232783e0a7eb9a6fe785f877693"
+      "afterSHA256": "0f2e76d582a3100c8aa8c6375fb2283b647c089e4d4ddab35e032cb07149e969",
+      "beforeSHA256": "e5a8fbc2e64478a178cec6fae0b21b438d4e3dadd92dccaef2a6a39d67fc5555"
     },
     "Sources/Browser/BrowserStore.swift": {
-      "afterSHA256": "990a33f3510cea9e7f87da6e55813a9e954bf7c92bf5e273512f54098852ec65",
-      "beforeSHA256": "8436f83520a10e3e5b0f6465a244d4f0b75e2fb81bb070677d29832354da5114"
+      "afterSHA256": "6acb7d19aa164250c39aceb89e472f70bdaf8a53d6a09d233666f94f2dca3731",
+      "beforeSHA256": "2616b95adf5c524582666ebfc635e61e0800669cbb042c8fb485912462d1371e"
     },
     "Sources/Browser/ChromiumPrimaryWindows.swift": {
       "afterSHA256": "4806f581c128d519a49c544f192e6e8d6772a61adf6ebbe740f5b90eb497447c",

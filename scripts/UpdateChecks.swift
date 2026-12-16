@@ -135,6 +135,11 @@ struct UpdateChecks {
               !FileManager.default.fileExists(atPath: destination.path),
               "A channel change revokes an open save panel before it can publish a file")
         await signed.check(channel: .stable)
+        let privateUpdates = signed.makePrivateController()
+        await privateUpdates.checkIfIdle(channel: .preview, automaticDefaults: defaults, now: now)
+        check(privateUpdates.checkedChannel == nil && privateUpdates.authenticatedUpdate == nil &&
+              privateUpdates.lastChecked == nil && defaults.object(forKey: attemptKey) == nil,
+              "A private window inherits no offer and cannot consume the automatic check")
         for recheck in [false, true] {
             fixture.prepare(.init())
             let job = signed.downloadInstaller(update, channel: .stable, chooseDestination: choose)
@@ -142,6 +147,13 @@ struct UpdateChecks {
                 if fixture.lastRequest != nil { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
+            await privateUpdates.checkIfIdle(channel: .stable)
+            check(privateUpdates.authenticatedUpdate == update && privateUpdates.download == nil,
+                  "A private manual check authenticates a separate offer with the same signing key")
+            privateUpdates.channelChanged(to: .preview)
+            check(privateUpdates.authenticatedUpdate == nil && signed.authenticatedUpdate == update &&
+                  signed.download == .downloading(0) && signed.checkedChannel == .stable,
+                  "A private channel switch leaves the normal transfer intact")
             await signed.checkIfIdle(channel: .stable, automaticDefaults: defaults, now: now)
             await signed.checkIfIdle(channel: .stable)
             check(signed.download == .downloading(0) && defaults.object(forKey: attemptKey) == nil,
@@ -163,6 +175,11 @@ struct UpdateChecks {
             try await Task.sleep(for: .milliseconds(10))
         }
         guard let oldPanel else { old?.cancel(); throw CocoaError(.fileReadUnknown) }
+        await privateUpdates.checkIfIdle(channel: .preview)
+        privateUpdates.channelChanged(to: .stable)
+        check(privateUpdates.checkedChannel == nil && signed.download == .choosingDestination &&
+              signed.authenticatedUpdate == update && defaults.object(forKey: attemptKey) == nil,
+              "Private checks and channel changes cannot dismiss another window's save panel")
         await signed.checkIfIdle(channel: .preview, automaticDefaults: defaults, now: now)
         await signed.checkIfIdle(channel: .stable)
         check(signed.download == .choosingDestination && signed.checkedChannel == .stable &&
@@ -399,6 +416,10 @@ struct UpdateChecks {
         try await checkDownloads(signed: signedController, catalogOnly: controller, update: signedUpdate,
                                  bytes: verifiedPayload, folder: downloadFixtures, check: check)
         returnedSignature[0] ^= 1
+        let privateController = signedController.makePrivateController()
+        await privateController.checkIfIdle(channel: .stable)
+        check(privateController.offer == nil && privateController.error != nil && signedController.authenticatedUpdate == signedUpdate,
+              "A private check rejects a bad signature without replacing the normal authenticated offer")
         await signedController.check(channel: .stable)
         check(signedController.offer == nil && signedController.authenticatedUpdate == nil && signedController.error != nil,
               "A failed signature clears the previous authenticated offer and never falls back")

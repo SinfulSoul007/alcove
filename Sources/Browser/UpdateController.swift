@@ -51,6 +51,7 @@ final class UpdateController: ObservableObject {
     @Published private(set) var checkedChannel: UpdateChannel?
     private let transport: Transport
     private let signingTrust: SigningTrust
+    private let allowsAutomaticChecks: Bool
     var updatesEnabled: Bool { if case .disabled = signingTrust { return false }; return true }
     let unavailableReason = "This development build has no update channel. Check Releases for newer builds."
 
@@ -89,13 +90,23 @@ final class UpdateController: ObservableObject {
     }
 
     private init(installedTag: String, signingTrust: SigningTrust, product: UpdateProduct,
+                 allowsAutomaticChecks: Bool = true,
                  installerProtocol: URLProtocol.Type? = nil, transport: @escaping Transport) {
         self.installedTag = installedTag
         self.product = product
         self.signingTrust = signingTrust
+        self.allowsAutomaticChecks = allowsAutomaticChecks
         self.transport = transport
         self.installerProtocol = installerProtocol
     }
+
+    /// Share the build's resolved trust and credential-free transport. Each
+    /// private window owns its own offer, file review and transfer lifetime.
+    func makePrivateController() -> UpdateController {
+        UpdateController(installedTag: installedTag, signingTrust: signingTrust, product: product,
+                         allowsAutomaticChecks: false, installerProtocol: installerProtocol, transport: transport)
+    }
+
     convenience init(installedTag: String, trustedSigningKey: Curve25519.Signing.PublicKey? = nil,
                      product: UpdateProduct = .webKit, updatesEnabled: Bool = true,
                      installerProtocol: URLProtocol.Type? = nil,
@@ -129,6 +140,7 @@ final class UpdateController: ObservableObject {
         guard !Task.isCancelled, updatesEnabled, !checking, downloadID == nil,
               installerReview?.outcome != .verifying else { return }
         if let defaults = automaticDefaults {
+            guard allowsAutomaticChecks else { return }
             let key = "lastAutomaticUpdateAttempt"
             guard UpdateCheckSchedule.isDue(lastAttempt: defaults.object(forKey: key) as? Date, now: now) else { return }
             defaults.set(now, forKey: key)

@@ -60,6 +60,10 @@ import BrowserCore
             let buildOnly = try configured(["AlcovePreviewRuntimeQualified": false])
             check(buildOnly.product.rawValue == derivedProduct && !buildOnly.updatesEnabled && buildOnly.result == nil,
                   "The compile-only derived bundle cannot request or show any update")
+            let privateReady = ready.makePrivateController(), privateBuildOnly = buildOnly.makePrivateController()
+            check(privateReady.product.rawValue == derivedProduct && privateReady.updatesEnabled &&
+                  privateBuildOnly.product.rawValue == derivedProduct && !privateBuildOnly.updatesEnabled,
+                  "Private windows preserve the resolved Chromium product and runtime qualification")
             check(try !configured(["AlcovePreviewRuntimeQualified": 1]).updatesEnabled &&
                   !configured(["AlcoveChromiumEngineSource": "other"]).updatesEnabled,
                   "Derived updates require qualified Boolean metadata and an exact engine source format")
