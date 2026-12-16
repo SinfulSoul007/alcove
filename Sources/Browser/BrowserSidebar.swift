@@ -260,10 +260,20 @@ struct BrowserSidebar: View {
                                     .contextMenu { SpaceActionItems(store:store,spaceID:space.id) }
                             }
                         }.frame(minHeight: 26)
-                    }.onChange(of: store.session.selectedSpace) { _, id in
+                    }
+                    // The toolbar buttons also change the available width. On
+                    // first layout or a resize, move only far enough to fit the
+                    // selected icon. Ordinary scrolling leaves the width alone.
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                        guard width > 0 else { return }
+                        withAnimation(nil) { proxy.scrollTo(store.session.selectedSpace) }
+                    }
+                    .onChange(of: store.session.selectedSpace) { _, id in
                         withAnimation(motion) { proxy.scrollTo(id, anchor: .center) }
                     }
-                        .onChange(of:store.session.spaces.map(\.id)) { _,_ in proxy.scrollTo(store.session.selectedSpace,anchor:.center) }
+                    .onChange(of: store.session.spaces.map(\.id)) { _, _ in
+                        proxy.scrollTo(store.session.selectedSpace, anchor: .center)
+                    }
                 }
                 Spacer(minLength: 0)
                 Menu { Button("New Easel") { store.requestNewEasel() }.disabled(!store.canManageSpace(store.space.id)); Button("Capture Page to Easel…") { store.requestPageCapture() }.disabled(!store.canRequestPageCapture); Divider(); Button("Manage Spaces…") { store.showSpacesManager() }; Button("Recently Deleted Spaces") { store.showSpacesManager(deleted:true) }; spaceProfileMenu; Button("New Space…") { store.requestNewSpace() }.disabled(!store.canModifyLocalMetadata || store.profileDataOperationInProgress || (!store.isPrivate && store.profileUnavailable(store.activeProfileID))); Button("Settings…") { store.settingsVisible = true }; Button("Customize…") { store.appearanceVisible = true }.disabled(!store.canModifyLocalMetadata); ForEach(store.session.spaces) { s in Button(s.name) { store.selectSpace(s.id) } } } label: { Image(systemName: "plus").font(.system(size: 15)) }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).accessibilityLabel("Create an Easel, manage Spaces and settings")

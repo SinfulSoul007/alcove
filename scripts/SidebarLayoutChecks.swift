@@ -18,6 +18,100 @@ import CryptoKit
     override var attachedSheet: NSWindow? { fixtureSheet ?? super.attachedSheet }
 }
 
+/// Exercise the actual horizontal scroll view, including its first layout.
+/// No browser page or screen capture is required.
+@MainActor enum SpaceDockChecks {
+    static func run(_ check: (Bool, String) -> Void) async {
+        let store = BrowserStore(isPrivate: true, pageEngine: .chromium)
+        let spaces = (1...15).map { Space(name: "Space \($0)") }
+        var session = store.session
+        session.spaces = spaces
+        session.activateSpace(spaces.last!.id)
+        store.session = session
+        store.sidebarVisible = true
+        let chrome = NativeWindowChrome(), reveal = SidebarRevealController()
+        let content = NSHostingView(rootView: GeometryReader { geometry in
+            BrowserSidebar(store: store, chrome: chrome, reveal: reveal,
+                           width: geometry.size.width, windowHeight: geometry.size.height,
+                           motion: nil, interactionBlocked: false, resizing: false)
+        }.environmentObject(UpdateController(installedTag: "test")))
+        content.safeAreaRegions = []
+        content.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 640),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = content
+        defer { window.contentView = nil; window.close(); store.shutdown() }
+        func settle() async {
+            for _ in 0..<12 {
+                content.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        func horizontalScroll(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, let document = scroll.documentView,
+               document.frame.width > scroll.contentSize.width + 50, scroll.frame.height < 50 { return scroll }
+            for child in view.subviews {
+                if let match = horizontalScroll(child) { return match }
+            }
+            return nil
+        }
+        await settle()
+        guard let scroll = horizontalScroll(content), let document = scroll.documentView else {
+            check(false, "An overflowing Space dock is present in the mounted sidebar")
+            return
+        }
+        func visible(_ index: Int) -> Bool {
+            // Space icons are 24 points wide, with a fixed five-point gap.
+            let leading = CGFloat(index) * 29
+            let rect = scroll.documentVisibleRect
+            return document === scroll.documentView && rect.minX <= leading + 0.5 && rect.maxX >= leading + 23.5
+        }
+        check(abs(document.frame.width - CGFloat(spaces.count * 29 - 5)) < 0.5,
+              "The measured footer width matches the mounted Space icon grid")
+        check(visible(14), "Restoring a crowded sidebar reveals its last active Space before switching")
+        store.session.activateSpace(spaces[8].id)
+        await settle()
+        check(visible(8), "A selection change reveals the chosen Space")
+        let wide = scroll.contentSize.width
+        let originalOffset = scroll.documentVisibleRect.minX
+        window.setContentSize(NSSize(width: 330, height: 640))
+        await settle()
+        check(visible(8) && abs(scroll.documentVisibleRect.minX - originalOffset) < 0.5,
+              "A small resize leaves an already visible selection at rest")
+        var stayedVisible = true
+        for width: CGFloat in [312, 286, 260, 236, 208, 196] {
+            window.setContentSize(NSSize(width: width, height: 640))
+            await settle()
+            if !visible(8) { stayedVisible = false }
+        }
+        check(scroll.contentSize.width < wide && stayedVisible, "Narrowing the sidebar keeps the active Space fully visible")
+        let beforeDownload = scroll.contentSize.width
+        store.downloads = [DownloadItem(destination: URL(fileURLWithPath: "/unused/space-dock.txt"),
+                                        profileID: store.activeProfileID, state: .canceled)]
+        await settle()
+        check(scroll.contentSize.width < beforeDownload && visible(8),
+              "Showing Downloads in the footer keeps the active Space visible at minimum width")
+        store.downloads.removeAll()
+        await settle()
+        check(abs(scroll.contentSize.width - beforeDownload) < 0.5 && visible(8),
+              "Removing Downloads returns the available width without losing the active icon")
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        store.session.spaces[3].name = "Renamed"
+        await settle()
+        check(visible(0) && !visible(8), "Manual scrolling survives unrelated Space edits")
+        store.session.activateSpace(spaces[13].id)
+        await settle()
+        check(visible(13), "Switching after a manual scroll brings the selection back into view")
+        store.session.spaces.swapAt(13, 1)
+        await settle()
+        check(visible(1), "Reordering Spaces brings the active icon to its new position")
+        check(store.views.isEmpty && store.privateDataStore == nil && !window.isVisible,
+              "Space dock checks require neither a website nor a visible window")
+    }
+}
+
 /// Actual production root in an owned, never-shown window. No user profile or desktop control.
 @main struct SidebarLayoutChecks {
     @MainActor static func main() async throws {
@@ -33,6 +127,7 @@ import CryptoKit
         func descendants<T: NSView>(_ root: NSView, _ type: T.Type) -> [T] {
             (root as? T).map { [$0] } ?? root.subviews.flatMap { descendants($0, type) }
         }
+        await SpaceDockChecks.run(check)
         let store = BrowserStore(isPrivate: true)
         store.onboardingVisible = false
         var appearance = store.appearance; appearance.animationsEnabled = false; store.appearance = appearance

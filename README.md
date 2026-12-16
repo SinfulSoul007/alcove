@@ -22,6 +22,7 @@ The preview also includes Reader, bookmark HTML export, native Easels with drawi
 
 - **Browse with the sidebar hidden.** Press ⌘S to move navigation into the title bar. Click the site name or press ⌘L to edit the address. Use the sidebar button to pin the sidebar again.
 - **Start in your Space.** Empty tabs use the Space theme and open the same command bar as ⌘L. In small split panes the search button takes priority over the decoration.
+- **Keep your active Space in sight.** When the row of Space icons overflows, reopening a window or narrowing the sidebar scrolls just enough to show the active icon. You can still scroll along the row to look for another Space.
 - **Organize pinned pages.** Use the folder button beside Pinned, then drag a tab into the new folder. The dialog checks for a valid, unique name in the current Space as you type.
 - **Follow a tab in a crowded sidebar.** Selecting a tab scrolls its section into view. If the tab is in a collapsed folder, the visible folder stays closed and shows the selection. Scroll away to browse other tabs, then choose the arrow to return. Unloaded sites use local initials. Turning off **Show website icons** skips Alcove’s WebKit icon requests.
 - **Resize while a page is loading.** Drag the right edge of the pinned sidebar. If a loading WebKit page is busy, a thin guide tracks your pointer while the page stays at its last complete size. Release to save the width or press Escape during the drag to cancel. The guide clears when the loading panes respond or after two seconds.
