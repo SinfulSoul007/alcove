@@ -98,23 +98,24 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
         return true
     }
 
-    /// Only an explicit action on an uninstalled store listing reaches this
-    /// path. The usual page-provided Add to Chrome flow remains independent.
+    /// The listing toolbar and Discover use the same package and permission review.
+    /// Each caller supplies its own window and live authority for this listing.
+    @discardableResult
     func reviewStoreListing(_ listing: ExtensionStoreLocation, window: NSWindow, profileName: String,
                             target: ChromiumExtensionCatalog.Requests.Target,
                             cachedCurrent: @escaping @MainActor () -> Bool,
-                            isCurrent: @escaping @MainActor () -> Bool, complete: @escaping Completion) {
+                            isCurrent: @escaping @MainActor () -> Bool, complete: @escaping Completion) -> Cancel {
         guard !stopped, !EngineNativeEvents.isDelivering, let runtime, runtime.application.engineIsReady,
               !target.isPrivate, !target.surface.profile.offTheRecord,
               EngineExtensionStoreListing.permitsPackage(listing), cachedCurrent(), isCurrent(),
               window.isKeyWindow, window.attachedSheet == nil, cachedCurrent(),
               let scope = Scope(profile: target.surface.profile, directory: target.surface.directory, isCurrent: isCurrent)
-        else { complete(.failure(.unavailable)); return }
+        else { complete(.failure(.unavailable)); return {} }
         guard selections.count < 8, !selections.values.contains(where: {
             $0.window === window || $0.scope.profile === scope.profile
-        }) else { complete(.failure(.busy)); return }
+        }) else { complete(.failure(.busy)); return {} }
         let selection = Selection(window: window, original: scope, panel: nil, cachedCurrent: cachedCurrent, complete: complete)
-        guard watch(selection, window: window, observe: target.observe) else { return }
+        guard watch(selection, window: window, observe: target.observe) else { return {} }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("AlcoveStoreReviews", isDirectory: true)
         selection.download = Task { @MainActor [weak self, weak selection] in
             do {
@@ -128,6 +129,10 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
                     ?? "Couldn’t verify this store package. Try Add to Chrome on the listing."
                 self.finish(selection, .failure(.engine(message)))
             }
+        }
+        return { [weak self, weak selection] in
+            guard let self, let selection, self.selections[selection.id] === selection else { return }
+            self.finish(selection, .failure(.cancelled))
         }
     }
 

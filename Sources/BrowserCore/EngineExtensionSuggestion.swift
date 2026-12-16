@@ -40,15 +40,23 @@ public struct EngineExtensionSuggestion: Identifiable, Sendable {
              "Saves pages to your Notion workspace.", .productivity, "bookmark.fill")
     ].compactMap { $0 }
 
+    /// An exact ID or store URL takes precedence over suggestion categories.
+    /// Keep the original uBlock release on its separate review path.
+    public static func directListing(_ input: String) -> ExtensionStoreLocation? {
+        guard case let .listing(listing) = EngineExtensionInstallationDestination(storeInput: input),
+              EngineExtensionStoreListing.permitsPackage(listing) else { return nil }
+        return listing
+    }
+
     /// An explicit match can surface the original installer alongside store
     /// results. This never produces a store package or starts a download.
     public static func matchesOriginalUBlock(_ input: String, category: Category? = nil) -> Bool {
-        guard category == nil || category == .privacy,
-              let destination = EngineExtensionInstallationDestination(storeInput: input) else { return false }
+        guard let destination = EngineExtensionInstallationDestination(storeInput: input) else { return false }
         switch destination {
         case .listing(let listing):
             return EngineExtensionStoreListing.isOriginalUBlock(listing)
         case .search:
+            guard category == nil || category == .privacy else { return false }
             let terms = input.split(whereSeparator: \.isWhitespace)
             let keywords = "uBlock Origin original full uBO ad blocker adblocker gorhill privacy"
             return terms.allSatisfy { keywords.localizedStandardContains(String($0)) }

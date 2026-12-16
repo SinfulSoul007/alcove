@@ -7,7 +7,11 @@ import BrowserCore
 @MainActor final class ExtensionManagerModel:ObservableObject {
     enum Section { case discover, installed, manual }
     @Published var section: Section = .discover
-    @Published var search = ""
+    @Published var search = "" {
+        didSet {
+            if !busy && oldValue != search { error = nil; notice = nil }
+        }
+    }
     @Published var category: EngineExtensionSuggestion.Category?
     @Published var installedQuery = "" { didSet { focusedSuggestionID = nil } }
     private var focusedSuggestionID: UUID?
@@ -80,18 +84,14 @@ import BrowserCore
     }
     func filteredRecords(_ records: [BrowserExtensionRecord]) -> [BrowserExtensionRecord] {
         if let focusedSuggestionID { return records.filter { $0.id == focusedSuggestionID } }
+        if case let .listing(listing) = EngineExtensionInstallationDestination(storeInput: installedQuery) {
+            return records.filter { $0.runtimeIdentifier == listing.id }
+        }
         let term = installedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return records.filter { term.isEmpty || $0.name.localizedStandardContains(term) }
     }
     func openSuggestion(_ item: EngineExtensionSuggestion) {
-        guard canDiscover else { return }
-        if let record = installedSuggestion(item) {
-            installedQuery = record.name
-            focusedSuggestionID = record.id
-            section = .installed
-        } else {
-            browseMarketplace(item.id)
-        }
+        browseMarketplace(item.id)
     }
     func browseMarketplace(_ input: String) {
         guard canDiscover else { return }
@@ -102,6 +102,13 @@ import BrowserCore
         }
         error = nil
         notice = nil
+        if case .listing(let listing) = destination, let record = records.first(where: { $0.runtimeIdentifier == listing.id }) {
+            installedQuery = record.name
+            focusedSuggestionID = record.id
+            showsMarketplace = false
+            section = .installed
+            return
+        }
         if marketplace == nil {
             marketplace = ExtensionMarketplaceBrowser(destination: destination)
             if let window, let screen = window.screen {
@@ -116,6 +123,16 @@ import BrowserCore
             }
         } else { marketplace?.open(destination) }
         showsMarketplace = true
+    }
+    func reviewPastedListing(_ listing: ExtensionStoreLocation) {
+        guard canDiscover, !showsMarketplace, EngineExtensionSuggestion.directListing(search) == listing else { return }
+        // A second window may have installed it since the card appeared.
+        // Never turn an Add action into an update without the user's choice.
+        if records.contains(where: { $0.runtimeIdentifier == listing.id }) {
+            browseMarketplace(listing.id)
+        } else {
+            reviewStoreListing(listing)
+        }
     }
     func reviewMarketplaceListing(_ listing: ExtensionStoreLocation) {
         guard !closed, !busy, showsMarketplace, session.canManage, marketplace?.listing == listing else { return }
@@ -497,22 +514,34 @@ private struct ExtensionManagerView:View {
 
     private var discovery: some View {
         let suggestions = EngineExtensionSuggestion.matching(model.search, category: model.category)
+        let original = EngineExtensionSuggestion.matchesOriginalUBlock(model.search, category: model.category)
         return VStack(alignment: .leading, spacing: 12) {
             ExtensionDiscoveryControls(storeInput: $model.search, category: $model.category,
                                        busy: model.busy, browse: model.browseMarketplace)
-            if EngineExtensionSuggestion.matchesOriginalUBlock(model.search, category: model.category) {
-                Label("WebKit supports uBlock Origin Lite. The original is unavailable here.", systemImage: "info.circle")
+            let direct = EngineExtensionSuggestion.directListing(model.search)
+            if let listing = direct {
+                let installed = model.records.first { $0.runtimeIdentifier == listing.id }
+                ExtensionListingCard(listing: listing, installedName: installed?.name, browse: model.browseMarketplace,
+                                     review: model.reviewPastedListing)
+                if installed == nil {
+                    Text("Add to Alcove downloads the package for review. You choose which permissions to allow before installing.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } else if original {
+                Label("Original uBlock Origin is unavailable in WebKit. uBlock Origin Lite is a separate extension.", systemImage: "info.circle")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Filter locally or open the Chrome Web Store. Choose Add to Alcove on a listing to review permissions. Compatibility varies.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if suggestions.isEmpty {
+            if original && suggestions.isEmpty {
+                Button("Show uBlock Origin Lite") { model.search = "uBlock Origin Lite"; model.category = .privacy }
+            } else if direct == nil && suggestions.isEmpty {
                 VStack(spacing: 10) {
                     Text("No matching suggestions").font(.headline)
                     Button("Show All Suggestions") { model.search = ""; model.category = nil }
                 }.frame(maxWidth: .infinity).padding(.vertical, 24)
-            } else {
+            } else if direct == nil {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 12)], spacing: 12) {
                     ForEach(suggestions) { item in
                         ExtensionSuggestionCard(item: item, installed: model.installedSuggestion(item) != nil, busy: model.busy) {

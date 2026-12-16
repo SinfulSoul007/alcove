@@ -61,6 +61,9 @@ import Foundation
                home + "detail/ublock-origin/" + id].allSatisfy {
             EngineExtensionSuggestion.matchesOriginalUBlock($0)
         }, "Original uBlock searches surface its separate installer by name, ID or listing")
+        check(EngineExtensionSuggestion.matchesOriginalUBlock(id, category: .reading) &&
+              EngineExtensionSuggestion.matchesOriginalUBlock(home + "detail/ublock-origin/" + id, category: .productivity),
+              "A pasted original uBlock ID or link overrides a previously selected category")
         check(EngineExtensionSuggestion.matchesOriginalUBlock("", category: .privacy) &&
               !EngineExtensionSuggestion.matchesOriginalUBlock("ublock", category: .reading) &&
               ["", "uBlock Origin Lite", "Dark Reader", readerID, "https://unrelated.example/ublock",
@@ -80,6 +83,15 @@ import Foundation
             check(store(input) == nil, "Malformed links and invalid queries cannot fall through to a Web Store search")
         }
         let storeID = String(repeating: "a", count: 32)
+        let directLink = home + "detail/a-misleading-name/" + storeID + "?source=tracking#reviews"
+        check(EngineExtensionSuggestion.matching(storeID).isEmpty &&
+              EngineExtensionSuggestion.directListing(directLink)?.id == storeID &&
+              EngineExtensionSuggestion.directListing(" " + storeID + " ")?.url.absoluteString == home + "detail/" + storeID &&
+              EngineExtensionSuggestion.directListing("https://chrome.google.com/webstore/detail/example/" + storeID)?.id == storeID,
+              "Direct discovery identifies unlisted packages locally and discards the supplied title and tracking data")
+        check([id, home + "detail/ublock-origin/" + id, "ublock", "", "https://example.org/detail/" + storeID,
+               home + "detail/bad", storeID + "\nother"].allSatisfy { EngineExtensionSuggestion.directListing($0) == nil },
+              "Original uBlock, search terms and malformed links cannot become direct store offers")
         let committed = URL(string: home + "detail/sample/" + storeID + "?hl=en")!
         let visible = URL(string: home + "detail/" + storeID + "#overview")!
         let empty = try EngineExtensionCatalog(data: Data(#"{"extensions":[]}"#.utf8))

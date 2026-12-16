@@ -21,6 +21,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     let loadUnpacked:@MainActor(NSWindow,@escaping Completion)->Cancel
     var installCRX:(@MainActor(NSWindow,@escaping Completion)->Cancel)?=nil
     var installOriginalUBlock:(@MainActor(NSWindow,@escaping Completion)->Cancel)?=nil
+    var reviewStore: (@MainActor (ExtensionStoreLocation, NSWindow, @escaping Completion) -> Cancel)?
 }
 
 @MainActor final class BrowserNativeExtensionManagerModel:ObservableObject {
@@ -30,6 +31,11 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     private final class Confirmation {var cancel:Cancel?}
     private final class Installation {let id=UUID();var cancel:Cancel?}
     let profileID:UUID,profileName:String
+    @Published var storeInput = "" {
+        didSet {
+            if !busy && oldValue != storeInput { installationError = nil }
+        }
+    }
     @Published var query="" { didSet { focusedSuggestionID = nil } }
     private var focusedSuggestionID: String?
     @Published private var chosenSection: Section?
@@ -63,23 +69,23 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         catalog?.entries.first { $0.id == suggestion.id }
     }
     func openSuggestion(_ suggestion: EngineExtensionSuggestion) {
-        guard let actions = installationActions, !isClosed, !busy, section == .discover else { return }
-        // The registry can change while the manager is in the background.
-        // Recheck on click, including policy-blocked and disabled extensions.
-        guard let entry = installedSuggestion(suggestion) else {
-            browse(.listing(suggestion.listing))
-            return
-        }
-        guard actions.isCurrent(), !isClosed, !busy, installedSuggestion(suggestion) == entry else { return }
-        installationError = nil
-        query = entry.name
-        focusedSuggestionID = entry.id
-        section = .installed
+        guard section == .discover else { return }
+        browseStore(suggestion.id)
     }
     func browseStore(_ input: String) {
-        guard hasInstallationActions, !isClosed, !busy else { return }
+        guard let actions = installationActions, !isClosed, !busy else { return }
         guard let destination = EngineExtensionInstallationDestination(storeInput: input) else {
             installationError = .engine("Enter an extension name, a Chrome Web Store listing link or a 32-letter extension ID.")
+            return
+        }
+        // Resolve by ID again on submission. Even disabled or policy-blocked
+        // extensions belong in local management, regardless of their title.
+        if case .listing(let listing) = destination, let entry = catalog?.entries.first(where: { $0.id == listing.id }) {
+            guard actions.isCurrent(), !isClosed, !busy, catalog?.entries.contains(entry) == true else { return }
+            installationError = nil
+            query = entry.name
+            focusedSuggestionID = entry.id
+            section = .installed
             return
         }
         browse(destination)
@@ -88,6 +94,17 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         guard let actions=installationActions,!isClosed,!busy else{return}
         clearConfirmation();installationError=nil
         guard actions.isCurrent(),actions.browse(destination) else{installationError = .unavailable;return}
+    }
+    func canReview(_ listing: ExtensionStoreLocation) -> Bool {
+        guard !busy, !isClosed, section == .discover, installationActions?.reviewStore != nil,
+              let catalog, error == nil, EngineExtensionSuggestion.directListing(storeInput) == listing else { return false }
+        return !catalog.entries.contains { $0.id == listing.id }
+    }
+    func reviewPastedListing(_ listing: ExtensionStoreLocation, from window: NSWindow) {
+        guard canReview(listing), let review = installationActions?.reviewStore else { return }
+        beginInstallation(from: window) { owner, complete in
+            review(listing, owner, complete)
+        }
     }
     var hasCRXInstallationAction:Bool{installationActions?.installCRX != nil}
     func installCRX(from window:NSWindow){
@@ -133,6 +150,9 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     }
     var filteredEntries:[EngineExtensionCatalogEntry] {
         if let focusedSuggestionID { return catalog?.entries.filter { $0.id == focusedSuggestionID } ?? [] }
+        if case let .listing(listing) = EngineExtensionInstallationDestination(storeInput: query) {
+            return catalog?.entries.filter { $0.id == listing.id } ?? []
+        }
         let term=query.trimmingCharacters(in:.whitespacesAndNewlines)
         return (catalog?.entries ?? []).filter{term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) || $0.description.localizedCaseInsensitiveContains(term) || $0.id.localizedCaseInsensitiveContains(term)}
             .sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}
@@ -243,7 +263,16 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         super.init(window:window)
         window.title="Extensions · "+model.profileName+" · Alcove";window.minSize=NSSize(width:560,height:400);window.isReleasedWhenClosed=false
         window.delegate=self;Self.registry[ObjectIdentifier(window)]=Weak(self)
-        window.contentView=NSHostingView(rootView:NativeExtensionManagerView(model:model,remove:{[weak self] id in self?.remove(id)},load:{[weak self] in guard let self,let window=self.window else{return};self.model.loadUnpacked(from:window)},installCRX:{[weak self] in guard let self,let window=self.window else{return};self.model.installCRX(from:window)},installOriginalUBlock:{[weak self] in guard let self,let window=self.window else{return};self.model.installOriginalUBlock(from:window)}))
+        window.contentView = NSHostingView(rootView: NativeExtensionManagerView(
+            model: model,
+            remove: { [weak self] id in self?.remove(id) },
+            load: { [weak window] in if let window { model.loadUnpacked(from: window) } },
+            installCRX: { [weak window] in if let window { model.installCRX(from: window) } },
+            installOriginalUBlock: { [weak window] in if let window { model.installOriginalUBlock(from: window) } },
+            reviewStore: { [weak window] listing in
+                if let window { model.reviewPastedListing(listing, from: window) }
+            }
+        ))
         sourceObservation=NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:sourceWindow,queue:.main){[weak self] _ in
             MainActor.assumeIsolated{self?.close()}
         }
@@ -302,15 +331,15 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
 
 private struct NativeExtensionManagerView:View {
     @ObservedObject var model:BrowserNativeExtensionManagerModel
-    @State private var storeInput = ""
     @State private var category: EngineExtensionSuggestion.Category?
     let remove:(String)->Void
     let load:()->Void
     let installCRX:()->Void
     let installOriginalUBlock:()->Void
+    let reviewStore: (ExtensionStoreLocation) -> Void
     private var showOriginalResult: Bool {
         model.section == .discover && model.hasOriginalUBlockInstallationAction &&
-            EngineExtensionSuggestion.matchesOriginalUBlock(storeInput, category: category)
+            EngineExtensionSuggestion.matchesOriginalUBlock(model.storeInput, category: category)
     }
     var body:some View {
         VStack(alignment:.leading,spacing:12){
@@ -322,7 +351,7 @@ private struct NativeExtensionManagerView:View {
                         Text("Installed").tag(BrowserNativeExtensionManagerModel.Section.installed)
                         Text("Discover").tag(BrowserNativeExtensionManagerModel.Section.discover)
                     }
-                    .labelsHidden().pickerStyle(.segmented).fixedSize()
+                    .labelsHidden().pickerStyle(.segmented).fixedSize().disabled(model.busy)
                 }
                 if model.busy{ProgressView().controlSize(.small)}
                 Button("Refresh",systemImage:"arrow.clockwise"){model.refresh()}.disabled(model.busy || model.isClosed).keyboardShortcut("r",modifiers:.command)
@@ -359,16 +388,23 @@ private struct NativeExtensionManagerView:View {
     }
 
     @ViewBuilder private var discovery: some View {
-        let suggestions = EngineExtensionSuggestion.matching(storeInput, category: category)
-        ExtensionDiscoveryControls(storeInput: $storeInput, category: $category, busy: model.busy, browse: model.browseStore)
-        Text("Choose Review Extension on a store listing to check permissions. Compatibility varies by extension.")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        if suggestions.isEmpty && !showOriginalResult {
+        let suggestions = EngineExtensionSuggestion.matching(model.storeInput, category: category)
+        ExtensionDiscoveryControls(storeInput: $model.storeInput, category: $category, busy: model.busy, browse: model.browseStore)
+        if let listing = EngineExtensionSuggestion.directListing(model.storeInput) {
+            let installed = model.catalog?.entries.first { $0.id == listing.id }
+            ScrollView {
+                ExtensionListingCard(listing: listing, installedName: installed?.name, browse: model.browseStore,
+                                     review: model.canReview(listing) ? reviewStore : nil)
+                    .disabled(model.busy).padding(3)
+                if installed == nil && !model.busy && !model.canReview(listing) { storeInstructions }
+            }
+        } else if suggestions.isEmpty && !showOriginalResult {
             VStack(spacing: 8) {
                 Text("No matching suggestions").font(.headline)
-                Button("Show All Suggestions") { storeInput = ""; category = nil }
+                Button("Show All Suggestions") { model.storeInput = ""; category = nil }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
+            storeInstructions
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
                     if showOriginalResult { originalResult }
@@ -380,6 +416,11 @@ private struct NativeExtensionManagerView:View {
                 }.padding(3)
             }
         }
+    }
+
+    private var storeInstructions: some View {
+        Text("Choose Review Extension on a store listing to check permissions. Compatibility varies by extension.")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     // The original is a reviewed release from the project's own repository.

@@ -62,6 +62,16 @@ jobs:
             if [ "$code" -ne 0 ]; then result=1; fi
           done
           exit "$result"
+      - name: Verify Discover and capture the compact store review
+        if: matrix.group == 'application' && matrix.os == 'macos-26'
+        env:
+          ALCOVE_DISCOVERY_SCREENSHOTS: ${{ github.workspace }}/.build/native-extension-evidence
+        run: |
+          set -euo pipefail
+          bash scripts/build.sh extension-ui-test 2>&1 | tee .build/native-extension-evidence/extension-ui-test.log
+          for image in Discover Privacy Compact DirectListing OriginalUBlock Manual; do
+            test -s "$ALCOVE_DISCOVERY_SCREENSHOTS/$image.png"
+          done
       - name: Verify exact inputs unchanged
         if: always()
         run: |

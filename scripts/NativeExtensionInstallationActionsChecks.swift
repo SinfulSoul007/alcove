@@ -61,8 +61,20 @@ import BrowserCore
                   "An installed ID resolves to local management, including a policy-disabled copy with a different name")
             f.model.query = "different name"
             check(f.model.filteredEntries.count == 2, "Editing the installed search leaves the exact-ID focus and finds both names")
+            let link = "https://chromewebstore.google.com/detail/another-title/" + String(repeating: "a", count: 32) + "?src=test#reviews"
+            f.model.query = link
+            check(f.model.filteredEntries.map(\.id) == [String(repeating: "a", count: 32)],
+                  "A pasted store URL in Installed matches the exact entry regardless of the name")
+            f.model.section = .discover
+            f.model.browseStore(link)
+            check(f.model.section == .installed && f.model.filteredEntries.map(\.id) == [String(repeating: "a", count: 32)] &&
+                  f.destinations.count == 1 && f.windows.isEmpty,
+                  "Submitting an uncurated installed extension opens only its local controls without a store request")
             f.model.section = .discover
             f.valid = false
+            f.model.browseStore(link)
+            check(f.model.section == .discover && f.destinations.count == 1 && f.windows.isEmpty,
+                  "Revoked discovery cannot hand off a pasted link to a different profile")
             f.model.openSuggestion(EngineExtensionSuggestion.matching("Privacy Badger").first!)
             check(f.destinations.count == 1 && f.windows.isEmpty && f.model.installationError == .unavailable,
                   "A revoked profile cannot open a suggestion")
@@ -93,6 +105,42 @@ import BrowserCore
             f.valid = false
             f.model.browseStore("another extension")
             check(f.destinations.count == 2 && f.model.installationError == .unavailable, "A lost profile cannot dispatch a store search")
+        }
+        do {
+            let f = Fixture()
+            let pasted = try! ExtensionStoreLocation(String(repeating: "b", count: 32))
+            let original = try! ExtensionStoreLocation(id)
+            var requested: [String] = []
+            f.actions.reviewStore = { [weak f] listing, owner, answer in
+                guard let f else { return {} }
+                requested.append(listing.id)
+                f.windows.append(ObjectIdentifier(owner))
+                f.answers.append(answer)
+                return { [weak f] in f?.cancels += 1 }
+            }
+            f.start()
+            f.model.storeInput = "https://chromewebstore.google.com/detail/name/" + pasted.id + "?hl=en#listing"
+            check(f.model.canReview(pasted) && requested.isEmpty, "Recognizing a pasted store ID never starts a download")
+            f.model.reviewPastedListing(original, from: window)
+            f.model.section = .installed
+            f.model.reviewPastedListing(pasted, from: window)
+            f.model.section = .discover
+            f.model.storeInput = original.id
+            f.model.reviewPastedListing(original, from: window)
+            f.model.reviewPastedListing(pasted, from: window)
+            check(requested.isEmpty, "A stale result, another section and the original uBlock ID cannot start generic review")
+            f.model.storeInput = pasted.id
+            f.model.reviewPastedListing(pasted, from: window)
+            f.model.reviewPastedListing(pasted, from: window)
+            check(requested == [pasted.id] && f.windows == [ObjectIdentifier(window)] && f.model.busy &&
+                  f.destinations.isEmpty, "An explicit action requests a single native review for the exact extension and window")
+            check(f.model.cancelInstallation() && f.cancels == 1, "Manager cancellation ends the pending native review")
+            f.answers.first?(.success(pasted.id))
+            f.flush()
+            check(f.loads == 1 && !f.model.busy, "A late store reply cannot refresh after cancellation")
+            f.valid = false
+            f.model.reviewPastedListing(pasted, from: window)
+            check(requested.count == 1, "A lost profile cannot review pasted store packages")
         }
         do{let f=Fixture();f.start();f.browseResult=false;f.model.browse(.webStore);check(f.model.installationError == .unavailable && f.model.errorMessage != nil,"Failed native browse is visibly unavailable")}
         do{let f=Fixture();f.start();f.valid=false;f.model.browse(.webStore);f.model.loadUnpacked(from:window);check(f.destinations.isEmpty && f.windows.isEmpty && f.model.installationError == .unavailable,"Revoked original profile refuses both browse and local loading")}

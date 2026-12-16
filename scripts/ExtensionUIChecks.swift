@@ -115,7 +115,9 @@ actor OwnedExtensionUITransport {
             let other=try store.createProfile(name:"Owned UI Account B")
             try websites.register(other);try controllers.register(store.profiles.first(where:{$0.id==other})!.extensionControllerID!)
             do {
-                let session = try ExtensionManagerSession(store: store, sourceWindow: w, profileID: profile)
+                let reviewGate = OwnedExtensionUITransport()
+                let session = try ExtensionManagerSession(store: store, sourceWindow: w, profileID: profile,
+                    transport: { _, _, _ in await reviewGate.fetch() })
                 let controller = ExtensionManagerWindowController(session: session)
                 let model = controller.model
                 defer { controller.close(); model.close() }
@@ -130,6 +132,28 @@ actor OwnedExtensionUITransport {
                 try await capture(controller.window, "Privacy")
                 controller.window?.setContentSize(NSSize(width: 500, height: 400))
                 try await capture(controller.window, "Compact")
+                model.search = "https://chromewebstore.google.com/detail/an-untrusted-title/" + String(repeating: "a", count: 32) + "?src=test#reviews"
+                check(EngineExtensionSuggestion.directListing(model.search)?.id == String(repeating: "a", count: 32) &&
+                      model.marketplace == nil && session.currentReview == nil && !model.busy,
+                      "Pasting an uncurated listing shows its canonical ID without a download")
+                try await capture(controller.window, "DirectListing")
+                let pasted = model.search
+                model.category = .reading
+                model.search = "cjpalhdlnbpafiamejdnhcphjbkeiagm"
+                try await capture(controller.window, "OriginalUBlock")
+                model.search = pasted
+                let direct = try ExtensionStoreLocation(String(repeating: "a", count: 32))
+                model.reviewPastedListing(listing)
+                check(!model.busy && session.currentReview == nil, "A stale Add action cannot review a different listing")
+                model.reviewPastedListing(direct)
+                for _ in 0..<200 { if await reviewGate.started { break }; try await Task.sleep(for: .milliseconds(10)) }
+                let beganReview = await reviewGate.started
+                check(beganReview && model.busy && model.marketplace == nil && session.currentReview == nil &&
+                      store.extensionRecords(profileID: profile).isEmpty, "Explicit Add reaches the owned review transport without installing")
+                model.cancel()
+                await reviewGate.release()
+                check(!model.busy && session.currentReview == nil && store.extensionRecords(profileID: profile).isEmpty,
+                      "Cancelling a direct store review leaves the profile unchanged")
                 model.browseMarketplace("https://example.org/not-an-extension")
                 check(model.error != nil && model.marketplace == nil, "A pasted unrelated link cannot become a store search")
                 model.storeInput = listing.id
@@ -361,6 +385,14 @@ actor OwnedExtensionUITransport {
             model.openSuggestion(lite)
             check(model.section == .installed && model.filteredRecords(installed).map(\.id) == [installedID] &&
                   !model.showsMarketplace && !model.busy, "Manage opens the exact installed suggestion without downloading it again")
+            model.installedQuery = address.absoluteString + "?source=fixture#reviews"
+            check(model.filteredRecords(installed).map(\.id) == [installedID],
+                  "Installed accepts a pasted store URL and ignores the copied link's search parameters")
+            model.section = .discover
+            model.browseMarketplace(model.installedQuery)
+            check(model.section == .installed && model.filteredRecords(installed).map(\.id) == [installedID] &&
+                  !model.showsMarketplace && !model.busy && model.session.currentReview == nil,
+                  "Submitting an installed store link in Discover focuses local management without a second download")
             check(installed.count == 1 && installed.first?.id == installedID &&
                   installed.first.map { ExtensionMarketplaceAction(listing: listing, records: installed) == .update($0) } == true,
                   "Installing the real package changes the same listing to its native update action")
