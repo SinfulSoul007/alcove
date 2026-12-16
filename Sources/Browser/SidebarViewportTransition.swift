@@ -8,7 +8,31 @@ import WebKit
 /// stays mounted and is resized only once.
 @MainActor
 final class SidebarViewportTransition {
-    private final class FrameView: NSImageView {
+    final class FrameView: NSView {
+        init(snapshot: NSImage, paper: NSColor) {
+            super.init(frame: NSRect(origin: .zero, size: snapshot.size))
+            autoresizingMask = [.width, .height]
+            clipsToBounds = true
+            wantsLayer = true
+            layer?.backgroundColor = paper.cgColor
+            setAccessibilityElement(false)
+
+            // The new title bar changes the viewport's height. Keep the top
+            // and bottom rows intact, fitting only the middle until WebKit
+            // paints. Preserve the document width and its trailing edge.
+            let edge = min(56, floor(snapshot.size.height / 5))
+            snapshot.capInsets = NSEdgeInsets(top: edge, left: 0, bottom: edge, right: 0)
+            snapshot.resizingMode = .stretch
+            let document = NSImageView(frame: bounds)
+            document.autoresizingMask = [.minXMargin, .height]
+            document.imageScaling = .scaleAxesIndependently
+            document.image = snapshot
+            document.setAccessibilityElement(false)
+            addSubview(document)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         private var link: CADisplayLink?
@@ -64,7 +88,6 @@ final class SidebarViewportTransition {
         observation = nil
         cover?.stop()
         cover?.removeFromSuperview()
-        cover?.image = nil
         cover = nil
     }
 
@@ -128,16 +151,8 @@ final class SidebarViewportTransition {
                 self.finish()
                 return
             }
-            let view = FrameView(frame: host.bounds)
-            view.imageAlignment = .alignBottomRight
-            view.imageScaling = .scaleNone
-            view.autoresizingMask = [.width, .height]
-            view.clipsToBounds = true
-            view.setAccessibilityElement(false)
-            // Keep the old and new left edges from both showing at once.
-            view.wantsLayer = true
-            view.layer?.backgroundColor = web.underPageBackgroundColor.cgColor
-            view.image = image
+            let view = FrameView(snapshot: image, paper: web.underPageBackgroundColor)
+            view.frame = host.bounds
             host.addSubview(view, positioned: .above, relativeTo: web)
             self.cover = view
             // WebContent can present its new size inside the old host in

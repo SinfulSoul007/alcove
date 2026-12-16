@@ -112,6 +112,57 @@ import CryptoKit
     }
 }
 
+/// WebKit briefly has the old document while the window adds or removes
+/// title bar clearance. Exercise the real cover with owned pixel markers.
+@MainActor enum SidebarCoverChecks {
+    static func run(_ check: (Bool, String) -> Void) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 660),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        for (width, height, extra, header) in [(434, 366, 156, 20), (505, 340, 236, 32), (640, 600, 312, 32)] {
+            let pinned = NSSize(width: width, height: height)
+            let hidden = NSSize(width: width + extra, height: height - header)
+            for (from, to, action) in [(pinned, hidden, "hide"), (hidden, pinned, "pin")] {
+                let image = NSImage(size: from, flipped: false) { bounds in
+                    NSColor.black.setFill(); bounds.fill()
+                    NSColor.green.setFill()
+                    NSRect(x: bounds.maxX - 166, y: bounds.height - 16, width: 58, height: 12).fill()
+                    NSColor.red.setFill()
+                    NSRect(x: bounds.maxX - 20, y: 80, width: 8, height: 90).fill()
+                    NSColor.blue.setFill()
+                    NSRect(x: bounds.maxX - 160, y: 12, width: 120, height: 8).fill()
+                    return true
+                }
+                let host = NSView(frame: NSRect(origin: .zero, size: from))
+                window.contentView?.addSubview(host)
+                defer { host.removeFromSuperview() }
+                let cover = SidebarViewportTransition.FrameView(snapshot: image, paper: .black)
+                host.addSubview(cover)
+                host.setFrameSize(to)
+                host.layoutSubtreeIfNeeded()
+                guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+                    check(false, "Sidebar cover provides an offscreen bitmap")
+                    continue
+                }
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                func pixel(right: Int, top: Int) -> NSColor {
+                    let x = bitmap.pixelsWide - 1 - Int(CGFloat(right) * CGFloat(bitmap.pixelsWide) / to.width)
+                    let y = Int(CGFloat(top) * CGFloat(bitmap.pixelsHigh) / to.height)
+                    return bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) ?? .black
+                }
+                let name = "\(action) at \(width) pt"
+                check([5, 10, 14].allSatisfy { pixel(right: 130, top: $0).greenComponent > 0.7 },
+                      "The full first row stays below the toolbar on \(name)")
+                check(pixel(right: 16, top: Int(to.height) - 110).redComponent > 0.7 &&
+                      pixel(right: 130, top: Int(to.height) - 16).blueComponent > 0.7 &&
+                      cover.frame == host.bounds && cover.hitTest(.zero) == nil,
+                      "Right and bottom markers stay aligned without blocking input on \(name)")
+            }
+        }
+    }
+}
+
 /// Actual production root in an owned, never-shown window. No user profile or desktop control.
 @main struct SidebarLayoutChecks {
     @MainActor static func main() async throws {
@@ -127,6 +178,7 @@ import CryptoKit
         func descendants<T: NSView>(_ root: NSView, _ type: T.Type) -> [T] {
             (root as? T).map { [$0] } ?? root.subviews.flatMap { descendants($0, type) }
         }
+        SidebarCoverChecks.run(check)
         await SpaceDockChecks.run(check)
         let store = BrowserStore(isPrivate: true)
         store.onboardingVisible = false
