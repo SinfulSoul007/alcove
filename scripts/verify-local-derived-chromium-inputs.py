@@ -240,12 +240,12 @@ def check_receipt(snapshot, approval):
     require(stage['command'] == [str(Path(compiled['workspace'])/'ardia/scripts/agent/engine-build'),
                                  '--wait','10','chrome_framework'], 'Unexpected local compile command')
     packaging = completed_stage(publisher, 'package-derived-framework')
-    if ('packageProducer' in publisher or 'previousPackageReceiptSHA256' in publisher
-            or packaging.get('command', [])[:1] == ['/bin/cp']):
+    if 'packageProducer' in publisher or 'previousPackageReceiptSHA256' in publisher:
         packager = publisher.get('packageProducer')
         require(isinstance(packager, dict) and SOURCE.hex_digest(packager.get('commit'), 40)
                 and SOURCE.hex_digest(publisher.get('previousPackageReceiptSHA256'), 64)
-                and packaging.get('command', [])[:1] == ['/bin/cp'],
+                and packaging.get('command', [])[:1] == ['/usr/bin/tar']
+                and '--no-mac-metadata' in packaging['command'],
                 'Incomplete local packaging retry evidence')
         verify_producer_git(packager, packager['commit'])
         require(DRIVER.compatible_package_retry(producer, packager),

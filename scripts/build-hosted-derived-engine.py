@@ -79,6 +79,13 @@ XCODE = '/Applications/Xcode_26.5.app/Contents/Developer'
 GIT = '/usr/bin/git'
 
 
+def framework_archive_command(archive, directory, name):
+    # bsdtar can still add AppleDouble files with --no-xattrs/--no-acls.
+    # Keep the portable archive identical to the reviewed file inventory.
+    return ('/usr/bin/tar', '--no-xattrs', '--no-acls', '--no-mac-metadata',
+            '--options', 'xz:compression-level=1', '-cJf', archive, '-C', directory, name)
+
+
 class BuildError(RuntimeError):
     pass
 
@@ -694,8 +701,7 @@ class Builder:
                 require(stat.S_ISDIR(mode), 'Unsupported framework member: '+relative)
         write_json(bundle/'framework-inventory.json',inventory)
         archive = self.root/'derived-framework.tar.xz'
-        self.run('package-derived-framework',('/usr/bin/tar','--no-xattrs','--no-acls','-cJf',archive,
-                                '-C',self.out,framework.name))
+        self.run('package-derived-framework', framework_archive_command(archive, self.out, framework.name))
         require(0<archive.stat().st_size<=MAX_FRAMEWORK_BYTES, 'Framework archive exceeds the publication cap')
         self.record['publishedArchive'] = {'file':archive.name,'bytes':archive.stat().st_size,'sha256':digest(archive),
                                            'matchingHeaders':header_hashes}

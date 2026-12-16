@@ -374,7 +374,8 @@ class LocalDerivedInputChecks(unittest.TestCase):
             self.consume(self.proposed())
 
     def test_reused_framework_requires_both_producer_identities(self):
-        self.published['steps'][0]['command'] = ['/bin/cp','old','new']
+        self.published['steps'][0]['command'] = ['/usr/bin/tar','--no-mac-metadata']
+        self.published['previousPackageReceiptSHA256'] = 'a'*64
         self.write_receipts()
         with self.assertRaisesRegex(ValueError,'retry evidence'):
             self.consume(self.proposed())

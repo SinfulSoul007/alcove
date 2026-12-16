@@ -6,6 +6,7 @@ from pathlib import Path
 import plistlib
 import sys
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -242,7 +243,23 @@ class LocalEngineCompilerChecks(unittest.TestCase):
         self.assertFalse(witness['quiescent'])
         self.assertEqual(witness['emptyObservations'], 0)
 
-    def test_archive_retry_checks_receipt_and_framework_before_reuse(self):
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS bsdtar')
+    def test_portable_archive_excludes_appledouble_and_keeps_links(self):
+        framework = self.root / 'Chromium Framework.framework'
+        framework.mkdir()
+        image = framework / 'native'
+        image.write_bytes(b'unchanged')
+        subprocess.run(['/usr/bin/xattr', '-w', 'com.alcove.fixture', 'owned metadata', image], check=True, timeout=15)
+        (framework / 'api').symlink_to(image.name)
+        target = self.root / 'test.tar.xz'
+        command = self.driver.HOSTED.framework_archive_command(target, self.root, framework.name)
+        subprocess.run(command, check=True, timeout=15)
+        with tarfile.open(target, 'r:xz') as archive:
+            self.assertEqual(set(archive.getnames()), {framework.name, framework.name+'/native', framework.name+'/api'})
+            self.assertEqual(archive.getmember(framework.name+'/api').linkname, 'native')
+            self.assertEqual(archive.extractfile(framework.name+'/native').read(), b'unchanged')
+
+    def test_archive_retry_checks_receipt_and_compiler_before_reuse(self):
         driver = self.driver
         self.assertGreaterEqual(driver.HOSTED.MAX_DERIVED_SOURCE_BYTES, 151_839_784)
         self.assertLessEqual(driver.HOSTED.MAX_DERIVED_SOURCE_BYTES, 160_000_000)
@@ -255,30 +272,36 @@ class LocalEngineCompilerChecks(unittest.TestCase):
         attempt = self.root / 'receipts/1-package'
         report = attempt / 'evidence/build.json'
         report.parent.mkdir(parents=True)
-        archive = attempt / 'derived-framework.tar.xz'
-        archive.write_bytes(b'fixture')
-        pin = {'bytes':7,'sha256':driver.digest(archive),'file':archive.name}
         binding = {'preparedReceiptSHA256':'1'*64,'compiledReceiptSHA256':'2'*64,'linkedOutput':{'entries':3}}
         inputs = {'producer':compiler, 'source':{'ardia':{'commit':'4'*40}}}
         state = dict(binding, phase='package-failed',lastAttempt=str(attempt), inputs=inputs)
         report.write_text(json.dumps(dict(status='failed',phase='package',provenance=driver.PROVENANCE,
             failedDuring='archive-derived-ardia-source',workspace=str(self.root),producer=compiler,inputs=inputs,
             failure='Missing or oversized evidence: derived-ardia-source.tar.gz',
-            localBuildBinding=dict(binding,ardia=inputs['source']['ardia']),publishedArchive=pin)))
+            localBuildBinding=dict(binding,ardia=inputs['source']['ardia']))))
         reviewed = driver.digest(report)
         def retry():
-            return driver.reusable_framework(self.root,state,reviewed,packager)
-        self.assertEqual(retry(),(archive,pin))
+            return driver.check_package_retry(self.root,state,reviewed,packager)
+        retry()
         with self.assertRaises(driver.BuildError):
-            driver.reusable_framework(self.root,state,'0'*64,packager)
+            driver.check_package_retry(self.root,state,'0'*64,packager)
         with patch.dict(current,{'engine/alcove/source-lock.json':'0'*64}):
             with self.assertRaises(driver.BuildError):
                 retry()
         with patch.dict(state,{'phase':'build-failed'}):
             with self.assertRaises(driver.BuildError):
                 retry()
-        archive.write_bytes(b'changed')
-        with self.assertRaisesRegex(driver.BuildError, 'archive changed'):
+        state.update(phase='linked-and-packaged',bundle=str(attempt / 'alcove-engine-source-build-bundle'))
+        completed = Path(state['bundle']) / 'corresponding-source-receipt.json'
+        completed.parent.mkdir()
+        completed.write_text(json.dumps(dict(json.loads(report.read_bytes()),status='linked-and-packaged')))
+        reviewed = driver.digest(completed)
+        retry()
+        with self.assertRaises(driver.BuildError):
+            driver.permit_phase('package',state,inputs,None)
+        driver.permit_phase('package',state,inputs,None,reviewed_retry=True)
+        state['linkedOutput']['entries'] += 1
+        with self.assertRaisesRegex(driver.BuildError, 'does not match'):
             retry()
 
     def test_atomic_receipt_keeps_latest_complete_phase(self):

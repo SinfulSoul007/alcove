@@ -41,19 +41,19 @@ The December 15 build completed 57,875 compiler steps. Its post-build seal rejec
 
 Run `package` after the compiler finishes. The shared framework archive checks retain the linked arm64 image, exports, headers, framework inventory, and matching corresponding source. The local bundle also includes the prepared and compiled receipts and their hashes. The corresponding source archive uses the exact prepared Ardia commit and tree and is checked against the commit recorded in the archive itself. Local evidence carries explicit compiler provenance. Any hosted qualification of those bytes requires a separately reviewed consumer. Browser execution, installed release signing and runtime qualification remain separate.
 
-### Retry the source archive size failure
+### Repackage a sealed framework
 
 The pinned upstream repository includes release videos. Its complete corresponding source archive measured 151,839,784 bytes. The former 100 MB limit stopped publication after the framework had been linked and compressed. Both producer and verifier now allow up to 160 MB for this one archive.
 
-For a workspace in `package-failed` with that specific failure, review the failed attempt's `evidence/build.json`, its framework hash and the compiler receipts. Pass the reviewed receipt's SHA-256 to the package command in the updated checkout. Keep the same full Xcode selection.
+For a workspace in `package-failed` with that specific failure, review the failed attempt's `evidence/build.json` and the compiler receipts. For a package rejected due to AppleDouble metadata, review the previous bundle's `corresponding-source-receipt.json` instead. Pass the reviewed receipt's SHA-256 to the package command in the updated checkout. Keep the same full Xcode selection.
 
 ```sh
 /usr/sbin/taskpolicy -b /usr/bin/nice -n 16 python3 scripts/build-local-derived-engine.py package \
   --workspace /absolute/build-parent/alcove-engine \
-  --retry-package-receipt-sha256 REVIEWED_FAILED_RECEIPT_SHA256
+  --retry-package-receipt-sha256 REVIEWED_RECEIPT_SHA256
 ```
 
-The retry checks the original input and output seals, verifies the framework archive before and after copying it into fresh scratch space, and regenerates the source archive from the recorded commit. The publisher records the original compiler and the packaging revision separately. Keep both Git commits available. A new package still needs separate input verification and approval.
+The retry checks the original input and output seals and regenerates both archives from the sealed build and recorded commit. The publisher records the original compiler and the packaging revision separately. Keep both Git commits available. A new package still needs separate input verification and approval.
 
 ### Verify local inputs and compile the app
 

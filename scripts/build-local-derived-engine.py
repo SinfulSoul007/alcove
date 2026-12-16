@@ -190,12 +190,14 @@ def observe_compiler_session(leader):
     return witness
 
 
-def permit_phase(phase, state, inputs, proof):
+def permit_phase(phase, state, inputs, proof, *, reviewed_retry=False):
     expected = {
         'build': ('prepared',), 'resume': ('build-interrupted', 'build-failed'),
         'probe-resume': ('prepared', 'build-interrupted', 'build-failed'),
         'package': ('compiled', 'package-failed'),
     }
+    if reviewed_retry and phase == 'package':
+        expected['package'] += ('linked-and-packaged',)
     require(state.get('phase') in expected[phase], f'Cannot {phase} from state {state.get("phase")}')
     require(state.get('inputs') == inputs, 'Prepared source, paths or toolchain changed')
     if phase == 'resume':
@@ -217,35 +219,40 @@ def compatible_package_retry(compiler, packager):
     return (set(old) == set(new) == set(PRODUCER_FILES)
             and old == new | previous
             and new['scripts/build-local-derived-engine.py'] == digest(Path(__file__))
-            and new['scripts/build-hosted-derived-engine.py'] == 'd96d2eb3b927e93cee663095f408709c7e688a0a1f27b0564ec2ee2c794eb58e')
+            and new['scripts/build-hosted-derived-engine.py'] == '0d7cbec42c743baf4e32377868c42b746c02bf5fe73ae1b5bc78329bbfe5c960')
 
 
-def reusable_framework(root, state, receipt_sha, packager):
-    require(state['phase'] == 'package-failed' and re.fullmatch('[0-9a-f]{64}', receipt_sha),
-            'Require a failed package and its reviewed receipt digest')
-    attempt = Path(state['lastAttempt'])
-    report = attempt / 'evidence/build.json'
+def check_package_retry(root, state, receipt_sha, packager):
+    require(state['phase'] in ('package-failed', 'linked-and-packaged')
+            and re.fullmatch('[0-9a-f]{64}', receipt_sha), 'Require a reviewed package receipt digest')
+    completed = state['phase'] == 'linked-and-packaged'
+    if completed:
+        bundle = Path(state['bundle'])
+        require(bundle.name == 'alcove-engine-source-build-bundle', 'Unexpected package directory')
+        attempt = bundle.parent
+        report = bundle / 'corresponding-source-receipt.json'
+    else:
+        attempt = Path(state['lastAttempt'])
+        report = attempt / 'evidence/build.json'
     require(attempt.parent == root / 'receipts' and attempt.name.endswith('-package')
             and report.resolve(strict=True) == report and report.is_file() and report.stat().st_size <= 2 << 20,
             'Require a previous package receipt inside this workspace')
     raw = report.read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == receipt_sha, 'Failed package receipt changed')
-    failed = json.loads(raw)
+    require(hashlib.sha256(raw).hexdigest() == receipt_sha, 'Previous package receipt changed')
+    previous = json.loads(raw)
     binding = {key: state[key] for key in ('preparedReceiptSHA256', 'compiledReceiptSHA256', 'linkedOutput')}
     binding['ardia'] = state['inputs']['source']['ardia']
-    require(failed['status'] == 'failed' and failed['phase'] == 'package' and failed['provenance'] == PROVENANCE
-            and failed['failure'] == 'Missing or oversized evidence: derived-ardia-source.tar.gz'
-            and failed['failedDuring'] == 'archive-derived-ardia-source' and failed['workspace'] == str(root)
-            and failed['localBuildBinding'] == binding and failed['inputs'] == state['inputs']
-            and failed['producer'] == state['inputs']['producer']
-            and compatible_package_retry(failed['producer'], packager),
-            'Failed package does not match this compiler or packaging change')
-    archive = attempt / 'derived-framework.tar.xz'
-    pin = failed['publishedArchive']
-    require(archive.resolve(strict=True) == archive and archive.is_file() and pin['file'] == archive.name
-            and 0 < archive.stat().st_size == pin['bytes'] <= HOSTED.MAX_FRAMEWORK_BYTES
-            and digest(archive) == pin['sha256'], 'Previous framework archive changed')
-    return archive, pin
+    if completed:
+        require(previous['status'] == 'linked-and-packaged', 'Require completed packaging receipt')
+    else:
+        require(previous['status'] == 'failed' and previous['failedDuring'] == 'archive-derived-ardia-source'
+                and previous['failure'] == 'Missing or oversized evidence: derived-ardia-source.tar.gz',
+                'Unexpected packaging failure')
+    require(previous['phase'] == 'package' and previous['provenance'] == PROVENANCE
+            and previous['workspace'] == str(root) and previous['localBuildBinding'] == binding
+            and previous['inputs'] == state['inputs'] and previous['producer'] == state['inputs']['producer']
+            and compatible_package_retry(previous['producer'], packager),
+            'Previous package does not match this compiler or packaging change')
 
 
 class LocalBuilder(HOSTED.Builder):
@@ -255,7 +262,6 @@ class LocalBuilder(HOSTED.Builder):
         self.stop = None
         self.launcher_group_finished = True
         self.compiler_session = None
-        self.reuse_archive = None
         self.local_runtime = runtime
         self.workspace = root
         evidence.mkdir(mode=0o700)
@@ -279,15 +285,6 @@ class LocalBuilder(HOSTED.Builder):
 
     def run(self, name, args, cwd=None, locked=False, timeout=None):
         argv = list(map(str, args))
-        if name == 'package-derived-framework' and self.reuse_archive:
-            archive, pin = self.reuse_archive
-            destination = self.root / 'derived-framework.tar.xz'
-            require(not os.path.lexists(destination), 'Require fresh archive destination')
-            self.reuse_archive = None
-            self.run(name, ('/bin/cp', archive, destination))
-            require(destination.stat().st_size == pin['bytes'] and digest(destination) == pin['sha256'],
-                    'Reused framework bytes changed during copy')
-            return
         if name == 'archive-derived-ardia-source':
             expected = self.record['inputs']['source']['ardia']
             require(cwd == self.ardia and argv[-1] == 'HEAD' and self.ardia_identity() == expected,
@@ -571,7 +568,7 @@ def run_phase(args, root, developer, runtime, metal_evidence=None):
         retry = getattr(args, 'retry_package_receipt_sha256', None)
         if retry is not None:
             require(args.phase == 'package', 'Framework reuse is limited to packaging')
-            builder.reuse_archive = reusable_framework(root, state, retry, producer)
+            check_package_retry(root, state, retry, producer)
             builder.record.update(packageProducer=producer, previousPackageReceiptSHA256=retry)
             producer = state['inputs']['producer']
         builder.record.update(producer=producer, toolchain=toolchain)
@@ -616,7 +613,7 @@ def run_phase(args, root, developer, runtime, metal_evidence=None):
         builder.record['derivedSource'] = derived
         builder.bind_build_environment()
         inputs = {'producer': producer, 'toolchain': toolchain, 'source': builder.input_seal()}
-        permit_phase(args.phase, state, inputs, state.get('reuseProof'))
+        permit_phase(args.phase, state, inputs, state.get('reuseProof'), reviewed_retry=retry is not None)
         builder.record.update(preparedReceipt=state['preparedReceipt'], preparedReceiptSHA256=state['preparedReceiptSHA256'],
                               inputs=inputs)
         builder.save()
@@ -699,7 +696,7 @@ def main(argv=None):
     parser.add_argument('--workspace', required=True, type=Path)
     parser.add_argument('--developer-dir', type=Path, default=READINESS.DEFAULT_DEVELOPER_DIR)
     parser.add_argument('--deadline-seconds', type=int, help='Optional elapsed limit for this invocation')
-    parser.add_argument('--retry-package-receipt-sha256', help='Reuse a reviewed framework after the source archive size failure')
+    parser.add_argument('--retry-package-receipt-sha256', help='Repackage the sealed build after reviewing an earlier packaging receipt')
     args = parser.parse_args(argv)
     if args.deadline_seconds is not None and args.deadline_seconds <= 0:
         parser.error('--deadline-seconds must be positive')
