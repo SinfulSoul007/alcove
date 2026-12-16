@@ -154,6 +154,27 @@ import BrowserCore
             var changed=bytes;changed[changed.count/2] ^= 1
             do{_ = try EngineOriginalUBlockRelease.prepare(changed,stagingRoot:root);check(false,"Same-size altered release is rejected")}catch{check(true,"Same-size altered release is rejected before extraction")}
             let profileID=UUID(),published=try EngineOriginalUBlockRelease.publish(prepared,profileID:profileID,profileDirectory:root)
+            func registry(_ paths: [String]) throws -> EngineExtensionCatalog {
+                let rows = paths.enumerated().map { index, path -> [String: Any] in
+                    ["id": String(repeating: index == 0 ? "a" : "b", count: 32), "name": "uBlock Origin",
+                     "version": EngineOriginalUBlockRelease.version, "description": "", "location": "unpacked",
+                     "state": "disabled", "enabled": false, "incognito": false, "fileAccess": false,
+                     "userScriptsAvailable": false, "userScripts": false, "pinned": false, "mayModify": false,
+                     "blockedByPolicy": true, "permissions": [], "sites": [], "errors": [],
+                     "siteAccess": NSNull(), "optionsUrl": NSNull(), "homepageUrl": NSNull(), "path": path]
+                }
+                return try EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": rows]))
+            }
+            let location = published.url.path
+            let catalog = try registry([location + "-other", location])
+            check(EngineOriginalUBlockRelease.installedEntry(in: catalog, profileID: profileID, profileDirectory: root)?.id == String(repeating: "b", count: 32),
+                  "A newly read catalog locates the actual published release even when disabled and beside a namesake")
+            check(EngineOriginalUBlockRelease.installedEntry(in: catalog, profileID: UUID(), profileDirectory: root) == nil &&
+                  EngineOriginalUBlockRelease.installedEntry(in: catalog, profileID: profileID, profileDirectory: root.appendingPathComponent("other")) == nil,
+                  "A different profile ID or engine directory cannot claim the same release")
+            let ambiguous = try registry([location, location])
+            check(EngineOriginalUBlockRelease.installedEntry(in: ambiguous, profileID: profileID, profileDirectory: root) == nil,
+                  "Multiple registrations of one path never target an arbitrary extension")
             let sourceFiles=try ExtensionZIP.read(bytes).filter{!$0.isDirectory}
             let unchanged=try sourceFiles.allSatisfy{entry in try Data(contentsOf:published.url.appendingPathComponent(String(entry.path.dropFirst("uBlock0.chromium/".count))))==entry.data}
             check(unchanged,"Every installed upstream resource remains byte-for-byte unmodified")

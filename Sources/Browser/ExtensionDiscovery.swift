@@ -1,6 +1,29 @@
 import SwiftUI
 import BrowserCore
 
+/// Keep the user's chosen card separate from a pasted link. A stale card must
+/// not authorize a different search, hidden category or the original uBlock ZIP.
+enum ExtensionDiscoverySelection: Equatable {
+    case pasted(ExtensionStoreLocation)
+    case suggestion(ExtensionStoreLocation)
+
+    var listing: ExtensionStoreLocation {
+        switch self {
+        case .pasted(let value), .suggestion(let value): value
+        }
+    }
+
+    func isVisible(in input: String, category: EngineExtensionSuggestion.Category?) -> Bool {
+        let direct = EngineExtensionSuggestion.directListing(input)
+        switch self {
+        case .pasted(let listing): return direct == listing
+        case .suggestion(let listing):
+            return direct == nil && EngineExtensionSuggestion.matching(input, category: category)
+                .contains { $0.listing == listing }
+        }
+    }
+}
+
 /// Both engines filter local metadata. Only an explicit action opens a store page.
 struct ExtensionDiscoveryControls: View {
     @Binding var storeInput: String
@@ -86,6 +109,7 @@ struct ExtensionSuggestionCard: View {
     let item: EngineExtensionSuggestion
     let installed: Bool
     let busy: Bool
+    let review: (() -> Void)?
     let open: () -> Void
 
     var body: some View {
@@ -94,16 +118,53 @@ struct ExtensionSuggestionCard: View {
         case .reading: .indigo
         case .productivity: .orange
         }
-        return Button { open() } label: {
-            ExtensionDiscoveryLabel(name: item.name, symbol: item.symbol, tint: tint, summary: item.summary,
-                        detail: installed ? "Installed" : item.category.rawValue,
-                        action: installed ? "Manage" : "View Listing",
-                        icon: installed ? "slider.horizontal.3" : "arrow.up.right")
-                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+        return VStack(alignment: .leading, spacing: 7) {
+            Button(action: open) {
+                ExtensionCardHeading(name: item.name, symbol: item.symbol, tint: tint, summary: item.summary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("AlcoveExtensionSuggestion-" + item.id)
+            .help(installed ? "Show this extension in Installed" : "Open this listing in the Chrome Web Store")
+            HStack(spacing: 6) {
+                if installed || review == nil {
+                    Text(installed ? "Installed" : item.category.rawValue).foregroundStyle(.secondary)
+                    Spacer(minLength: 2)
+                }
+                Button(action: open) {
+                    Label(installed ? "Manage" : "View Listing", systemImage: installed ? "slider.horizontal.3" : "arrow.up.right")
+                        .foregroundStyle(.tint).fontWeight(.medium)
+                }
+                .buttonStyle(.plain).accessibilityLabel((installed ? "Manage " : "View listing for ") + item.name)
+                if let review, !installed {
+                    Spacer(minLength: 2)
+                    Button("Add to Alcove…", action: review)
+                        .buttonStyle(.borderedProminent).controlSize(.small).fixedSize()
+                        .accessibilityLabel("Add \(item.name) to Alcove")
+                        .accessibilityIdentifier("AlcoveAddSuggestion-" + item.id)
+                        .help("Download \(item.name) and review its permissions before installing")
+                }
+            }.font(.caption).frame(minHeight: 20)
         }
-        .buttonStyle(.plain).disabled(busy)
-        .accessibilityIdentifier("AlcoveExtensionSuggestion-" + item.id)
-        .help(installed ? "Show this extension in Installed" : "Open this listing in the Chrome Web Store")
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 12))
+        .disabled(busy)
+    }
+}
+
+private struct ExtensionCardHeading: View {
+    let name: String
+    let symbol: String
+    let tint: Color
+    let summary: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Image(systemName: symbol).foregroundStyle(tint).frame(width: 24, height: 24)
+                    .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
+                Text(name).font(.headline)
+            }
+            Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
     }
 }
 
@@ -118,17 +179,12 @@ struct ExtensionDiscoveryLabel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Image(systemName: symbol).foregroundStyle(tint).frame(width: 24, height: 24)
-                    .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
-                Text(name).font(.headline)
-            }
-            Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+            ExtensionCardHeading(name: name, symbol: symbol, tint: tint, summary: summary)
             HStack {
                 Text(detail).foregroundStyle(.secondary)
                 Spacer()
                 Label(action, systemImage: icon).foregroundStyle(.tint).fontWeight(.medium)
-            }.font(.caption)
+            }.font(.caption).frame(minHeight: 20)
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())

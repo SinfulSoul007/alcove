@@ -33,6 +33,8 @@ import BrowserCore
         window.isReleasedWhenClosed=false;defer{window.close()}
         do {
             let f = Fixture(), item = EngineExtensionSuggestion.matching("Dark Reader").first!
+            var attemptedReinstall = false
+            f.actions.reviewStore = { _, _, _ in attemptedReinstall = true; return {} }
             f.start()
             check(f.model.section == .discover && f.destinations.isEmpty && f.windows.isEmpty,
                   "An empty normal profile shows local suggestions without any navigation or installer")
@@ -55,6 +57,8 @@ import BrowserCore
             f.model.openSuggestion(item)
             check(f.destinations.count == 1 && f.model.busy, "A pending registry refresh suppresses a stale suggestion")
             f.flush()
+            f.model.reviewSelection(.suggestion(item.listing), from: window)
+            check(!attemptedReinstall && !f.model.busy, "An installed suggestion cannot start a second package review")
             f.model.openSuggestion(item)
             check(f.model.section == .installed && f.model.filteredEntries.map(\.id) == [item.id] &&
                   f.destinations.count == 1 && f.windows.isEmpty,
@@ -108,39 +112,94 @@ import BrowserCore
         }
         do {
             let f = Fixture()
+            let directory = URL(fileURLWithPath: "/original/profile", isDirectory: true)
+            let path = "/original/profile/AlcoveExtensions/\(f.profileID.uuidString)/E385A5F7-7B15-4AA7-96DC-F7CA1C6423CD/ea3a7030a6b513cf99a673fd13f8cd89ece91dcb00ba44fd80d3db92f0a5ad51"
+            let unpackedID = String(repeating: "g", count: 32)
+            var installs = 0
+            f.actions.originalUBlockProfileDirectory = directory
+            f.actions.installOriginalUBlock = { _, _ in installs += 1; return {} }
+            let row: [String: Any] = [
+                "id": unpackedID, "name": "uBlock Origin", "version": "1.77.0", "description": "",
+                "state": "disabled", "location": "unpacked", "enabled": false, "incognito": false, "fileAccess": false,
+                "userScriptsAvailable": false, "userScripts": false, "pinned": false, "mayModify": false,
+                "blockedByPolicy": true, "permissions": [], "sites": [], "errors": [],
+                "siteAccess": NSNull(), "optionsUrl": NSNull(), "homepageUrl": NSNull(), "path": path
+            ]
+            var namesake = row
+            namesake["id"] = id
+            namesake["path"] = path + "-copy"
+            f.catalog = try! EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [row, namesake]]))
+            f.start()
+            f.model.section = .discover
+            let installed = f.model.installedOriginalUBlock!
+            f.model.installOriginalUBlock(from: window)
+            f.model.manageOriginalUBlock(installed)
+            check(installs == 0 && f.model.section == .installed && f.model.filteredEntries.map(\.id) == [unpackedID],
+                  "Original uBlock opens its local registry row without reinstalling or selecting a namesake")
+            f.model.section = .discover
+            f.catalog = try! EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [namesake]]))
+            f.model.refresh(); f.flush()
+            f.model.manageOriginalUBlock(installed)
+            check(f.model.installedOriginalUBlock == nil && f.model.section == .discover && installs == 0,
+                  "A stale Manage button cannot install a package or focus a different extension after removal")
+        }
+        do {
+            let f = Fixture()
             let pasted = try! ExtensionStoreLocation(String(repeating: "b", count: 32))
             let original = try! ExtensionStoreLocation(id)
             var requested: [String] = []
-            f.actions.reviewStore = { [weak f] listing, owner, answer in
+            f.actions.reviewStore = { [weak f] selection, owner, answer in
                 guard let f else { return {} }
-                requested.append(listing.id)
+                requested.append(selection.listing.id)
                 f.windows.append(ObjectIdentifier(owner))
                 f.answers.append(answer)
                 return { [weak f] in f?.cancels += 1 }
             }
             f.start()
             f.model.storeInput = "https://chromewebstore.google.com/detail/name/" + pasted.id + "?hl=en#listing"
-            check(f.model.canReview(pasted) && requested.isEmpty, "Recognizing a pasted store ID never starts a download")
-            f.model.reviewPastedListing(original, from: window)
+            check(f.model.canReview(.pasted(pasted)) && requested.isEmpty, "Recognizing a pasted store ID never starts a download")
+            f.model.reviewSelection(.pasted(original), from: window)
             f.model.section = .installed
-            f.model.reviewPastedListing(pasted, from: window)
+            f.model.reviewSelection(.pasted(pasted), from: window)
             f.model.section = .discover
             f.model.storeInput = original.id
-            f.model.reviewPastedListing(original, from: window)
-            f.model.reviewPastedListing(pasted, from: window)
+            f.model.reviewSelection(.pasted(original), from: window)
+            f.model.reviewSelection(.pasted(pasted), from: window)
             check(requested.isEmpty, "A stale result, another section and the original uBlock ID cannot start generic review")
             f.model.storeInput = pasted.id
-            f.model.reviewPastedListing(pasted, from: window)
-            f.model.reviewPastedListing(pasted, from: window)
+            f.model.reviewSelection(.pasted(pasted), from: window)
+            f.model.reviewSelection(.pasted(pasted), from: window)
             check(requested == [pasted.id] && f.windows == [ObjectIdentifier(window)] && f.model.busy &&
                   f.destinations.isEmpty, "An explicit action requests a single native review for the exact extension and window")
             check(f.model.cancelInstallation() && f.cancels == 1, "Manager cancellation ends the pending native review")
             f.answers.first?(.success(pasted.id))
             f.flush()
             check(f.loads == 1 && !f.model.busy, "A late store reply cannot refresh after cancellation")
+            let lite = EngineExtensionSuggestion.matching("uBlock Origin Lite").first!.listing
+            f.model.storeInput = "ublock"
+            f.model.category = .reading
+            f.model.reviewSelection(.suggestion(lite), from: window)
+            f.model.category = .privacy
+            f.model.reviewSelection(.pasted(lite), from: window)
+            f.model.reviewSelection(.suggestion(original), from: window)
+            f.model.reviewSelection(.suggestion(pasted), from: window)
+            f.model.storeInput = lite.id
+            f.model.reviewSelection(.suggestion(lite), from: window)
+            check(requested == [pasted.id], "Hidden, unlisted, pasted and original uBlock results never reuse a stale Add button")
+            f.model.storeInput = "ublock"
+            let choice = ExtensionDiscoverySelection.suggestion(lite)
+            f.model.reviewSelection(choice, from: window)
+            f.model.reviewSelection(choice, from: window)
+            check(requested == [pasted.id, lite.id] && f.model.busy && f.destinations.isEmpty &&
+                  f.windows == Array(repeating: ObjectIdentifier(window), count: 2),
+                  "Add to Alcove reviews the visible Lite suggestion once in its original window without store navigation")
+            check(f.model.cancelInstallation() && f.cancels == 2 && f.model.storeInput == "ublock" && f.model.category == .privacy,
+                  "Cancelling a suggested extension review preserves the search and filter")
             f.valid = false
-            f.model.reviewPastedListing(pasted, from: window)
-            check(requested.count == 1, "A lost profile cannot review pasted store packages")
+            f.model.reviewSelection(choice, from: window)
+            f.model.storeInput = pasted.id
+            f.model.reviewSelection(.pasted(pasted), from: window)
+            check(requested.count == 2, "A lost profile cannot review pasted links or suggested packages")
         }
         do{let f=Fixture();f.start();f.browseResult=false;f.model.browse(.webStore);check(f.model.installationError == .unavailable && f.model.errorMessage != nil,"Failed native browse is visibly unavailable")}
         do{let f=Fixture();f.start();f.valid=false;f.model.browse(.webStore);f.model.loadUnpacked(from:window);check(f.destinations.isEmpty && f.windows.isEmpty && f.model.installationError == .unavailable,"Revoked original profile refuses both browse and local loading")}

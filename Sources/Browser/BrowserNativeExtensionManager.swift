@@ -21,7 +21,8 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     let loadUnpacked:@MainActor(NSWindow,@escaping Completion)->Cancel
     var installCRX:(@MainActor(NSWindow,@escaping Completion)->Cancel)?=nil
     var installOriginalUBlock:(@MainActor(NSWindow,@escaping Completion)->Cancel)?=nil
-    var reviewStore: (@MainActor (ExtensionStoreLocation, NSWindow, @escaping Completion) -> Cancel)?
+    var originalUBlockProfileDirectory: URL? = nil
+    var reviewStore: (@MainActor (ExtensionDiscoverySelection, NSWindow, @escaping Completion) -> Cancel)?
 }
 
 @MainActor final class BrowserNativeExtensionManagerModel:ObservableObject {
@@ -31,6 +32,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     private final class Confirmation {var cancel:Cancel?}
     private final class Installation {let id=UUID();var cancel:Cancel?}
     let profileID:UUID,profileName:String
+    @Published var category: EngineExtensionSuggestion.Category?
     @Published var storeInput = "" {
         didSet {
             if !busy && oldValue != storeInput { installationError = nil }
@@ -101,15 +103,17 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         clearConfirmation();installationError=nil
         guard actions.isCurrent(),actions.browse(destination) else{installationError = .unavailable;return}
     }
-    func canReview(_ listing: ExtensionStoreLocation) -> Bool {
-        guard !busy, !isClosed, section == .discover, installationActions?.reviewStore != nil,
-              let catalog, error == nil, EngineExtensionSuggestion.directListing(storeInput) == listing else { return false }
-        return !catalog.entries.contains { $0.id == listing.id }
+    var canOfferStoreReview: Bool {
+        !isClosed && section == .discover && installationActions?.reviewStore != nil && catalog != nil && error == nil
     }
-    func reviewPastedListing(_ listing: ExtensionStoreLocation, from window: NSWindow) {
-        guard canReview(listing), let review = installationActions?.reviewStore else { return }
+    func canReview(_ selection: ExtensionDiscoverySelection) -> Bool {
+        guard !busy, canOfferStoreReview, let catalog, selection.isVisible(in: storeInput, category: category) else { return false }
+        return !catalog.entries.contains { $0.id == selection.listing.id }
+    }
+    func reviewSelection(_ selection: ExtensionDiscoverySelection, from window: NSWindow) {
+        guard canReview(selection), let review = installationActions?.reviewStore else { return }
         beginInstallation(from: window) { owner, complete in
-            review(listing, owner, complete)
+            review(selection, owner, complete)
         }
     }
     var hasCRXInstallationAction:Bool{installationActions?.installCRX != nil}
@@ -118,8 +122,17 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         beginInstallation(from:window,choose:choose)
     }
     var hasOriginalUBlockInstallationAction:Bool{installationActions?.installOriginalUBlock != nil}
+    var installedOriginalUBlock: EngineExtensionCatalogEntry? {
+        guard !isClosed, let catalog, let directory = installationActions?.originalUBlockProfileDirectory else { return nil }
+        return EngineOriginalUBlockRelease.installedEntry(in: catalog, profileID: profileID, profileDirectory: directory)
+    }
+    func manageOriginalUBlock(_ entry: EngineExtensionCatalogEntry) {
+        guard !isClosed, installationActions?.isCurrent() == true, !busy, error == nil,
+              installedOriginalUBlock == entry else { return }
+        focusInstalled(entry)
+    }
     func installOriginalUBlock(from window:NSWindow){
-        guard let choose=installationActions?.installOriginalUBlock else{return}
+        guard installedOriginalUBlock == nil, let choose=installationActions?.installOriginalUBlock else{return}
         beginInstallation(from:window,choose:choose)
     }
     func loadUnpacked(from window:NSWindow){
@@ -286,8 +299,8 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
             load: { [weak window] in if let window { model.loadUnpacked(from: window) } },
             installCRX: { [weak window] in if let window { model.installCRX(from: window) } },
             installOriginalUBlock: { [weak window] in if let window { model.installOriginalUBlock(from: window) } },
-            reviewStore: { [weak window] listing in
-                if let window { model.reviewPastedListing(listing, from: window) }
+            reviewStore: { [weak window] selection in
+                if let window { model.reviewSelection(selection, from: window) }
             }
         ))
         sourceObservation=NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:sourceWindow,queue:.main){[weak self] _ in
@@ -348,15 +361,14 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
 
 private struct NativeExtensionManagerView:View {
     @ObservedObject var model:BrowserNativeExtensionManagerModel
-    @State private var category: EngineExtensionSuggestion.Category?
     let remove:(String)->Void
     let load:()->Void
     let installCRX:()->Void
     let installOriginalUBlock:()->Void
-    let reviewStore: (ExtensionStoreLocation) -> Void
+    let reviewStore: (ExtensionDiscoverySelection) -> Void
     private var showOriginalResult: Bool {
         model.section == .discover && model.hasOriginalUBlockInstallationAction &&
-            EngineExtensionSuggestion.matchesOriginalUBlock(model.storeInput, category: category)
+            EngineExtensionSuggestion.matchesOriginalUBlock(model.storeInput, category: model.category)
     }
     var body:some View {
         VStack(alignment:.leading,spacing:12){
@@ -390,7 +402,12 @@ private struct NativeExtensionManagerView:View {
                 Divider()
                 HStack {
                     if model.hasOriginalUBlockInstallationAction && !showOriginalResult {
-                        Button("Install uBlock Origin…",systemImage:"shield.lefthalf.filled",action:installOriginalUBlock)
+                        if let installed = model.installedOriginalUBlock {
+                            Button("Manage uBlock Origin", systemImage: "slider.horizontal.3") { model.manageOriginalUBlock(installed) }
+                                .disabled(model.error != nil)
+                        } else {
+                            Button("Install uBlock Origin…",systemImage:"shield.lefthalf.filled",action:installOriginalUBlock)
+                        }
                     }
                     Button("Releases",systemImage:"arrow.up.right.square"){model.browse(.originalUBlockReleases)}
                         .accessibilityLabel("Original uBlock Origin releases").help("Open original uBlock Origin releases")
@@ -405,20 +422,20 @@ private struct NativeExtensionManagerView:View {
     }
 
     @ViewBuilder private var discovery: some View {
-        let suggestions = EngineExtensionSuggestion.matching(model.storeInput, category: category)
-        ExtensionDiscoveryControls(storeInput: $model.storeInput, category: $category, busy: model.busy, browse: model.browseStore)
+        let suggestions = EngineExtensionSuggestion.matching(model.storeInput, category: model.category)
+        ExtensionDiscoveryControls(storeInput: $model.storeInput, category: $model.category, busy: model.busy, browse: model.browseStore)
         if let listing = EngineExtensionSuggestion.directListing(model.storeInput) {
             let installed = model.catalog?.entries.first { $0.id == listing.id }
             ScrollView {
                 ExtensionListingCard(listing: listing, installedName: installed?.name, browse: model.browseStore,
-                                     review: model.canReview(listing) ? reviewStore : nil)
+                                     review: model.canOfferStoreReview ? { reviewStore(.pasted($0)) } : nil)
                     .disabled(model.busy).padding(3)
-                if installed == nil && !model.busy && !model.canReview(listing) { storeInstructions }
+                if installed == nil && !model.busy && !model.canOfferStoreReview { storeInstructions }
             }
         } else if suggestions.isEmpty && !showOriginalResult {
             VStack(spacing: 8) {
                 Text("No matching suggestions").font(.headline)
-                Button("Show All Suggestions") { model.storeInput = ""; category = nil }
+                Button("Show All Suggestions") { model.storeInput = ""; model.category = nil }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             storeInstructions
@@ -426,7 +443,8 @@ private struct NativeExtensionManagerView:View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12)], spacing: 12) {
                     if showOriginalResult { originalResult }
                     ForEach(suggestions) { item in
-                        ExtensionSuggestionCard(item: item, installed: model.installedSuggestion(item) != nil, busy: model.busy) {
+                        ExtensionSuggestionCard(item: item, installed: model.installedSuggestion(item) != nil, busy: model.busy,
+                                                review: model.canOfferStoreReview ? { reviewStore(.suggestion(item.listing)) } : nil) {
                             model.openSuggestion(item)
                         }
                     }
@@ -436,23 +454,31 @@ private struct NativeExtensionManagerView:View {
     }
 
     private var storeInstructions: some View {
-        Text("Choose View in Alcove on a store listing to review permissions or manage an installed extension. Compatibility varies by extension.")
+        Text(model.canOfferStoreReview
+             ? "Add to Alcove downloads the extension for permission review. Compatibility varies by extension."
+             : "Choose View in Alcove on a store listing to review permissions or manage an installed extension. Compatibility varies by extension.")
             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     // The original is a reviewed release from the project's own repository.
     // Keep the installer separate from both store navigation and CRX import.
     private var originalResult: some View {
-        Button(action: installOriginalUBlock) {
+        let installed = model.installedOriginalUBlock
+        return Button {
+            if let installed { model.manageOriginalUBlock(installed) }
+            else { installOriginalUBlock() }
+        } label: {
             ExtensionDiscoveryLabel(name: "uBlock Origin", symbol: "shield.lefthalf.filled", tint: .teal,
                         summary: "Original release by gorhill. Updates are manual.",
-                        detail: EngineOriginalUBlockRelease.version,
-                        action: "Download & Review…", icon: "arrow.down.circle")
+                        detail: installed == nil ? EngineOriginalUBlockRelease.version : "Installed",
+                        action: installed == nil ? "Download & Review…" : "Manage",
+                        icon: installed == nil ? "arrow.down.circle" : "slider.horizontal.3")
                 .background(.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
         }
-        .buttonStyle(.plain).disabled(model.busy)
+        .buttonStyle(.plain).disabled(model.busy || (installed != nil && model.error != nil))
         .accessibilityIdentifier("AlcoveOriginalUBlockResult")
-        .help("Download the original release from GitHub and review its permissions before installing")
+        .help(installed == nil ? "Download the original release from GitHub and review its permissions before installing" :
+              "Show original uBlock Origin in Installed")
     }
 
     @ViewBuilder private var installed: some View {

@@ -124,8 +124,10 @@ import BrowserCore
         } else { marketplace?.open(destination) }
         showsMarketplace = true
     }
-    func reviewPastedListing(_ listing: ExtensionStoreLocation) {
-        guard canDiscover, !showsMarketplace, EngineExtensionSuggestion.directListing(search) == listing else { return }
+    func reviewSelection(_ selection: ExtensionDiscoverySelection, in profileID: UUID) {
+        guard canDiscover, !showsMarketplace, profileID == session.profileID,
+              selection.isVisible(in: search, category: category) else { return }
+        let listing = selection.listing
         // A second window may have installed it since the card appeared.
         // Never turn an Add action into an update without the user's choice.
         if records.contains(where: { $0.runtimeIdentifier == listing.id }) {
@@ -513,6 +515,7 @@ private struct ExtensionManagerView:View {
     }
 
     private var discovery: some View {
+        let profileID = model.session.profileID
         let suggestions = EngineExtensionSuggestion.matching(model.search, category: model.category)
         let original = EngineExtensionSuggestion.matchesOriginalUBlock(model.search, category: model.category)
         return VStack(alignment: .leading, spacing: 12) {
@@ -522,7 +525,7 @@ private struct ExtensionManagerView:View {
             if let listing = direct {
                 let installed = model.records.first { $0.runtimeIdentifier == listing.id }
                 ExtensionListingCard(listing: listing, installedName: installed?.name, browse: model.browseMarketplace,
-                                     review: model.reviewPastedListing)
+                                     review: { model.reviewSelection(.pasted($0), in: profileID) })
                 if installed == nil {
                     Text("Add to Alcove downloads the package for review. You choose which permissions to allow before installing.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -531,7 +534,7 @@ private struct ExtensionManagerView:View {
                 Label("Original uBlock Origin is unavailable in WebKit. uBlock Origin Lite is a separate extension.", systemImage: "info.circle")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Filter locally or open the Chrome Web Store. Choose Add to Alcove on a listing to review permissions. Compatibility varies.")
+                Text("Add to Alcove downloads the extension for permission review. Compatibility varies by extension.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if original && suggestions.isEmpty {
@@ -544,7 +547,8 @@ private struct ExtensionManagerView:View {
             } else if direct == nil {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 215), spacing: 12)], spacing: 12) {
                     ForEach(suggestions) { item in
-                        ExtensionSuggestionCard(item: item, installed: model.installedSuggestion(item) != nil, busy: model.busy) {
+                        ExtensionSuggestionCard(item: item, installed: model.installedSuggestion(item) != nil, busy: model.busy,
+                                                review: { model.reviewSelection(.suggestion(item.listing), in: profileID) }) {
                             model.openSuggestion(item)
                         }
                     }

@@ -103,7 +103,9 @@ import AppKit
         },loadUnpacked:{window,complete in choose(.unpacked,window,complete)},installCRX:{window,complete in choose(.crx,window,complete)},installOriginalUBlock:{[weak installer,weak entry] window,complete in
             guard let installer,let entry,entry.controller?.window === window,available() else{complete(.failure(.unavailable));return{}}
             return installer.installOriginalUBlock(from:window,profileID:profileID,profileName:profileName,scope:entry.scope,cachedCurrent:cachedCurrent,observe:observe,complete:complete)
-        }, reviewStore: { [weak self, weak entry, weak installer] listing, window, complete in
+        }, originalUBlockProfileDirectory: URL(fileURLWithPath: scope.directory, isDirectory: true),
+           reviewStore: { [weak self, weak entry, weak installer] selection, window, complete in
+            let listing = selection.listing
             guard let entry, let installer, entry.controller?.window === window, available(),
                   !entry.scope.profile.offTheRecord, EngineExtensionStoreListing.permitsPackage(listing) else {
                 complete(.failure(.unavailable)); return {}
@@ -111,7 +113,7 @@ import AppKit
             let cached: @MainActor () -> Bool = { [weak self, weak entry] in
                 guard let self, let entry, !self.stopped, self.entries[entry.key] === entry,
                       let model = entry.controller?.model, !model.isClosed, model.section == .discover,
-                      EngineExtensionSuggestion.directListing(model.storeInput) == listing else { return false }
+                      selection.isVisible(in: model.storeInput, category: model.category) else { return false }
                 return cachedCurrent()
             }
             let current: @MainActor () -> Bool = { [weak window, weak entry] in

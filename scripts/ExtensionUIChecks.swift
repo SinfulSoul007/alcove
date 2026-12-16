@@ -12,7 +12,7 @@ actor OwnedExtensionUITransport {
         started = true
         return await withCheckedContinuation {reply=$0}
     }
-    func release() {reply?.resume(returning:Data("{}".utf8));reply=nil}
+    func release() {started=false;reply?.resume(returning:Data("{}".utf8));reply=nil}
 }
 
 @main struct ExtensionUIChecks {
@@ -132,6 +132,21 @@ actor OwnedExtensionUITransport {
                 try await capture(controller.window, "Privacy")
                 controller.window?.setContentSize(NSSize(width: 500, height: 400))
                 try await capture(controller.window, "Compact")
+                model.category = .reading
+                model.reviewSelection(.suggestion(listing), in: profile)
+                model.category = .privacy
+                model.reviewSelection(.suggestion(listing), in: other)
+                model.reviewSelection(.pasted(listing), in: profile)
+                check(!model.busy && session.currentReview == nil, "Stale profile, category or link actions cannot start a suggestion review")
+                model.reviewSelection(.suggestion(listing), in: profile)
+                for _ in 0..<200 { if await reviewGate.started { break }; try await Task.sleep(for: .milliseconds(10)) }
+                let beganSuggestion = await reviewGate.started
+                check(beganSuggestion && model.busy && model.marketplace == nil && session.currentReview == nil &&
+                      store.extensionRecords(profileID: profile).isEmpty, "Discover can review Lite with no navigation or automatic installation")
+                model.cancel()
+                await reviewGate.release()
+                check(!model.busy && model.search == "ublock" && model.category == .privacy,
+                      "Cancelled card review retains the user's search and category")
                 model.search = "https://chromewebstore.google.com/detail/an-untrusted-title/" + String(repeating: "a", count: 32) + "?src=test#reviews"
                 check(EngineExtensionSuggestion.directListing(model.search)?.id == String(repeating: "a", count: 32) &&
                       model.marketplace == nil && session.currentReview == nil && !model.busy,
@@ -143,9 +158,9 @@ actor OwnedExtensionUITransport {
                 try await capture(controller.window, "OriginalUBlock")
                 model.search = pasted
                 let direct = try ExtensionStoreLocation(String(repeating: "a", count: 32))
-                model.reviewPastedListing(listing)
+                model.reviewSelection(.pasted(listing), in: profile)
                 check(!model.busy && session.currentReview == nil, "A stale Add action cannot review a different listing")
-                model.reviewPastedListing(direct)
+                model.reviewSelection(.pasted(direct), in: profile)
                 for _ in 0..<200 { if await reviewGate.started { break }; try await Task.sleep(for: .milliseconds(10)) }
                 let beganReview = await reviewGate.started
                 check(beganReview && model.busy && model.marketplace == nil && session.currentReview == nil &&
