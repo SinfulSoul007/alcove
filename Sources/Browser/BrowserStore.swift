@@ -821,7 +821,9 @@ final class BrowserStore: NSObject, ObservableObject, WKNavigationDelegate, WKUI
             try existingEaselDrafts?.flush(tabID: id)
             commandVisible = false
             update(id) { $0.url = url.absoluteString; $0.title = url.host ?? "Page" }
-            loadWebsite(view(for: id), to: url)
+            // This command owns the navigation. Restoring the URL just assigned
+            // above would issue it twice and dismiss the first policy decision.
+            loadWebsite(view(for: id, deferringInitialNavigation: true), to: url)
         } catch {
             if let nativeGeneration,tabSelectionGeneration != nativeGeneration { return }
             if editing {

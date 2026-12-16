@@ -21,6 +21,33 @@ import BrowserCore
         let url=URL(string:"https://listed.alcove.example/owned")!
         var checks=0,failures=0
         func check(_ value:Bool,_ name:String){checks+=1;print("\(value ? "PASS":"FAIL"): \(name)");if !value {failures+=1}}
+        // Exercise a real command on the first view for this tab. A second
+        // navigation would cancel its own warning and restore a blank address.
+        do {
+            let fresh = BrowserStore(isPrivate: true, dataRoot: root.appendingPathComponent("cold"), websiteProtection: service)
+            defer { fresh.shutdown() }
+            var decisions = Set<UUID>()
+            let observation = fresh.objectWillChange.sink { [weak fresh] in
+                if let fresh { decisions.formUnion(fresh.websiteProtectionTickets.keys) }
+            }
+            defer { observation.cancel() }
+            fresh.showCommand(new: true)
+            fresh.navigate(url.absoluteString)
+            guard let id = fresh.selectedID, let web = fresh.views[id] else { throw Failure.fixture }
+            for _ in 0..<500 {
+                if fresh.websiteProtectionTicket(for: web)?.assessment != nil { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            // Let the main run loop deliver any remaining policy callbacks.
+            let _ = try? await web.evaluateJavaScript("document.readyState")
+            let warning = fresh.websiteProtectionTicket(for: web)
+            check(decisions.count == 1 && warning?.url == url && warning?.assessment != nil,
+                  "Submitting a new-tab command requests exactly one decision for a listed site")
+            check(fresh.tab(id)?.url == url.absoluteString, "A held command keeps its address until the user decides")
+            warning?.cancel()
+            check(fresh.tab(id)?.url == "" && fresh.websiteProtectionTickets.isEmpty,
+                  "Canceling the only request restores the original blank page")
+        }
         var first=[Bool]()
         let ticket=store.decideWebsiteProtection(webA,url:url,kind:.navigation(isMainFrame:true)){first.append($0)}
         guard let ticket else {throw Failure.fixture}
