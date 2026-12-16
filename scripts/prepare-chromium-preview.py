@@ -188,6 +188,10 @@ def stage_framework(archive_path, destination, expected=None, pin=None):
             path = destination / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.symlink_to(entry['target'])
+            # macOS applies the extractor's umask to the link itself. Restore
+            # the authenticated mode without ever chmod'ing its target.
+            if stat.S_IMODE(path.lstat().st_mode) != entry['mode'] and os.chmod in os.supports_follow_symlinks:
+                os.chmod(path, entry['mode'], follow_symlinks=False)
     for name, entry in expected.items():
         if entry['type'] == 'directory':
             (destination / name).chmod(entry['mode'])

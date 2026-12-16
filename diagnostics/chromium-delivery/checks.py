@@ -40,6 +40,23 @@ class PreviewChecks(unittest.TestCase):
                     output.addfile(member, io.BytesIO(value))
         return path
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS has per-symlink modes')
+    def test_staging_restores_link_mode_independently_of_target_and_umask(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            probe = root / 'probe'
+            probe.symlink_to('missing')
+            link_mode = 0o700 if probe.lstat().st_mode & 0o777 != 0o700 else 0o755
+            archive = self.archive(root, [
+                ('Chromium Framework.framework', 'directory', None, 0o700),
+                ('Chromium Framework.framework/native', 'file', b'engine', 0o600),
+                ('Chromium Framework.framework/alias', 'link', 'native', link_mode),
+            ])
+            self.builder.stage_framework(archive, root / 'stage')
+            alias = root / 'stage/Chromium Framework.framework/alias'
+            self.assertEqual(alias.lstat().st_mode & 0o777, link_mode)
+            self.assertEqual(alias.stat().st_mode & 0o777, 0o600)
+
     def test_valid_framework_preserves_bytes_modes_and_internal_links(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
