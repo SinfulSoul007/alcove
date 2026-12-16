@@ -213,11 +213,26 @@ import ScreenCaptureKit
         let presentationSource = ConnectionInformationSource(store: store, web: web)
         let other = BrowserStore(isPrivate: true, dataRoot: root.appendingPathComponent("other"), keyProvider: { _ in key })
         defer { other.shutdown() }
+        let originalDocument = store.documentIdentity(for: web)
+        let originalPresentation = store.presentationIdentity(for: web)
         store.transferDocumentBindings(for: web, to: other)
+        check(web.window == nil && ConnectionInformationSource(store: store, web: web) == nil,
+              "A transferred page has no connection source while detached")
+        other.transferDocumentBindings(for: web, to: store)
+        container.addSubview(web)
+        check(web.window === window && store.documentIdentity(for: web) === originalDocument &&
+              store.presentationIdentity(for: web) !== originalPresentation,
+              "The same document returns to its window with a new presentation identity")
         check(presentationSource?.isCurrent == false, "An away-and-back presentation epoch revokes its earlier connection capture")
-        let shutdownSource = ConnectionInformationSource(store: store, web: web)
+        let closingReader = DeferredConnectionReader()
+        guard let shutdownSource = ConnectionInformationSource(store: store, web: web, reader: closingReader),
+              shutdownSource.isCurrent else { throw CocoaError(.featureUnsupported) }
+        let pendingClose = Task { @MainActor in await shutdownSource.certificates() }
+        guard await wait({ closingReader.pending != nil }) else { throw CocoaError(.featureUnsupported) }
         store.shutdown()
-        check(shutdownSource?.isCurrent == false, "Browser shutdown revokes the source before asynchronous presentation")
+        closingReader.finish(actualData)
+        let afterShutdown = await pendingClose.value
+        check(!shutdownSource.isCurrent && afterShutdown == nil, "Browser shutdown revokes the source before asynchronous presentation")
         check(!FileManager.default.fileExists(atPath: root.path), "Private connection inspection creates no normal metadata directory")
         print("Connection information native checks: \(checks) checked, \(failures) failed")
         return failures == 0 ? 0 : 1
