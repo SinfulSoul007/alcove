@@ -12,10 +12,12 @@ import BrowserCore
     static let shared=DefaultBrowserController()
     @Published private(set) var state=State()
     let applicationName:String
+    private let eligibility: DefaultBrowserEligibility
     private var request:DefaultBrowserRequest!
     private init(bundle:Bundle = .main,workspace:NSWorkspace = .shared){
         applicationName=bundle.object(forInfoDictionaryKey:"CFBundleDisplayName") as? String ?? "Alcove"
-        let app=Self.eligibleApplication(in:bundle)
+        eligibility = DefaultBrowserEligibility(bundleURL: bundle.bundleURL, info: bundle.infoDictionary ?? [:])
+        let app = eligibility.applicationURL
         request=DefaultBrowserRequest(applicationURL:app,readSchemes:{
             guard let app else{return []}
             let expected=app.standardizedFileURL.resolvingSymlinksInPath()
@@ -28,15 +30,6 @@ import BrowserCore
         },changed:{[weak self] in self?.synchronize()})
         state.canRequest=app != nil
         request.refresh()
-    }
-    private static func eligibleApplication(in bundle:Bundle)->URL? {
-        guard let id=bundle.bundleIdentifier,["dev.openbrowser.mac","dev.openbrowser.chromium-preview"].contains(id),
-              bundle.bundleURL.isFileURL,bundle.bundleURL.pathExtension.lowercased()=="app",
-              bundle.object(forInfoDictionaryKey:"CFBundlePackageType") as? String == "APPL",
-              let types=bundle.object(forInfoDictionaryKey:"CFBundleURLTypes") as? [[String:Any]] else{return nil}
-        let schemes=Set(types.flatMap{($0["CFBundleURLSchemes"] as? [String] ?? []).map{$0.lowercased()}})
-        guard schemes.isSuperset(of:["http","https"]) else{return nil}
-        return bundle.bundleURL
     }
     private func synchronize(){
         state.busy=request.busy;state.isDefault=request.isDefault
@@ -51,6 +44,7 @@ import BrowserCore
     func makeDefault(){guard state.canRequest,!state.busy,!state.isDefault else{return};Task{@MainActor [self] in await request.makeDefault()}}
     var message:String {
         if let failure=state.failure{return failure}
+        if eligibility == .unqualifiedChromium {return "This Chromium preview isn’t ready to be your default browser."}
         if !state.canRequest{return "Open the installed Alcove app to choose it as your default browser."}
         if state.busy{return "Confirm your choice when macOS asks."}
         if state.isDefault{return applicationName+" is your default browser."}

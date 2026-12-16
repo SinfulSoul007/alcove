@@ -8,6 +8,67 @@ import BrowserCore
         let app=URL(fileURLWithPath:"/Applications/Alcove.app")
         let all:Set<String>=["http","https"]
         do {
+            let webKit: [String: Any] = [
+                "CFBundleIdentifier": "dev.openbrowser.mac", "CFBundleExecutable": "Alcove",
+                "CFBundlePackageType": "APPL", "CFBundleShortVersionString": "0.25.0",
+                "AlcoveReleaseTag": "v0.25.0-preview.1",
+                "CFBundleURLTypes": [["CFBundleURLSchemes": ["http", "https"]]]
+            ]
+            let derivedID = "dev.openbrowser.chromium-derived-preview"
+            let retainedID = "dev.openbrowser.chromium-preview"
+            var derived = webKit
+            derived["CFBundleIdentifier"] = derivedID
+            derived["CFBundleExecutable"] = "AlcoveChromiumDerived"
+            derived["NSPrincipalClass"] = "BrowserCrApplication"
+            derived["AlcoveUpdateProduct"] = derivedID
+            derived["AlcoveReleaseTag"] = "v0.25.0-chromium-derived-preview.1"
+            derived["AlcoveChromiumEngineSource"] = String(repeating: "a", count: 40)
+            derived["AlcovePreviewRuntimeQualified"] = true
+            var retained = derived
+            retained["CFBundleIdentifier"] = retainedID
+            retained["CFBundleExecutable"] = "AlcoveChromiumPreview"
+            retained["AlcoveUpdateProduct"] = retainedID
+            retained["AlcoveReleaseTag"] = webKit["AlcoveReleaseTag"]
+            let installed = URL(fileURLWithPath: "/Applications/Alcove Chromium Derived.app")
+            func eligibility(_ info: [String: Any], at url: URL) -> DefaultBrowserEligibility {
+                DefaultBrowserEligibility(bundleURL: url, info: info)
+            }
+            check(eligibility(webKit, at: app) == .eligible(app), "The WebKit app remains eligible without Chromium metadata")
+            check(eligibility(derived, at: installed) == .eligible(installed), "Qualified derived Chromium targets the exact installed bundle")
+            let preview = URL(fileURLWithPath: "/Applications/Alcove Chromium Preview.app")
+            check(eligibility(retained, at: preview) == .eligible(preview), "Qualified retained Chromium keeps its own bundle identity")
+            for (name, info) in [("Derived", derived), ("Retained", retained)] {
+                var build = info
+                build["AlcovePreviewRuntimeQualified"] = false
+                check(eligibility(build, at: installed) == .unqualifiedChromium, "\(name) Chromium identifies its unqualified build in Settings")
+                for value in [nil, 1, "true"] as [Any?] {
+                    build["AlcovePreviewRuntimeQualified"] = value
+                    check(eligibility(build, at: installed).applicationURL == nil, "\(name) Chromium requires a real Boolean qualification flag (\(String(describing: value)))")
+                }
+            }
+            let invalid: [(String, Any?, String)] = [
+                ("CFBundleIdentifier", "dev.openbrowser.chromium-derived-ublock-diagnostic", "a diagnostic app"),
+                ("CFBundleIdentifier", "dev.openbrowser.mac", "Chromium metadata under a WebKit ID"),
+                ("CFBundleExecutable", "AlcoveChromiumPreview", "the wrong Chromium executable"),
+                ("NSPrincipalClass", "NSApplication", "a non-Chromium application class"),
+                ("AlcoveUpdateProduct", retainedID, "a different product"),
+                ("AlcoveUpdateProduct", nil, "missing product identity"),
+                ("AlcoveReleaseTag", "v0.25.0-preview.1", "a WebKit release tag"),
+                ("AlcoveChromiumEngineSource", String(repeating: "g", count: 40), "an invalid engine source"),
+                ("CFBundlePackageType", "BNDL", "a non-application bundle"),
+                ("CFBundleURLTypes", [["CFBundleURLSchemes": ["https"]]], "a missing HTTP handler"),
+                ("CFBundleURLTypes", [["CFBundleURLSchemes": ["http"]]], "a missing HTTPS handler")
+            ]
+            for (key, value, reason) in invalid {
+                var build = derived
+                build[key] = value
+                check(eligibility(build, at: installed).applicationURL == nil, "Default-browser requests exclude " + reason)
+            }
+            check(eligibility(derived, at: URL(string: "https://example.invalid/Alcove.app")!).applicationURL == nil &&
+                  eligibility(derived, at: installed.deletingPathExtension()).applicationURL == nil,
+                  "Only local app bundles can request a default-handler change")
+        }
+        do {
             var calls=0
             let job=DefaultBrowserRequest(applicationURL:nil,readSchemes:{[]},request:{_,_ in calls+=1},changed:{})
             await job.makeDefault()
