@@ -336,6 +336,48 @@ actor OwnedExtensionUITransport {
             for _ in 0..<200 {if try ownershipStatus(waiting.sessionURL)==0 {released=true;break};try await Task.sleep(for:.milliseconds(10))}
             check(released && waiting.extensionRecords(profileID:waitingProfile).isEmpty,"Draining a cancelled review releases ownership without saving privileges")
         }
+        func exerciseInstalledFocus() async throws {
+            let store = BrowserStore(dataRoot: root.appendingPathComponent("focus"), keyProvider: { _ in key })
+            defer { store.shutdown() }
+            let profile = try store.createProfile(name: "Owned focus")
+            try websites.register(profile)
+            try controllers.register(store.profiles.first(where: { $0.id == profile })!.extensionControllerID!)
+            let w = window(store)
+            defer { w.close() }
+            let session = try ExtensionManagerSession(store: store, sourceWindow: w, profileID: profile)
+            let model = ExtensionManagerModel(session: session)
+            defer { model.close() }
+            func review(version: String) async throws -> ExtensionInstallPreview {
+                let source = root.appendingPathComponent("local-\(version)")
+                try fm.createDirectory(at: source, withIntermediateDirectories: false)
+                let manifest: [String: Any] = ["manifest_version": 3, "name": "Same name", "version": version,
+                                               "description": "Disposable focus check"]
+                try JSONSerialization.data(withJSONObject: manifest).write(to: source.appendingPathComponent("manifest.json"))
+                return try await session.reviewFile(source)
+            }
+            func settle() async throws {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+                while model.busy, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(15)) }
+                if model.busy || model.error != nil { throw CocoaError(.coderInvalidValue) }
+            }
+            let first = try await review(version: "1")
+            let original = try await session.approve(first, permissions: [], hostPatterns: [], allowPrivate: false, enable: false)
+            model.search = "preserve this search"
+            model.installedQuery = "earlier filter"
+            model.section = .manual
+            _ = try await review(version: "2")
+            model.save()
+            try await settle()
+            let entries = model.records
+            guard let added = entries.first(where: { $0.id != original }) else { throw CocoaError(.coderInvalidValue) }
+            check(entries.count == 2 && model.section == .installed && model.installedQuery == added.name &&
+                  model.filteredRecords(entries).map(\.id) == [added.id] && model.search == "preserve this search",
+                  "Saving a reviewed extension reveals its exact row even when another has the same name")
+            model.remove(added)
+            try await settle()
+            check(model.installedQuery.isEmpty && model.filteredRecords(model.records).map(\.id) == [original],
+                  "Removing the focused extension returns to the remaining installed entries")
+        }
         func exerciseLiveListing() async throws {
             let store = BrowserStore(dataRoot: root.appendingPathComponent("listing"), keyProvider: { _ in key })
             defer { store.shutdown() }
@@ -423,6 +465,7 @@ actor OwnedExtensionUITransport {
         }
         do {
             try await exercise()
+            try await exerciseInstalledFocus()
             if ProcessInfo.processInfo.environment["ALCOVE_LIVE_MARKETPLACE_TEST"] == "1" {
                 try await exerciseLiveListing()
             }

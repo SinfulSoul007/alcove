@@ -13,6 +13,32 @@ import BrowserCore
 }
 extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
 
+/// An installer reply by itself says nothing about whether the extension
+/// was enabled. Use the owning profile's registry after the operation.
+enum NativeExtensionInstallStatus: Equatable {
+    case enabled, disabled, blocked, needsAttention, unconfirmed
+
+    init(id: String, catalog: EngineExtensionCatalog?) {
+        guard let entry = catalog?.entries.first(where: { $0.id == id }) else {
+            self = .unconfirmed
+            return
+        }
+        if entry.blockedByPolicy { self = .blocked }
+        else if !entry.errors.isEmpty || entry.incognito { self = .needsAttention }
+        else { self = entry.enabled ? .enabled : .disabled }
+    }
+
+    var message: String {
+        switch self {
+        case .enabled: "Extension installed and enabled in this profile."
+        case .disabled: "Extension installed. It’s turned off in this profile."
+        case .blocked: "This extension is blocked by policy."
+        case .needsAttention: "Extension installed. Check its permissions and details in Manage Extensions."
+        case .unconfirmed: "Couldn’t confirm this installation. Refresh Manage Extensions to check."
+        }
+    }
+}
+
 @MainActor struct BrowserNativeExtensionInstallationActions {
     typealias Cancel=@MainActor()->Void
     typealias Completion=@MainActor(Result<String,EngineExtensionCatalogFailure>)->Void
@@ -38,8 +64,12 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
             if !busy && oldValue != storeInput { installationError = nil }
         }
     }
-    @Published var query="" { didSet { focusedSuggestionID = nil } }
-    private var focusedSuggestionID: String?
+    @Published var query="" {
+        didSet { focusedInstalledID = nil; pendingInstallation = nil; installationStatus = nil }
+    }
+    private var focusedInstalledID: String?
+    private var pendingInstallation: (id: String, originalUBlock: Bool)?
+    @Published private(set) var installationStatus: NativeExtensionInstallStatus?
     @Published private var chosenSection: Section?
     @Published private(set) var catalog:EngineExtensionCatalog?
     @Published private(set) var busy=false
@@ -65,7 +95,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
             guard hasInstallationActions, !isClosed else { return .installed }
             return chosenSection ?? (catalog?.entries.isEmpty == true ? .discover : .installed)
         }
-        set { chosenSection = newValue }
+        set { pendingInstallation = nil; installationStatus = nil; chosenSection = newValue }
     }
     func installedSuggestion(_ suggestion: EngineExtensionSuggestion) -> EngineExtensionCatalogEntry? {
         catalog?.entries.first { $0.id == suggestion.id }
@@ -95,7 +125,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         guard !isClosed, confirmation == nil, installation == nil else { return }
         installationError = nil
         query = entry.name
-        focusedSuggestionID = entry.id
+        focusedInstalledID = entry.id
         section = .installed
     }
     func browse(_ destination:EngineExtensionInstallationDestination){
@@ -133,15 +163,15 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
     }
     func installOriginalUBlock(from window:NSWindow){
         guard installedOriginalUBlock == nil, let choose=installationActions?.installOriginalUBlock else{return}
-        beginInstallation(from:window,choose:choose)
+        beginInstallation(from:window,originalUBlock:true,choose:choose)
     }
     func loadUnpacked(from window:NSWindow){
         guard let choose=installationActions?.loadUnpacked else{return}
         beginInstallation(from:window,choose:choose)
     }
-    private func beginInstallation(from window:NSWindow,choose:@MainActor(NSWindow,@escaping BrowserNativeExtensionInstallationActions.Completion)->Cancel){
+    private func beginInstallation(from window:NSWindow,originalUBlock:Bool=false,choose:@MainActor(NSWindow,@escaping BrowserNativeExtensionInstallationActions.Completion)->Cancel){
         guard let actions=installationActions,!isClosed,!busy else{return}
-        clearConfirmation();installationError=nil
+        clearConfirmation();installationError=nil;installationStatus=nil
         guard actions.isCurrent() else{installationError = .unavailable;return}
         let request=Installation();installation=request;latestInstallationID=request.id;busy=true
         let cancel=choose(window){[weak self,weak request] result in
@@ -156,6 +186,9 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
             switch result {
             case .success(let id):
                 guard id.utf8.count==32,id.utf8.allSatisfy({(97...112).contains($0)}) else{self.installationError = .invalidReply;return}
+                // The reply identifies the package. Only a fresh catalog can
+                // supply its current name, enabled state and management actions.
+                self.pendingInstallation = (id, originalUBlock)
                 self.installationError=nil;self.session?.refresh()
             case .failure(let error):self.installationError=error
             }
@@ -168,7 +201,7 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         let cancel=request.cancel;request.cancel=nil;cancel?();return true
     }
     var filteredEntries:[EngineExtensionCatalogEntry] {
-        if let focusedSuggestionID { return catalog?.entries.filter { $0.id == focusedSuggestionID } ?? [] }
+        if let focusedInstalledID { return catalog?.entries.filter { $0.id == focusedInstalledID } ?? [] }
         if case let .listing(listing) = EngineExtensionInstallationDestination(storeInput: query) {
             return catalog?.entries.filter { $0.id == listing.id } ?? []
         }
@@ -235,10 +268,23 @@ extension EngineExtensionManagementSession:BrowserNativeExtensionManaging {}
         clearConfirmation()
         guard let session else{return}
         catalog=session.catalog;busy=session.busy || installation != nil;error=session.error;isClosed=session.isClosed
-        if !busy, error == nil, let focusedSuggestionID, let catalog, !catalog.entries.contains(where: { $0.id == focusedSuggestionID }) {
+        installationStatus = nil
+        if isClosed { pendingInstallation = nil; _ = cancelInstallation(); return }
+        guard !busy else { return }
+        let requested = pendingInstallation
+        pendingInstallation = nil
+        guard error == nil, let catalog else { return }
+        if let focusedInstalledID, !catalog.entries.contains(where: { $0.id == focusedInstalledID }) {
             query = ""
         }
-        if isClosed{_ = cancelInstallation()}
+        guard let requested, installationActions?.isCurrent() == true, !isClosed else { return }
+        guard let entry = catalog.entries.first(where: { $0.id == requested.id }),
+              !requested.originalUBlock || installedOriginalUBlock == entry else {
+            installationStatus = .unconfirmed
+            return
+        }
+        focusInstalled(entry)
+        installationStatus = NativeExtensionInstallStatus(id: requested.id, catalog: catalog)
     }
     func close(){clearConfirmation();latestInstallationID=nil;_ = cancelInstallation();session?.close()}
     var errorMessage:String? {
@@ -386,6 +432,10 @@ private struct NativeExtensionManagerView:View {
                 Button("Refresh",systemImage:"arrow.clockwise"){model.refresh()}.disabled(model.busy || model.isClosed).keyboardShortcut("r",modifiers:.command)
             }
             if let message=model.errorMessage{Label(message,systemImage:"exclamationmark.triangle").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)}
+            else if let status = model.installationStatus {
+                Label(status.message, systemImage: status == .enabled ? "checkmark.circle" : "info.circle")
+                    .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            }
             if model.isClosed{Label("This profile is no longer available.",systemImage:"person.crop.circle.badge.exclamationmark").frame(maxWidth:.infinity,maxHeight:.infinity)}
             else if model.section == .discover {
                 discovery

@@ -21,6 +21,7 @@ import BrowserCore
 @MainActor final class ChromiumExtensionControls:BrowserNativeExtensionControlling {
     private weak var runtime:ChromiumApplicationRuntime?,windows:ChromiumPrimaryWindows?
     private let storeInstaller: ChromiumExtensionInstallation
+    private var listingReviews: [ObjectIdentifier: UUID] = [:]
     private lazy var requests=BrowserNativeExtensionRequests(isReady:{[weak runtime] in runtime?.application.engineIsReady==true},isDelivering:{EngineNativeEvents.isDelivering},
         isProvider:{[weak self] store in store.nativeExtensionControls === self},
         source:{[weak self] store,anchor in self?.wrap(self?.windows?.extensionControlSource(store:store,anchor:anchor))},
@@ -52,8 +53,11 @@ import BrowserCore
     func canManagePrivateExtensions(in store:BrowserStore)->Bool{store.nativeExtensionControls === self && windows?.privateExtensionHostAvailable(in:store)==true}
     func manage(from window:NSWindow,store:BrowserStore,profileID:UUID)->Bool{windows?.manageExtensions(from:window,store:store,profileID:profileID)==true}
     func cancel(from anchor:NSView){requests.cancel(from:anchor)}
-    func retire(window:NSWindow){requests.retire(window:window);storeInstaller.retire(window:window)}
-    func stop(){requests.stop();storeInstaller.stop()}
+    func retire(window:NSWindow){
+        listingReviews.removeValue(forKey: ObjectIdentifier(window))
+        requests.retire(window:window);storeInstaller.retire(window:window)
+    }
+    func stop(){listingReviews.removeAll();requests.stop();storeInstaller.stop()}
     func receivePopup(_ payload:[String:Any],page:ArdiaCoreTab)->Bool{requests.receivePopup(payload,page:page)}
     func receiveShortcut(_ payload:[String:Any],page:ArdiaCoreTab)->Bool{requests.receiveShortcut(payload,page:page)}
     private func wrap(_ source:ChromiumExtensionControlSource?)->BrowserNativeExtensionSource? {
@@ -115,17 +119,44 @@ import BrowserCore
         guard current() else { return nil }
         let action: @MainActor () -> Void = { [weak self, weak store, weak window] in
             guard let self, let store, let window, current(), window.isKeyWindow, window.attachedSheet == nil else { return }
+            let owner = source.windowID, review = UUID()
+            guard self.listingReviews[owner] == nil else { return }
+            self.listingReviews[owner] = review
             let progress = "Checking the Chrome Web Store package…"
             store.message = progress
             self.storeInstaller.reviewStoreListing(listing, window: window, profileName: name, target: target,
-                cachedCurrent: cached, isCurrent: current) { [weak store] result in
+                cachedCurrent: cached, isCurrent: current) { [weak self, weak store] result in
+                guard let self, self.listingReviews[owner] == review else { return }
+                self.listingReviews.removeValue(forKey: owner)
                 guard let store else { return }
                 guard cached() else {
                     if store.message == progress { store.message = nil }
                     return
                 }
                 switch result {
-                case .success: store.message = "Extension added. Open Extensions to use it."
+                case .success(let id):
+                    guard current() else {
+                        if store.message == progress { store.message = nil }
+                        return
+                    }
+                    guard id == listing.id, let windows = self.windows else {
+                        store.message = NativeExtensionInstallStatus.unconfirmed.message
+                        return
+                    }
+                    let checking = "Confirming the extension in this profile…"
+                    self.listingReviews[owner] = review
+                    store.message = checking
+                    // The same bounded catalog request used by the toolbar keeps
+                    // its original tab, document, window and profile authority.
+                    windows.loadExtensionCatalog(target: target, isCurrent: { [weak self] in
+                        self?.listingReviews[owner] == review && current()
+                    }) { [weak self, weak store] result in
+                        guard let self, self.listingReviews[owner] == review else { return }
+                        self.listingReviews.removeValue(forKey: owner)
+                        guard let store, store.message == checking else { return }
+                        guard current() else { store.message = nil; return }
+                        store.message = NativeExtensionInstallStatus(id: id, catalog: try? result.get()).message
+                    }
                 case .failure(.cancelled): if store.message == progress { store.message = nil }
                 case .failure(.busy): store.message = "An extension request is already in progress."
                 case .failure(.timedOut): store.message = "Check Manage Extensions to see whether installation finished."

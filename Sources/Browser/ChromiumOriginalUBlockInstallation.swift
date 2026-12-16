@@ -92,14 +92,14 @@ import ArdiaCore
                 do {
                     let revision=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
                     try Task.checkCancellation()
-                    if privateSession {
-                        guard let operation,current(),Self.publishedRevisionIsCurrent(revision) else {
-                            answer(.failure(.cancelled));return
-                        }
-                        operation.publishedRevision=revision
-                        published?(revision)
-                        try Task.checkCancellation()
+                    guard let operation,current(),Self.publishedRevisionIsCurrent(revision) else {
+                        answer(.failure(.cancelled));return
                     }
+                    // Both regular and private installs load an unpacked directory.
+                    // Retain the exact published revision through the native reply.
+                    operation.publishedRevision=revision
+                    published?(revision)
+                    try Task.checkCancellation()
                     answer(.success(revision.url))
                 } catch {
                     answer(.failure(error is CancellationError ? .cancelled:.engine(error.localizedDescription)))
@@ -109,7 +109,6 @@ import ArdiaCore
             guard let self,let operation,let installer=self.installer else{answer(.failure(.cancelled));return{}}
             let installCurrent:@MainActor()->Bool = {
                 guard current() else{return false}
-                guard privateSession else{return true}
                 guard let revision=operation.publishedRevision,
                       revision.url.path.utf8.elementsEqual(command.path.utf8) else{return false}
                 return Self.publishedRevisionIsCurrent(revision)
@@ -131,7 +130,7 @@ import ArdiaCore
         guard current() else{finish(operation,.failure(.cancelled));return{}}
         _ = operation.session?.begin{[weak self,weak operation] result in
             guard let self,let operation else{return}
-            if privateSession,case .success = result,!Self.publishedRevisionIsCurrent(operation.publishedRevision) {
+            if case .success = result,!Self.publishedRevisionIsCurrent(operation.publishedRevision) {
                 self.finish(operation,.failure(.cancelled))
             } else {
                 self.finish(operation,result)

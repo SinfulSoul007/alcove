@@ -51,6 +51,54 @@ import BrowserCore
             ]
             var sameName = row
             sameName["id"] = String(repeating: "a", count: 32)
+            let installer = Fixture()
+            installer.actions.reviewStore = { [weak installer] _, _, answer in
+                installer?.answers.append(answer)
+                return {}
+            }
+            installer.start()
+            installer.model.storeInput = item.name
+            installer.model.query = "earlier filter"
+            installer.model.reviewSelection(.suggestion(item.listing), from: window)
+            installer.catalog = try! EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [sameName, row]]))
+            installer.answers.first?(.success(item.id))
+            check(installer.model.busy && installer.model.section == .discover && installer.model.query == "earlier filter",
+                  "A successful installer reply waits for the profile registry before showing an extension")
+            installer.flush()
+            check(installer.model.section == .installed && installer.model.filteredEntries.map(\.id) == [item.id] &&
+                  installer.model.query == row["name"] as? String && installer.model.storeInput == item.name,
+                  "A fresh registry reveals only the newly installed ID and preserves the Discover search")
+            installer.model.query = ""
+            check(installer.model.filteredEntries.count == 2, "Show All clears post-install focus even for matching names")
+            installer.model.section = .discover
+            installer.model.loadUnpacked(from: window)
+            installer.answers.last?(.success(id))
+            installer.flush()
+            check(installer.model.section == .discover && installer.model.query.isEmpty,
+                  "An unconfirmed installation never selects an unrelated catalog row")
+            installer.model.loadUnpacked(from: window)
+            installer.answers.last?(.success(item.id))
+            installer.valid = false
+            installer.flush()
+            check(installer.model.isClosed && installer.model.catalog == nil && installer.model.query.isEmpty &&
+                  installer.model.installationStatus == nil,
+                  "Losing the owner during refresh cannot reveal an entry from the previous catalog")
+            installer.model.close()
+            var disabled = row
+            disabled["blockedByPolicy"] = false
+            var active = disabled
+            active["state"] = "ENABLED"
+            active["enabled"] = true
+            var broken = active
+            broken["errors"] = ["Startup failed"]
+            for (record, status) in [(row, NativeExtensionInstallStatus.blocked), (disabled, .disabled),
+                                     (active, .enabled), (broken, .needsAttention), (sameName, .unconfirmed)] {
+                let registry = try! EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [record]]))
+                check(NativeExtensionInstallStatus(id: item.id, catalog: registry) == status,
+                      "Store installation reports \(status) from the exact row in the fresh profile catalog")
+            }
+            check(NativeExtensionInstallStatus(id: item.id, catalog: nil) == .unconfirmed,
+                  "A failed post-install catalog read cannot announce an enabled extension")
             f.model.section = .discover
             f.catalog = try! EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [row, sameName]]))
             f.model.refresh()
@@ -117,7 +165,6 @@ import BrowserCore
             let unpackedID = String(repeating: "g", count: 32)
             var installs = 0
             f.actions.originalUBlockProfileDirectory = directory
-            f.actions.installOriginalUBlock = { _, _ in installs += 1; return {} }
             let row: [String: Any] = [
                 "id": unpackedID, "name": "uBlock Origin", "version": "1.77.0", "description": "",
                 "state": "disabled", "location": "unpacked", "enabled": false, "incognito": false, "fileAccess": false,
@@ -128,19 +175,26 @@ import BrowserCore
             var namesake = row
             namesake["id"] = id
             namesake["path"] = path + "-copy"
-            f.catalog = try! EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [row, namesake]]))
+            var completion: BrowserNativeExtensionInstallationActions.Completion?
+            f.actions.installOriginalUBlock = { _, answer in installs += 1; completion = answer; return {} }
             f.start()
             f.model.section = .discover
+            f.model.installOriginalUBlock(from: window)
+            f.catalog = try! EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [row, namesake]]))
+            completion?(.success(id))
+            f.flush()
+            check(f.model.section == .discover && f.model.installationStatus == .unconfirmed,
+                  "An original uBlock reply cannot select a namesake with a different unpacked directory")
             let installed = f.model.installedOriginalUBlock!
             f.model.installOriginalUBlock(from: window)
             f.model.manageOriginalUBlock(installed)
-            check(installs == 0 && f.model.section == .installed && f.model.filteredEntries.map(\.id) == [unpackedID],
+            check(installs == 1 && f.model.section == .installed && f.model.filteredEntries.map(\.id) == [unpackedID],
                   "Original uBlock opens its local registry row without reinstalling or selecting a namesake")
             f.model.section = .discover
             f.catalog = try! EngineExtensionCatalog(data: JSONSerialization.data(withJSONObject: ["extensions": [namesake]]))
             f.model.refresh(); f.flush()
             f.model.manageOriginalUBlock(installed)
-            check(f.model.installedOriginalUBlock == nil && f.model.section == .discover && installs == 0,
+            check(f.model.installedOriginalUBlock == nil && f.model.section == .discover && installs == 1,
                   "A stale Manage button cannot install a package or focus a different extension after removal")
         }
         do {

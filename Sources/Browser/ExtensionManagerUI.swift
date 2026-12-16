@@ -13,8 +13,8 @@ import BrowserCore
         }
     }
     @Published var category: EngineExtensionSuggestion.Category?
-    @Published var installedQuery = "" { didSet { focusedSuggestionID = nil } }
-    private var focusedSuggestionID: UUID?
+    @Published var installedQuery = "" { didSet { focusedInstalledID = nil } }
+    private var focusedInstalledID: UUID?
     let session:ExtensionManagerSession
     weak var window:NSWindow?
     @Published var storeInput=""
@@ -83,12 +83,18 @@ import BrowserCore
         records.first { $0.runtimeIdentifier == item.id }
     }
     func filteredRecords(_ records: [BrowserExtensionRecord]) -> [BrowserExtensionRecord] {
-        if let focusedSuggestionID { return records.filter { $0.id == focusedSuggestionID } }
+        if let focusedInstalledID { return records.filter { $0.id == focusedInstalledID } }
         if case let .listing(listing) = EngineExtensionInstallationDestination(storeInput: installedQuery) {
             return records.filter { $0.runtimeIdentifier == listing.id }
         }
         let term = installedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         return records.filter { term.isEmpty || $0.name.localizedStandardContains(term) }
+    }
+    private func focusInstalled(_ record: BrowserExtensionRecord) {
+        installedQuery = record.name
+        focusedInstalledID = record.id
+        showsMarketplace = false
+        section = .installed
     }
     func openSuggestion(_ item: EngineExtensionSuggestion) {
         browseMarketplace(item.id)
@@ -103,10 +109,7 @@ import BrowserCore
         error = nil
         notice = nil
         if case .listing(let listing) = destination, let record = records.first(where: { $0.runtimeIdentifier == listing.id }) {
-            installedQuery = record.name
-            focusedSuggestionID = record.id
-            showsMarketplace = false
-            section = .installed
+            focusInstalled(record)
             return
         }
         if marketplace == nil {
@@ -154,9 +157,9 @@ import BrowserCore
         case .install: reviewStore(location: listing)
         case .update(let record): reviewStore(replacing: record, location: listing)
         case .manage:
-            installedQuery = ""
-            section = .installed
-            showsMarketplace = false
+            if let record = records.first(where: { $0.runtimeIdentifier == listing.id }) {
+                focusInstalled(record)
+            }
         }
     }
     func openNormalWindow() {
@@ -264,10 +267,11 @@ import BrowserCore
         run {[weak self] in
             guard let self else {return}
             if let install {
-                _ = try await self.session.approve(install,permissions:permissions,hostPatterns:sites,allowPrivate:allowPrivate)
-                self.installedQuery = ""
-                self.section = .installed
-                self.showsMarketplace = false
+                let id = try await self.session.approve(install,permissions:permissions,hostPatterns:sites,allowPrivate:allowPrivate)
+                try Task.checkCancellation()
+                guard !self.closed, self.session.profileID == install.profileID,
+                      let record = self.records.first(where: { $0.id == id }) else { throw ExtensionActionError.stale }
+                self.focusInstalled(record)
             }
             else if let existing {try await self.session.savePermissions(existing,permissions:permissions,hostPatterns:sites,allowPrivate:allowPrivate)}
             else {throw ExtensionActionError.stale}
@@ -305,6 +309,7 @@ import BrowserCore
             let store = try self.session.managementStore()
             if record.pendingRemoval != true {try store.beginRemoveExtension(record.id,profileID:self.session.profileID)}
             _ = try await store.finishRemoveExtension(record.id,profileID:self.session.profileID)
+            if self.focusedInstalledID == record.id { self.installedQuery = "" }
             self.notice="Extension and its saved data removed."
             await self.activate()
         }
