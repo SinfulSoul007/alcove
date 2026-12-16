@@ -233,11 +233,14 @@ import BrowserCore
     /// End on actual UI authority and pure original identity after the last
     /// reentrant engine query. Never call native validation after foreground.
     private func buttonCurrent(_ entry:Entry,foreground:Bool=false)->Bool {
+        buttonSourceVisible(entry, foreground: foreground) && (entry.deadline?.allows(at:now()) ?? true)
+    }
+    private func buttonSourceVisible(_ entry:Entry,foreground:Bool)->Bool {
         guard cached(entry),let anchor=entry.source.anchor,let window=entry.source.window,anchor.window === window,
               window.isVisible,!window.isMiniaturized,window.attachedSheet==nil,!anchor.isHiddenOrHasHiddenAncestor,
               !anchor.visibleRect.intersection(anchor.bounds).isEmpty else{return false}
         guard !foreground || isForeground(window) else{return false}
-        return cached(entry) && (entry.target?.cacheCurrent() ?? true) && (entry.deadline?.allows(at:now()) ?? true)
+        return cached(entry) && (entry.target?.cacheCurrent() ?? true)
     }
     private func managerCurrent(_ entry:Entry,foreground:Bool=false)->Bool {
         guard !isDelivering(),!stopped,entry.valid,entries[entry.source.windowID] === entry,isReady(),
@@ -260,8 +263,24 @@ import BrowserCore
     private static func finishLoading(_ entry:Entry){
         let spinner=entry.loading;entry.loading=nil;spinner?.stopAnimation(nil);spinner?.removeFromSuperview()
     }
+    private func expire(_ entry: Entry) {
+        // A timeout can only display a notice. Handing off an installation
+        // still requires the live deadline in buttonCurrent.
+        defer { invalidate(entry) }
+        guard case .review(let listing, let profile, _) = entry.request,
+              !isDelivering(), cached(entry), let store = entry.source.store,
+              store.activeProfileID == profile, let target = entry.target,
+              target.isCurrent(), cached(entry), target.installedListingIsCurrent(listing),
+              buttonSourceVisible(entry, foreground: true), store.activeProfileID == profile,
+              store.message == nil else { return }
+        store.message = "Checking installed extensions took too long. Try again."
+    }
     private func unavailable(_ entry:Entry){
         Self.finishLoading(entry)
+        if case .review = entry.request, entry.deadline?.allows(at:now()) == false {
+            expire(entry)
+            return
+        }
         if case .review = entry.request, buttonCurrent(entry, foreground: true) {
             entry.source.store?.message = "Couldn’t check installed extensions. Try again."
         }
@@ -287,7 +306,7 @@ import BrowserCore
         if let expiry=entry.deadline?.expiresAt {
             entry.timer=startTimeout(expiry){[weak self,weak entry] in
                 guard let self,let entry,entry.valid,self.entries[entry.source.windowID] === entry,entry.deadline?.allows(at:self.now())==false else{return}
-                self.invalidate(entry)
+                self.expire(entry)
             }
         }
         guard current(entry) else{invalidate(entry);return}

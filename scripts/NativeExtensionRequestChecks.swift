@@ -27,8 +27,42 @@ import BrowserCore
         model.section = .discover
         return BrowserNativeExtensionManagerWindow(model: model, sourceWindow: source, closed: {})
     }
+    @MainActor static func reviewTimeouts() {
+        let listing = try! ExtensionStoreLocation(String(repeating: "a", count: 32))
+        for change in ["none", "reply first", "listing", "background", "stale", "other notice"] {
+            run { f in
+                let n = f.addWindow(), store = f.stores[n]
+                f.listing = listing
+                store.message = nil
+                guard f.requests.reviewListing(listing, store: store) else { check(false, "Start timed review"); return }
+                f.flush()
+                guard f.waits.count == 1, let expire = f.lastTimeout else { check(false, "Arm review timer"); return }
+                let loading = { f.anchors[n].subviews.contains { $0 is NSProgressIndicator } }
+                check(loading(), "A pending review shows its spinner (\(change))")
+                switch change {
+                case "listing": f.listing = try! ExtensionStoreLocation(String(repeating: "b", count: 32))
+                case "background": f.foreground = false
+                case "stale": f.valid = false
+                case "other notice": store.message = "Keep existing notice"
+                default: break
+                }
+                f.instant = f.instant.advanced(by: .seconds(8))
+                if change == "reply first" { f.reply(include: false) }
+                expire(); f.flush()
+                let expected: String? = ["none", "reply first"].contains(change) ?
+                    "Checking installed extensions took too long. Try again." : (change == "other notice" ? "Keep existing notice" : nil)
+                check(store.message == expected && !loading() && f.reviews.isEmpty && f.managerOpens == 0,
+                      "Expired reviews only notify the original foreground listing (\(change))")
+                store.message = nil
+                expire(); f.reply(include: false); f.flush()
+                check(store.message == nil && f.reviews.isEmpty && f.managerOpens == 0,
+                      "Late callbacks cannot repeat the notice or start installation (\(change))")
+            }
+        }
+    }
     @MainActor static func main(){
         _=NSApplication.shared;NSApp.setActivationPolicy(.regular)
+        reviewTimeouts()
         let listing = try! ExtensionStoreLocation(String(repeating: "a", count: 32))
         run { f in
             let n = f.addWindow()

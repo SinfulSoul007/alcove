@@ -17,6 +17,7 @@ import BrowserCore
     var onManagerOpen: (@MainActor () -> Void)?
     var popup:String,foreground=true,outcome="popup",delivering=false
     var instant=ContinuousClock.now
+    var lastTimeout: (@MainActor () -> Void)?
     var onPrepareExecute:(@MainActor()->Void)?,onExecute:(@MainActor()->Void)?
     var createdURLs:[String]=[],lifetimes:[BrowserNativeExtensionAuthority.Current]=[]
     var sidePanels:[(String,Bool?)]=[],sidePanelResult=true
@@ -40,7 +41,10 @@ import BrowserCore
                 return true
             })
         },
-        schedule:{[weak self] in self?.queue.append($0)},startTimeout:{_,_ in {}},now:{[weak self] in self?.instant ?? .now},isForeground:{[weak self] _ in self?.events.append("foreground");return self?.foreground==true},
+        schedule:{[weak self] in self?.queue.append($0)},startTimeout:{ [weak self] _, fire in
+            self?.lastTimeout = fire
+            return {}
+        },now:{[weak self] in self?.instant ?? .now},isForeground:{[weak self] _ in self?.events.append("foreground");return self?.foreground==true},
         present:{[weak self] menu,_ in self?.events.append("menu");self?.menus.append(menu)})
     init(){popup="chrome-extension://"+String(repeating:"a",count:32)+"/popup.html"}
     func addWindow(isPrivate:Bool=false)->Int {
