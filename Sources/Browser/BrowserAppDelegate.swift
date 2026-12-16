@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let makePrimaryStore: @MainActor (Bool, BrowserPageEngine) -> BrowserStore
     let makeOpenFilePanel: @MainActor () -> NSOpenPanel
     var localFileOpenRequests: [ObjectIdentifier: BrowserLocalFileOpenRequest] = [:]
+    var sidebarMarkdownImports: [ObjectIdentifier: SidebarMarkdownRequest] = [:]
     var lastPrimaryWindowError: Error?
     private var fullscreenWindowCloseRequests: [ObjectIdentifier: UUID] = [:]
     override convenience init() { self.init(pageOutput: PageOutputCoordinator()) }
@@ -607,6 +608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
+        sidebarMarkdownImports[ObjectIdentifier(window)]?.cancel()
         fullscreenWindowCloseRequests.removeValue(forKey: ObjectIdentifier(window))
         nativeReaderSessions[ObjectIdentifier(window)]?.dismiss()
         nativePDFExports.cancel(in: window)
@@ -640,6 +642,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         nativeReaderSessions.removeAll()
         nativePDFExports.cancelAll()
         cancelLocalFileOpenChoices()
+        for request in Array(sidebarMarkdownImports.values) { request.cancel() }
         invalidateNativeTerminationReply(); outputTermination.cancelDecision()
         for token in Array(cancelledTerminations.keys) { finishNativeTerminationCancellation(token) }
         updateTimer?.invalidate()
@@ -733,6 +736,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         add(file, "Export Easel as HTML…", #selector(exportEaselHTML), "")
         add(file, "New Folder…", #selector(newFolder), "")
         add(file, "Import Bookmarks HTML…", #selector(importBookmarks), "")
+        add(file, "Import Spaces from Markdown…", #selector(importSidebarMarkdown), "")
         add(file, "Export Bookmarks HTML…", #selector(exportBookmarks), "")
         add(file, "Import Preview Session…", #selector(importSession), "")
         file.addItem(.separator())
@@ -857,7 +861,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let available = !store.profileUnavailable(profile)
         if quick != nil {
             switch menuItem.action {
-            case #selector(sidebar), #selector(split), #selector(pin), #selector(reopen), #selector(nextTab), #selector(previousTab), #selector(nextSpace), #selector(previousSpace), #selector(newSpace), #selector(newFolder), #selector(newEasel), #selector(importSession), #selector(importBookmarks), #selector(exportBookmarks): return false
+            case #selector(sidebar), #selector(split), #selector(pin), #selector(reopen), #selector(nextTab), #selector(previousTab), #selector(nextSpace), #selector(previousSpace), #selector(newSpace), #selector(newFolder), #selector(newEasel), #selector(importSession), #selector(importBookmarks), #selector(importSidebarMarkdown), #selector(exportBookmarks): return false
             default: break
             }
         }
@@ -870,6 +874,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if store.pageEngine == .chromium { return nativeBookmarkAction(in: activeBrowserWindow) != nil }
             return !store.isPrivate && store.savingEnabled && available && activeWebView?.url != nil
         case #selector(importBookmarks): return store.canImportBookmarkHTML
+        case #selector(importSidebarMarkdown): return canImportSidebarMarkdown(in: activeBrowserWindow, store: store)
         case #selector(exportBookmarks): return activeBrowserWindow.map { bookmarkExports.canBegin(store: store, window: $0) } ?? false
         case #selector(importSession): return !store.isPrivate && store.savingEnabled && available
         case #selector(welcome): return !store.isPrivate && store.savingEnabled

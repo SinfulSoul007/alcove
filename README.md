@@ -25,6 +25,7 @@ The preview also includes Reader, bookmark HTML export, native Easels with drawi
 - **Keep your active Space in sight.** When the row of Space icons overflows, reopening a window or narrowing the sidebar scrolls just enough to show the active icon. You can still scroll along the row to look for another Space.
 - **Preview a Space before switching.** Swipe sideways with two fingers over the tab list. The Space heading shows where you’re going. Release when the arrow fills, or slide back until it’s hollow to stay put. With Reduce Motion on, the heading changes while the shelves stay still.
 - **Organize pinned pages.** Use the folder button beside Pinned, then drag a tab into the new folder. The dialog checks for a valid, unique name in the current Space as you type.
+- **Bring your Spaces from Arc.** In a regular Alcove window choose **File → Import Spaces from Markdown…**, select [Arc’s Markdown export](https://resources.arc.net/hc/en-us/articles/25583851606039-How-Do-I-Export-My-Data-from-Arc), and review the destination profile, Space names and link counts before importing.
 - **Follow a tab in a crowded sidebar.** Selecting a tab scrolls its section into view. If the tab is in a collapsed folder, the visible folder stays closed and shows the selection. Scroll away to browse other tabs, then choose the arrow to return. Unloaded sites use local initials. Turning off **Show website icons** skips Alcove’s WebKit icon requests.
 - **Resize while a page is loading.** Drag the right edge of the pinned sidebar. If a loading WebKit page is busy, a thin guide tracks your pointer while the page stays at its last complete size. Release to save the width or press Escape during the drag to cancel. The guide clears when the loading panes respond or after two seconds.
 - **Download a verified update** from Alcove Updates. When a newer release has an authenticated offer, choose **Download & Verify…** and pick a new filename after the checks finish. Alcove keeps existing files and leaves installation to you. Automatic checks only fetch release information.
@@ -185,6 +186,14 @@ If a legacy `session.json` already exists inside Alcove’s own storage director
 The earlier sidebar checkpoint has [historical verification notes](docs/releases/0.9.0-sidebar-preview-verification.md). The combined 0.9 source has [verification notes](docs/releases/0.9.0-preview-verification.md).
 
 Use **File → Export Bookmarks HTML…** for the selected normal profile. It includes Favorites, pinned Space folders and remaining bookmarks, using saved pin addresses. Today and history are excluded. Choose the destination in the save dialog; the resulting HTML is readable outside Alcove's metadata encryption. This feature is included in the public 0.21 preview. See its [verification and remaining checks](docs/bookmark-export-verification.md).
+
+### Import Spaces from Markdown (development branch)
+
+Alcove treats each `#` heading as a new Space and deeper headings as folders. Existing Spaces keep their names and tabs. Imports with matching names get a numbered suffix. The new Spaces open on blank tabs, with the imported links pinned and added to bookmarks. Your active Space stays selected.
+
+Use one HTTP or HTTPS address per line, optionally with a bullet, or a Markdown link like `[Reading](https://example.org/)`. You can also save the output of **Copy All Links as Markdown** to a file. Without headings, the links go into a new **Imported Links** Space. The importer reads UTF-8 files up to 8 MiB with up to 10,000 links. It skips links with embedded credentials and does not render Markdown or visit the sites.
+
+A Favorites section can also contain ordinary links. Alcove keeps the section as a folder in each Space by default. If every Space starts with the same bare addresses under **Favorites**, you can move those matching links into the profile’s shared Favorites row once. Existing Favorites and bookmark titles are preserved. The file contains links, so browsing state, sign-ins and extensions stay behind.
 
 ## Build from source
 

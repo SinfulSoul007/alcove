@@ -413,6 +413,11 @@ run_bookmark_export_core_checks() {
     "$MANUAL/bookmark-export-core-checks"
 }
 if [[ "${1:-}" == "bookmark-export-core-test" ]]; then run_bookmark_export_core_checks; exit; fi
+run_sidebar_markdown_checks() {
+    xcrun swiftc "${FLAGS[@]}" -parse-as-library -warnings-as-errors -I "$MANUAL" -L "$MANUAL" -lBrowserCore -Xlinker -rpath -Xlinker "$MANUAL" scripts/SidebarMarkdownImportChecks.swift -o "$MANUAL/sidebar-markdown-checks"
+    "$MANUAL/sidebar-markdown-checks"
+}
+if [[ "${1:-}" == "sidebar-markdown-test" ]]; then run_sidebar_markdown_checks; exit; fi
 STORE_SOURCES=()
 for source in Sources/Browser/*.swift; do [[ "$source" == "Sources/Browser/main.swift" ]] || STORE_SOURCES+=("$source"); done
 if [[ "${1:-}" == "chromium-compact-presentation-test" ]]; then
@@ -1375,6 +1380,7 @@ if [[ "${1:-}" == "test" ]]; then
     run_easel_live_core_checks
     run_easel_drawing_native_checks
     run_bookmark_export_core_checks
+    run_sidebar_markdown_checks
     run_bookmark_export_store_checks
     run_reader_load_checks
     run_reader_checks extraction
