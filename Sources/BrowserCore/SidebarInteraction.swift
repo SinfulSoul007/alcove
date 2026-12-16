@@ -22,6 +22,7 @@ public struct SidebarHoverState {
 }
 
 public struct SidebarSpaceSwipe {
+    public static let switchDistance = 64.0
     public enum Phase { case began, changed, ended, cancelled }
     public enum Direction: Int { case previous = -1, next = 1 }
     public enum Update: Equatable {
@@ -53,7 +54,7 @@ public struct SidebarSpaceSwipe {
             defer { axis = .idle }
             guard axis == .horizontal else { return .passThrough }
             let travel = horizontal + x
-            guard abs(travel) >= 64 else { return .reset }
+            guard abs(travel) >= Self.switchDistance else { return .reset }
             return .switchSpace(travel < 0 ? .next : .previous)
         }
 

@@ -50,7 +50,34 @@ import BrowserCore
         check(await waitUntil({ !congested.revealed }), "A queued main-executor stall does not make the hide assertion premature")
         congested.reset()
 
+        let previousID = UUID(), nextID = UUID()
+        let neighbors = SidebarSpaceSwipeRegion.Spaces(current: UUID(), previous: previousID, next: nextID)
+        let short = neighbors.feedback(travel: -63, animated: true)
+        let ready = neighbors.feedback(travel: -64, animated: true)
+        let reverse = neighbors.feedback(travel: 64, animated: true)
+        check(short.preview?.destination == nextID && short.preview?.ready == false && short.offset < 0,
+              "A short left swipe previews the next Space without indicating a switch")
+        check(ready.preview?.destination == nextID && ready.preview?.ready == true &&
+              reverse.preview?.destination == previousID && reverse.preview?.ready == true && reverse.offset == -ready.offset,
+              "Crossing the threshold or reversing direction changes the preview and its release cue")
+        let still = neighbors.feedback(travel: 200, animated: false)
+        check(still.preview == reverse.preview && still.offset == 0,
+              "Reduced motion keeps the destination and release cue without moving the shelves")
+        let boundary = SidebarSpaceSwipeRegion.Spaces(current: UUID(), previous: nil, next: nextID)
+        check(boundary.feedback(travel: 180, animated: true).preview == nil &&
+              neighbors.feedback(travel: 0, animated: true).preview == nil,
+              "The boundary and resting positions never advertise a missing destination")
+        check(abs(neighbors.feedback(travel: -5000, animated: true).offset) < 8 &&
+              abs(boundary.feedback(travel: 180, animated: true).offset) < abs(ready.offset),
+              "Long swipes preserve the heading inset and swiping beyond the end has stronger resistance")
         var swipe = SidebarSpaceSwipe()
+        for distance in [-64.0, -63.0, 63.0, 64.0] {
+            _ = swipe.update(.began, x: distance)
+            let cue = neighbors.feedback(travel: distance, animated: true).preview
+            let result = swipe.update(.ended)
+            check(cue?.ready == true ? result == .switchSpace(distance < 0 ? .next : .previous) : result == .reset,
+                  "The Space heading predicts the actual release at \(Int(distance)) points")
+        }
         check(swipe.update(.began, x: -3, y: 0) == .passThrough &&
               swipe.update(.changed, x: -22, y: 1) == .track(-25),
               "A horizontal movement commits to a sidebar swipe once its intent is clear")

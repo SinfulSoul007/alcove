@@ -629,14 +629,41 @@ import BrowserCore
             check(!send(.began, x: -83, at: shelf, flags: .maskShift) &&
                   !send(.ended, at: shelf) && store.space.id == first,
                   "Using a modifier during a scroll gesture leaves Space navigation untouched")
-            check(send(.began, x: -20, at: shelf) && send(.changed, x: -88, at: shelf) &&
-                  store.space.id == first, "A mounted horizontal gesture tracks without switching before release")
+            func captureSwipe(_ name: String) async throws {
+                guard let output = ProcessInfo.processInfo.environment["ALCOVE_SIDEBAR_SCREENSHOT_DIR"] else { return }
+                await settle()
+                hosting.layoutSubtreeIfNeeded()
+                guard let bitmap = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else { throw CocoaError(.fileWriteUnknown) }
+                hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+                try bitmap.representation(using: .png, properties: [:])?.write(to:
+                    URL(fileURLWithPath: output).appendingPathComponent("space-swipe-" + name + ".png"))
+            }
+            check(send(.began, x: -20, at: shelf), "A horizontal swipe starts inside the Space shelves")
+            try await captureSwipe("short")
+            check(send(.changed, x: -88, at: shelf) && store.space.id == first,
+                  "A mounted horizontal gesture tracks without switching before release")
+            try await captureSwipe("ready")
             check(send(.ended, at: shelf) && store.space.id == second && store.selectedID == originalTab,
                   "Releasing a sidebar swipe selects the adjacent Space and its saved tab")
             await settle()
-            check(send(.began, x: 24, at: shelf) && send(.changed, x: 89, at: shelf) &&
-                  send(.cancelled, at: shelf) && store.space.id == second,
+            check(send(.began, x: 24, at: shelf) && send(.changed, x: 89, at: shelf),
+                  "A reverse swipe can reach the previous Space without committing")
+            try await captureSwipe("reverse")
+            check(send(.cancelled, at: shelf) && store.space.id == second,
                   "Cancelling a native reverse swipe leaves the current Space selected")
+            try await captureSwipe("cancelled")
+            let previousAppearance = store.appearance
+            store.appearance.animationsEnabled = false
+            await settle()
+            try await captureSwipe("still")
+            check(send(.began, x: 73, at: shelf) && store.space.id == second && store.selectedID == originalTab,
+                  "A no-motion swipe leaves the current Space and its active tab intact while tracking")
+            try await captureSwipe("still-ready")
+            check(send(.changed, x: -50, at: shelf) && send(.ended, at: shelf) &&
+                  store.space.id == second && store.selectedID == originalTab,
+                  "Retreating below the release threshold cancels the destination even without animations")
+            store.appearance = previousAppearance
+            await settle()
             check(send(.began, x: 32, at: shelf) && send(.changed, x: 92, at: shelf) &&
                   send(.ended, at: shelf) && store.space.id == first,
                   "Swiping back across the mounted sidebar returns to the original Space")

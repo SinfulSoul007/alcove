@@ -85,11 +85,39 @@ struct SidebarTracking: NSViewRepresentable {
     func updateNSView(_ view: Host, context: Context) { view.configure(enabled: enabled) }
 }
 
+struct SidebarSpacePreview: Equatable {
+    let destination: UUID
+    let ready: Bool
+    let forward: Bool
+}
+
+private enum SidebarSpacePreviewKey: EnvironmentKey {
+    static let defaultValue: SidebarSpacePreview? = nil
+}
+
+extension EnvironmentValues {
+    var sidebarSpacePreview: SidebarSpacePreview? {
+        get { self[SidebarSpacePreviewKey.self] }
+        set { self[SidebarSpacePreviewKey.self] = newValue }
+    }
+}
+
 struct SidebarSpaceSwipeRegion: ViewModifier {
     struct Spaces: Equatable {
         let current: UUID
         let previous: UUID?
         let next: UUID?
+
+        func feedback(travel: Double, animated: Bool) -> (preview: SidebarSpacePreview?, offset: Double) {
+            guard travel.isFinite, travel != 0 else { return (nil, 0) }
+            let forward = travel < 0
+            let preview = (forward ? next : previous).map {
+                SidebarSpacePreview(destination: $0, ready: abs(travel) >= SidebarSpaceSwipe.switchDistance, forward: forward)
+            }
+            // Keep titles, icons and the corners of the tiles inside their eight-point inset.
+            let limit = preview == nil ? 3.0 : 8.0
+            return (preview, animated ? limit * (travel / (abs(travel) + 48)) : 0)
+        }
     }
 
     let spaces: Spaces
@@ -97,31 +125,33 @@ struct SidebarSpaceSwipeRegion: ViewModifier {
     let enabled: Bool
     let motion: Animation?
     let select: (UUID) -> Void
-    @State private var offset: Double = 0
+    @State private var drag: (spaces: Spaces, travel: Double)?
 
     func body(content: Content) -> some View {
         let available = enabled && (spaces.previous != nil || spaces.next != nil)
+        let travel = available && drag?.spaces == spaces ? drag?.travel ?? 0 : 0
+        let feedback = spaces.feedback(travel: travel, animated: motion != nil)
         content
-            .offset(x: available && motion != nil ? offset : 0)
+            .environment(\.sidebarSpacePreview, feedback.preview)
+            .offset(x: feedback.offset)
             .clipped()
             .background(Reader(enabled: available, spaces: spaces, reveal: reveal) { update in
                 switch update {
                 case .passThrough:
                     break
                 case .track(let travel):
-                    let hasDestination = travel < 0 ? spaces.next != nil : spaces.previous != nil
-                    offset = max(-30, min(30, travel * (hasDestination ? 0.23 : 0.08)))
+                    drag = (spaces, travel)
                 case .reset:
-                    withAnimation(motion) { offset = 0 }
+                    withAnimation(motion) { drag = nil }
                 case .switchSpace(let direction):
-                    withAnimation(motion) { offset = 0 }
+                    withAnimation(motion) { drag = nil }
                     if let destination = direction == .next ? spaces.next : spaces.previous {
                         select(destination)
                     }
                 }
             })
-            .onChange(of: available) { _, _ in offset = 0 }
-            .onChange(of: spaces) { _, _ in offset = 0 }
+            .onChange(of: available) { _, _ in drag = nil }
+            .onChange(of: spaces) { _, _ in drag = nil }
     }
 
     struct Reader: NSViewRepresentable {

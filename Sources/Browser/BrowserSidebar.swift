@@ -111,6 +111,42 @@ extension BrowserStore {
     }
 }
 
+private struct SidebarSpaceHeading: View {
+    @Environment(\.sidebarSpacePreview) private var preview
+    @ObservedObject var store: BrowserStore
+    let theme: AppearanceTheme
+
+    var body: some View {
+        let current = store.space.name.isEmpty ? "Space" : store.space.name
+        let destination = preview.flatMap { cue in
+            store.session.spaces.first(where: { $0.id == cue.destination }).map { $0.name.isEmpty ? "Space" : $0.name }
+        }
+        HStack(spacing: 6) {
+            if let preview, let destination {
+                let arrow = preview.forward ? "arrow.right.circle" : "arrow.left.circle"
+                let origin = Text(current).foregroundStyle(theme.secondaryInk)
+                let incoming = Text(destination).foregroundStyle(theme.ink)
+                if preview.forward { origin } else { incoming }
+                Image(systemName: preview.ready ? arrow + ".fill" : arrow)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(preview.ready ? theme.ink : theme.secondaryInk)
+                    .accessibilityHidden(true)
+                    .fixedSize()
+                if preview.forward { incoming } else { origin }
+            } else {
+                Text(current).foregroundStyle(theme.ink)
+            }
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .lineLimit(1)
+        // Animate the shelf returning, without crossfading two copies of its title.
+        .animation(nil, value: preview)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(current)
+        .accessibilityValue(destination.map { preview?.ready == true ? "Release to switch to " + $0 : "Swipe toward " + $0 } ?? "")
+    }
+}
+
 /// The complete sidebar keeps its native tracking and chrome models owned by
 /// BrowserUI, while its layout has a separate SwiftUI dependency boundary.
 struct BrowserSidebar: View {
@@ -251,8 +287,7 @@ struct BrowserSidebar: View {
                     }.frame(height: grid.height).accessibilityLabel("Favorites").padding(.horizontal, 8).padding(.bottom, 8).onDrop(of: SidebarTabDrag.dropTypes, delegate: TabDrop(store: store, section: .favorites))
                 }
                 HStack {
-                    Text(store.space.name.isEmpty ? "Space" : store.space.name)
-                        .font(.system(size: 12, weight: .semibold)).lineLimit(1).foregroundStyle(theme.ink)
+                    SidebarSpaceHeading(store: store, theme: theme)
                     Spacer()
                     Menu {
                         Button("Manage Spaces…") { store.showSpacesManager() }
