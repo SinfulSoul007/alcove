@@ -140,9 +140,10 @@ final class SidebarViewportTransition {
             view.image = image
             host.addSubview(view, positioned: .above, relativeTo: web)
             self.cover = view
-            // A resized WebContent layer can arrive while macOS 15 is still
-            // displaying the pinned host. Give the cover its own presentation
-            // before growing the page. The original 125 ms deadline still applies.
+            // WebContent can present its new size inside the old host in
+            // either direction. When pinning, that exposes a narrow document
+            // at the left of the wide viewport for one frame. Present the
+            // cover before resizing, within the original 125 ms deadline.
             let begin = { @MainActor [weak self, weak view, weak web] in
                 guard let self, self.operation == token else { return }
                 guard let view, self.cover === view, let web, current(),
@@ -150,8 +151,7 @@ final class SidebarViewportTransition {
                       web.window?.inLiveResize == false else { self.finish(); return }
                 self.beginResize(web: web, size: size, token: token, current: current)
             }
-            if pinned { begin() }
-            else { view.waitForPresentation(intervals: 2, begin) }
+            view.waitForPresentation(intervals: 2, begin)
         }
     }
 
