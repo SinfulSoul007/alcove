@@ -149,7 +149,11 @@ import Vision
         }
         try await advance(quiet)
         let styles = try await capture(quiet, "welcome-theme-compact")
-        check(try recognizedText(styles).contains("Find your atmosphere"), "Return advances from the welcome to theme selection")
+        let styleText = try recognizedText(styles)
+        print("WELCOME_THEME_OCR", styleText)
+        check(styleText.contains("Find your atmosphere"), "Return advances from the welcome to theme selection")
+        check(styleText.contains("Lavender") && styleText.contains("Graphite"),
+              "The first and last rows of theme choices are visible without scrolling")
         try await advance(quiet)
         let finalStep = try await capture(quiet, "welcome-space-compact")
         let finalText = try recognizedText(finalStep)
@@ -164,9 +168,10 @@ import Vision
         func editor(_ value: WelcomeSpaceDraft) -> some View {
             let theme = AppearanceTheme(palette: SidebarTheme.lavender.palette)
             return WelcomeSpaceEditor(draft: .constant(value), theme: theme, motion: nil)
-                .padding(16).background { theme.surface }.environment(\.colorScheme, .light)
+                .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { theme.surface }.environment(\.colorScheme, .light)
         }
-        let card = mount(editor(draft), size: NSSize(width: 440, height: 218))
+        let card = mount(editor(draft), size: NSSize(width: 440, height: 300))
         let beforeIcon = try await capture(card, "welcome-space-icon-default")
         draft.symbol = .travel
         card.rootView = editor(draft)

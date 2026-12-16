@@ -46,7 +46,7 @@ struct OnboardingView: View {
                     ScrollView {
                         VStack(spacing: 24) {
                             if step == 0 { introduction(compact: compact) }
-                            else if step == 1 { styleStep(compact: compact) }
+                            else if step == 1 { styleStep(compact: geometry.size.height < 680) }
                             else { setupStep }
                         }.frame(maxWidth: .infinity).padding(.vertical, compact ? 8 : 4)
                     }.id(step)
@@ -87,6 +87,7 @@ struct OnboardingView: View {
                     }.transition(.opacity).zIndex(1)
                 }
             }.foregroundStyle(store.activeTheme.ink)
+                .environment(\.colorScheme, store.activeTheme.isDark ? .dark : .light)
                 .onAppear {
                     automaticChecks = store.preferences.automaticUpdateChecks ?? false
                 }
@@ -123,34 +124,54 @@ struct OnboardingView: View {
         }.transition(.opacity.combined(with: .offset(x: animates ? 18 : 0)))
     }
     private func styleStep(compact: Bool) -> some View {
-        VStack(spacing: compact ? 16 : 20) {
+        VStack(spacing: compact ? 10 : 20) {
             VStack(spacing: 8) {
                 Text("Find your atmosphere.")
-                    .font(.system(size: compact ? 26 : 32, weight: .medium, design: .rounded))
+                    .font(.system(size: compact ? 23 : 32, weight: .medium, design: .rounded))
                     .accessibilityAddTraits(.isHeader)
-                Text("Choose a starting point for this Space.")
-                    .font(.system(size: 13)).multilineTextAlignment(.center).opacity(0.65)
-            }
-            AppearancePreview(theme: store.activeTheme, settings: store.appearance)
-                .frame(maxWidth: compact ? 420 : 520).frame(height: compact ? 170 : 220)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 6), spacing: 12) {
-                ForEach(SidebarTheme.allCases) { preset in
-                    let selected = (store.space.theme ?? SidebarTheme.midnight.rawValue) == preset.rawValue && store.space.customTheme == nil
-                    Button { withAnimation(motion) { store.setTheme(preset) } } label: {
-                        VStack(spacing: 6) {
-                            RoundedRectangle(cornerRadius: 10).fill(AppearanceTheme(palette: preset.palette).gradient)
-                                .frame(height: 38)
-                                .overlay {
-                                    if selected { Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(preset.ink) }
-                                }
-                            Text(preset.name).font(.system(size: 10, weight: selected ? .semibold : .regular))
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain).help(preset.name).accessibilityLabel(preset.name)
-                        .accessibilityAddTraits(selected ? .isSelected : []).accessibilityIdentifier("welcome-theme-\(preset.rawValue)")
+                if !compact {
+                    Text("Choose a starting point for this Space.")
+                        .font(.system(size: 13)).multilineTextAlignment(.center).opacity(0.65)
                 }
-            }.frame(maxWidth: 540)
-            Text("Every color and detail can be changed later.").font(.system(size: 11)).opacity(0.55)
+            }
+            if compact {
+                HStack(spacing: 20) {
+                    AppearancePreview(theme: store.activeTheme, settings: store.appearance)
+                        .frame(maxWidth: 340).frame(height: 152)
+                    themeChoices(compact: true).frame(minWidth: 240, maxWidth: 320)
+                }.frame(maxWidth: 680)
+            } else {
+                AppearancePreview(theme: store.activeTheme, settings: store.appearance)
+                    .frame(maxWidth: 520).frame(height: 220)
+                themeChoices(compact: false).frame(maxWidth: 540)
+                Text("Every color and detail can be changed later.").font(.system(size: 11)).opacity(0.55)
+            }
         }.frame(maxWidth: .infinity).transition(.opacity.combined(with: .offset(x: animates ? 18 : 0)))
+    }
+
+    private func themeChoices(compact: Bool) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: compact ? 8 : 10), count: compact ? 4 : 6),
+                  spacing: compact ? 8 : 12) {
+            ForEach(SidebarTheme.allCases) { preset in
+                let selected = (store.space.theme ?? SidebarTheme.midnight.rawValue) == preset.rawValue && store.space.customTheme == nil
+                Button { withAnimation(motion) { store.setTheme(preset) } } label: {
+                    VStack(spacing: compact ? 4 : 6) {
+                        RoundedRectangle(cornerRadius: compact ? 8 : 10).fill(AppearanceTheme(palette: preset.palette).gradient)
+                            .frame(height: compact ? 29 : 38)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: compact ? 8 : 10)
+                                    .strokeBorder(store.activeTheme.ink.opacity(selected ? 0.8 : 0.18), lineWidth: selected ? 1.5 : 1)
+                            }
+                            .overlay {
+                                if selected { Image(systemName: "checkmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(preset.ink) }
+                            }
+                        Text(preset.name).font(.system(size: compact ? 11 : 10, weight: selected ? .semibold : .regular))
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).help(preset.name).accessibilityLabel(preset.name)
+                    .accessibilityAddTraits(selected ? .isSelected : []).accessibilityIdentifier("welcome-theme-\(preset.rawValue)")
+            }
+        }
     }
     private var setupStep: some View {
         VStack(alignment: .leading, spacing: 20) {
