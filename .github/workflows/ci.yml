@@ -9,7 +9,7 @@ on:
       suite:
         description: Verification group; all preserves every release gate
         type: choice
-        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics, welcome, engine-source-readiness, engine-source-build, engine-derived-quick-diagnostic, engine-derived-ublock-diagnostic, engine-derived-core-smoke, engine-derived-sidebar-motion]
+        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics, welcome, live-shared-preview, engine-source-readiness, engine-source-build, engine-derived-quick-diagnostic, engine-derived-ublock-diagnostic, engine-derived-core-smoke, engine-derived-sidebar-motion]
         default: all
       engine_build_phase:
         description: Derived engine source-build phase
@@ -221,14 +221,14 @@ jobs:
           retention-days: 14
           path: .build/live-required/*.log
   live-native:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'live-shared-preview' }}
     name: Live capture native UI (${{ matrix.mode }})
     runs-on: macos-15
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        mode: [easel-live-composed-input-test, easel-live-shared-preview-test, easel-live-shared-preview-cancellation-test, easel-live-preview-history-ui-test, easel-live-focus-test]
+        mode: ${{ fromJSON(inputs.suite == 'live-shared-preview' && '["easel-live-shared-preview-test"]' || '["easel-live-composed-input-test","easel-live-shared-preview-test","easel-live-shared-preview-cancellation-test","easel-live-preview-history-ui-test","easel-live-focus-test"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

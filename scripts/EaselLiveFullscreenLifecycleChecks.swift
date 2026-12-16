@@ -8,19 +8,47 @@ private enum FullscreenCloseError: Error { case timeout(String), fixture }
 /// The navigation and lifecycle runners start two real pages concurrently.
 /// A timeout must not trigger an extra WebKit request or expose a page token.
 @MainActor final class OwnedEaselDocumentReadiness {
+    private struct Phase: Equatable {
+        let loading, documentChanged, committed: Bool
+    }
+    private var phases: [Int: Phase] = [:]
+    private let scope: String
+    private let store: BrowserStore
     private let pages: [WKWebView]
     private let initialDocuments: [NSUUID]
     private var lastProbe: [ObjectIdentifier: String] = [:]
     private var scriptCalls: [ObjectIdentifier: Int] = [:]
     private var polls = 0
 
-    init(_ pages: [WKWebView], store: BrowserStore) {
+    static func mark(_ event: String, scope: String) {
+        print("EASEL_PAIR", Int64(Date().timeIntervalSince1970 * 1000), scope, event)
+    }
+
+    init(_ pages: [WKWebView], store: BrowserStore, scope: String) {
+        self.scope = scope
+        self.store = store
         self.pages = pages
         initialDocuments = pages.map { store.documentIdentity(for: $0) }
     }
 
+    // These snapshots are taken on the existing polling loop. No page scripts,
+    // extra navigations or logging of document identifiers are needed.
+    private func observePhases() {
+        for (index, web) in pages.enumerated() {
+            let phase = Phase(loading: web.isLoading,
+                              documentChanged: store.documentIdentity(for: web) !== initialDocuments[index],
+                              committed: web.backForwardList.currentItem != nil)
+            guard phases[index] != phase else { continue }
+            phases[index] = phase
+            print("EASEL_DOCUMENT_PHASE", Int64(Date().timeIntervalSince1970 * 1000), scope,
+                  "page", index, "loading", phase.loading,
+                  "documentChanged", phase.documentChanged, "committed", phase.committed)
+        }
+    }
+
     func ready() async -> Bool {
         polls += 1
+        observePhases()
         // WebKit launches these documents independently. Do not send a script
         // to an already-loaded sibling on every poll of a provisional load.
         if pages.contains(where: \.isLoading) {
@@ -49,7 +77,9 @@ private enum FullscreenCloseError: Error { case timeout(String), fixture }
         return !pages.contains(where: \.isLoading)
     }
 
-    func reportTimeout(scope: String, store: BrowserStore, window: NSWindow, address: URL) {
+    func reportTimeout(window: NSWindow, address: URL) {
+        Self.mark("timeout", scope: scope)
+        observePhases()
         for (index, web) in pages.enumerated() {
             let id = ObjectIdentifier(web)
             let record = store.liveCaptureID(for: web).flatMap { store.liveCapturePage($0) }
@@ -142,12 +172,14 @@ private enum FullscreenCloseError: Error { case timeout(String), fixture }
             try await require("actual active browser canvas") { NSApp.isActive && window.isKeyWindow && delegate.easelCanvas(in: window) != nil }
             window.contentView?.layoutSubtreeIfNeeded()
             guard let canvas = delegate.easelCanvas(in: window) else { throw FullscreenCloseError.fixture }
+            OwnedEaselDocumentReadiness.mark("begin", scope: scope)
             let pages = try items.map { try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: $0.id), in: canvas) }
-            let readiness = OwnedEaselDocumentReadiness(pages, store: store)
+            let readiness = OwnedEaselDocumentReadiness(pages, store: store, scope: scope)
             do {
                 try await require("actual child documents") { await readiness.ready() }
+                OwnedEaselDocumentReadiness.mark("ready", scope: scope)
             } catch {
-                readiness.reportTimeout(scope: scope, store: store, window: window, address: address)
+                readiness.reportTimeout(window: window, address: address)
                 throw error
             }
             let web = pages[0], ids = pages.map { store.liveCaptureID(for: $0)! }, documents = pages.map { store.documentIdentity(for: $0) }
