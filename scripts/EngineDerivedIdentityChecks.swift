@@ -109,6 +109,31 @@ import Darwin
             }
         }
         let identity = try read()
+        let library = try support("Library")
+        let missing = library.appendingPathComponent("Application Support", isDirectory: true)
+        let freshRoot = root(missing)
+        let browser = try EngineLaunchPlan(arguments: ["browser"], dataRoot: freshRoot)
+        let helper = try EngineLaunchPlan(arguments: ["helper", "--type=renderer"], dataRoot: freshRoot)
+        let helperLease = try EngineDerivedStartupGate.prepare(launch: helper, verifyIdentity: { identity },
+                                                               claimDirectory: EngineDerivedProfileDirectory.claim)
+        check(helperLease == nil && !files.fileExists(atPath: missing.path),
+              "An engine helper never creates Application Support on a fresh account")
+        do {
+            _ = try EngineDerivedStartupGate.prepare(launch: browser, verifyIdentity: { throw EngineDerivedIdentityError.missingFramework },
+                                                      claimDirectory: EngineDerivedProfileDirectory.claim)
+            check(false, "An unverified engine cannot initialize a fresh account")
+        } catch EngineDerivedIdentityError.missingFramework {
+            check(!files.fileExists(atPath: missing.path), "An unverified engine cannot initialize a fresh account")
+        }
+        do {
+            let fresh = try EngineDerivedStartupGate.prepare(launch: browser, verifyIdentity: { identity },
+                                                              claimDirectory: EngineDerivedProfileDirectory.claim)
+            try fresh?.verifyCurrentPath()
+            check(fresh != nil && (try? Data(contentsOf: marker(freshRoot))) == identity.markerBytes,
+                  "The verified browser can start when Library exists but Application Support does not")
+        } catch {
+            check(false, "A fresh account should accept the verified browser (\(error))")
+        }
         var lifecycle: [String] = []
         let launch = try EngineLaunchPlan(arguments: ["browser", "--user-data-dir=" + oldRoot.path], dataRoot: initialRoot)
         var lease = try EngineDerivedStartupGate.prepare(launch: launch, verifyIdentity: {
@@ -148,6 +173,21 @@ import Darwin
             do { _ = try EngineDerivedProfileDirectory.claim(target, identity: identity); check(false, name) }
             catch { check(true, name) }
         }
+        let existingSupport = try support("existing-user").appendingPathComponent("Library/Application Support", isDirectory: true)
+        try createDirectory(existingSupport)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: existingSupport.path)
+        let sibling = existingSupport.appendingPathComponent("Existing app")
+        try put(preserved, sibling)
+        let existing = try EngineDerivedProfileDirectory.claim(root(existingSupport), identity: identity)
+        try existing.verifyCurrentPath()
+        let mode = try files.attributesOfItem(atPath: existingSupport.path)[.posixPermissions] as? NSNumber
+        check(mode?.intValue == 0o755 && (try? Data(contentsOf: sibling)) == preserved,
+              "Existing Application Support permissions and unrelated app data are unchanged")
+        let conflict = try support("file-conflict").appendingPathComponent("Library/Application Support")
+        try createDirectory(conflict.deletingLastPathComponent())
+        try put(preserved, conflict)
+        refuse(root(conflict), "An existing file at the Application Support path is never replaced")
+        check((try? Data(contentsOf: conflict)) == preserved, "A failed launch preserves conflicting file contents")
         let unmarkedRoot = root(try support("unmarked"))
         try createDirectory(unmarkedRoot)
         let hidden = unmarkedRoot.appendingPathComponent(".untouched")
@@ -192,6 +232,21 @@ import Darwin
         guard link(markerSource.path, marker(hardlinkRoot).path) == 0 else { throw CocoaError(.fileWriteUnknown) }
         refuse(hardlinkRoot, "An exact marker hardlinked across roots has no ownership authority")
         let outsideSupport = try support("real-ancestor")
+        let supportLink = try support("linked-support").appendingPathComponent("Library/Application Support")
+        try createDirectory(supportLink.deletingLastPathComponent())
+        try files.createSymbolicLink(at: supportLink, withDestinationURL: outsideSupport)
+        refuse(root(supportLink), "The Application Support directory itself cannot be a link")
+        let absentParent = scratch.appendingPathComponent("Missing/Library/Application Support", isDirectory: true)
+        refuse(root(absentParent), "First launch cannot manufacture missing Library ancestors")
+        check(!files.fileExists(atPath: scratch.appendingPathComponent("Missing").path), "Missing ancestors remain untouched")
+        let other = library.appendingPathComponent("Other", isDirectory: true)
+        refuse(root(other), "A missing directory with a different name is not an Application Support directory")
+        let aliasedHome = try support("aliased-home")
+        let libraryLink = aliasedHome.appendingPathComponent("Library")
+        try files.createSymbolicLink(at: libraryLink, withDestinationURL: outsideSupport)
+        refuse(root(libraryLink.appendingPathComponent("Application Support")), "First launch refuses a redirected Library")
+        check(!files.fileExists(atPath: outsideSupport.appendingPathComponent("Application Support").path),
+              "No support directory appears through a redirected Library")
         let ancestorAlias = scratch.appendingPathComponent("symlink-ancestor")
         try files.createSymbolicLink(at: ancestorAlias, withDestinationURL: outsideSupport)
         refuse(root(ancestorAlias), "A symlink above the derived product root is refused")

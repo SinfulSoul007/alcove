@@ -43,7 +43,7 @@ public enum EngineDerivedProfileDirectory {
               product.lastPathComponent == EngineDerivedIdentity.productDirectory,
               support.path != "/", !root.path.utf8.contains(0) else { throw EngineDerivedIdentityError.unsafeProfileRoot }
 
-        let supportDirectory = try openAbsoluteDirectory(support)
+        let supportDirectory = try applicationSupportDirectory(support)
         let productDirectory = try privateChild(product.lastPathComponent, of: supportDirectory)
         let namespaceDirectory = try privateChild(namespace.lastPathComponent, of: productDirectory)
         let rootDirectory = try privateChild(root.lastPathComponent, of: namespaceDirectory)
@@ -61,6 +61,25 @@ public enum EngineDerivedProfileDirectory {
         let lease = EngineDerivedProfileLease(root: root, directory: rootDirectory, identity: identity, markerFile: marker)
         try lease.verifyCurrentPath()
         return lease
+    }
+
+    private static func applicationSupportDirectory(_ support: URL) throws -> EngineDirectoryDescriptor {
+        let library = support.deletingLastPathComponent()
+        guard support.lastPathComponent == "Application Support", library.lastPathComponent == "Library" else {
+            return try openAbsoluteDirectory(support)
+        }
+        // FileManager can return the expected URL before this folder exists.
+        // Only a browser with a verified identity reaches this claim. Keep
+        // existing shared support directories and their permissions unchanged.
+        let parent = try openAbsoluteDirectory(library)
+        let name = support.lastPathComponent
+        let fd = openat(parent.fd, name, directoryFlags)
+        if fd >= 0 { return EngineDirectoryDescriptor(fd) }
+        var metadata = stat()
+        guard errno == ENOENT, fstat(parent.fd, &metadata) == 0, metadata.st_uid == geteuid() else {
+            throw EngineDerivedIdentityError.unsafeProfileRoot
+        }
+        return try privateChild(name, of: parent)
     }
 
     private static func openAbsoluteDirectory(_ path: URL) throws -> EngineDirectoryDescriptor {
