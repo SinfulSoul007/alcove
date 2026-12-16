@@ -31,7 +31,8 @@ struct AppearancePanel: View {
                     AppearancePreview(theme: store.activeTheme, settings: store.appearance)
                         .frame(height: availableHeight < 500 ? 126 : 174)
                     HStack {
-                        Text(store.space.customTheme == nil ? (SidebarTheme(rawValue: store.space.theme ?? "midnight") ?? .midnight).name : "Custom palette")
+                        Text(store.savedThemes.first { $0.palette == store.activeTheme.palette }?.name ??
+                             (store.space.customTheme == nil ? (SidebarTheme(rawValue: store.space.theme ?? "midnight") ?? .midnight).name : "Custom palette"))
                             .font(.system(size: 12, weight: .medium)).lineLimit(1)
                         Spacer(minLength: 4)
                         Text("Live preview").font(.system(size: 10)).foregroundStyle(.secondary)
@@ -84,10 +85,12 @@ struct AppearancePanel: View {
     }
     private var themeControls: some View {
         VStack(alignment: .leading, spacing: 12) {
-            heading("SPACE THEME")
+            SavedThemePicker(store: store, spaceID: store.space.id, motion: motion)
+                .id(store.space.id)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9), count: 4), spacing: 12) {
                 ForEach(SidebarTheme.allCases) { preset in
-                    let selected = (store.space.theme ?? SidebarTheme.midnight.rawValue) == preset.rawValue && store.space.customTheme == nil
+                    let selected = (store.space.theme ?? SidebarTheme.midnight.rawValue) == preset.rawValue && store.space.customTheme == nil &&
+                        !store.savedThemes.contains { $0.palette == preset.palette }
                     Button { withAnimation(motion) { store.setTheme(preset) } } label: {
                         VStack(spacing: 6) {
                             RoundedRectangle(cornerRadius: 10).fill(AppearanceTheme(palette: preset.palette).gradient)
@@ -195,6 +198,128 @@ struct AppearancePanel: View {
             palette[keyPath: path] = value == defaultValue ? nil : value
             store.setCustomTheme(palette)
         })
+    }
+}
+
+private struct SavedThemePicker: View {
+    @ObservedObject var store: BrowserStore
+    let spaceID: UUID
+    let motion: Animation?
+    @State private var editing = false
+    @State private var original: SavedTheme?
+    @State private var draft = ""
+    @State private var problem: String?
+    @State private var removing: SavedTheme?
+    @FocusState private var nameFocused: Bool
+
+    private var match: SavedTheme? { store.savedThemes.first { $0.palette == store.activeTheme.palette } }
+    private var hasName: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(store.savedThemes.isEmpty ? "SPACE THEME" : "MY THEMES")
+                    .font(.system(size: 10, weight: .semibold)).tracking(1).foregroundStyle(.secondary)
+                Spacer()
+                if !editing {
+                    if let match {
+                        Label("Saved", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
+                            .help(match.name)
+                    } else {
+                        Button(store.isPrivate ? "Save for Session…" : "Save Theme…", systemImage: "plus") { begin(nil) }
+                            .controlSize(.small)
+                    }
+                }
+            }
+            if editing {
+                HStack {
+                    TextField("Theme name", text: $draft)
+                        .focused($nameFocused).onSubmit(save).onAppear { nameFocused = true }
+                        .onChange(of: draft) { _, _ in problem = nil }
+                        .textFieldStyle(.roundedBorder)
+                    Button("Cancel", action: cancel)
+                    Button(original == nil ? "Save" : "Rename", action: save)
+                        .disabled(!hasName).buttonStyle(.borderedProminent)
+                }
+                .onExitCommand(perform: cancel)
+                .background(BrowserSheetQuitPolicy(preventsTermination: hasName && draft != original?.name))
+            }
+            if let problem {
+                Text(problem).foregroundStyle(.secondary).font(.caption).fixedSize(horizontal: false, vertical: true)
+            }
+            if !store.savedThemes.isEmpty {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    ForEach(store.savedThemes) { theme in
+                        swatch(theme, selected: match?.id == theme.id)
+                    }
+                }
+                Text("PRESETS").font(.system(size: 10, weight: .semibold)).tracking(1)
+                    .foregroundStyle(.secondary).padding(.top, 5)
+            }
+        }
+        .disabled(!store.canManageSpace(spaceID))
+        .alert("Remove “\(removing?.name ?? "")”?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing
+        ) { theme in
+            Button("Remove", role: .destructive) {
+                do { try store.removeTheme(theme, in: spaceID); problem = nil }
+                catch { problem = error.localizedDescription }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("Spaces using this theme will keep their colors.") }
+    }
+
+    private func swatch(_ item: SavedTheme, selected: Bool) -> some View {
+        let colors = AppearanceTheme(palette: item.palette)
+        return HStack(spacing: 4) {
+            Button {
+                do { try withAnimation(motion) { try store.applyTheme(item, to: spaceID) }; problem = nil }
+                catch { problem = error.localizedDescription }
+            } label: {
+                HStack(spacing: 8) {
+                    colors.surface.frame(width: 38, height: 30)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay {
+                            if selected {
+                                Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(colors.ink)
+                            } else {
+                                Circle().fill(colors.accent).frame(width: 10, height: 10)
+                            }
+                        }
+                    Text(item.name).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).help(item.name)
+                .accessibilityLabel("Apply \(item.name)").accessibilityAddTraits(selected ? .isSelected : [])
+            Menu {
+                Button("Rename…") { begin(item) }
+                Button("Remove…", role: .destructive) { removing = item }
+            } label: { Image(systemName: "ellipsis").frame(width: 22, height: 24) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("Manage \(item.name)").disabled(editing)
+        }
+        .padding(4)
+        .background(.primary.opacity(selected ? 0.10 : 0.045), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func begin(_ theme: SavedTheme?) {
+        original = theme
+        draft = theme?.name ?? ""
+        problem = nil
+        editing = true
+    }
+    private func cancel() {
+        editing = false
+        original = nil
+        draft = ""
+        problem = nil
+    }
+    private func save() {
+        guard hasName else { return }
+        do {
+            if let original { try store.renameTheme(original, in: spaceID, to: draft) }
+            else { try store.saveCurrentTheme(in: spaceID, name: draft) }
+            cancel()
+        } catch { problem = error.localizedDescription }
     }
 }
 

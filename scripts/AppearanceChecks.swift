@@ -116,6 +116,30 @@ workspace.customTheme = muted
 let restoredSpace = try JSONDecoder().decode(Space.self, from: JSONEncoder().encode(workspace))
 check(restoredSpace.customTheme == muted && restoredSpace.customTheme?.grainValue == 1,
       "Intensity and grain round-trip with the Space palette")
+var savedThemes = SavedThemes()
+try savedThemes.save(muted, name: "  Blue hour  ")
+let saved = savedThemes.items[0]
+check(saved.name == "Blue hour" && saved.palette == muted, "Saved themes preserve original effects and trim names")
+check((try? savedThemes.save(originalTheme, name: "BLUE HOUR")) == nil &&
+      (try? savedThemes.save(muted, name: "Copy")) == nil, "Duplicate names and duplicate colors are rejected")
+for name in ["  ", "Two\nlines", String(repeating: "a", count: 41)] {
+    check((try? savedThemes.rename(saved, to: name)) == nil, "Invalid names keep the existing saved theme intact")
+}
+let savedRow = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved))
+try savedThemes.save(originalTheme, name: "Daylight")
+let nextRow = try JSONSerialization.jsonObject(with: JSONEncoder().encode(savedThemes.items[0]))
+let damaged = try JSONSerialization.data(withJSONObject: ["suspendTabs": false, "archiveAfterDays": 0, "savedThemes": [NSNull(), savedRow, savedRow, ["name": 7], nextRow]])
+let recovered = try JSONDecoder().decode(Preferences.self, from: damaged)
+check(recovered.savedThemes?.items == Array(savedThemes.items.reversed()), "Unreadable and duplicate swatches leave valid themes in order")
+let legacyPreferences = try JSONDecoder().decode(Preferences.self, from: Data(#"{"suspendTabs":false,"archiveAfterDays":0}"#.utf8))
+check(legacyPreferences.savedThemes == nil, "Existing preferences load without a theme library")
+for i in 2..<SavedThemes.limit {
+    var variant = originalTheme
+    variant.grain = Double(i) / Double(SavedThemes.limit)
+    try savedThemes.save(variant, name: "Grain \(i)")
+}
+check((try? savedThemes.save(extremes, name: "One more")) == nil && savedThemes.items.count == SavedThemes.limit,
+      "A full library keeps the oldest saved theme")
 check(OnboardingPolicy.shouldPresent(isPrivate: false, savingEnabled: true, completed: false, hasSavedDocument: false), "A fresh install receives the welcome experience")
 check(!OnboardingPolicy.shouldPresent(isPrivate: true, savingEnabled: true, completed: false, hasSavedDocument: false), "Private windows never run or persist onboarding")
 check(!OnboardingPolicy.shouldPresent(isPrivate: false, savingEnabled: true, completed: nil, hasSavedDocument: true), "Upgrading an existing session does not replay first-launch setup")

@@ -50,6 +50,42 @@ struct BrowserWindowGroupChecks {
         child.appearance = appearance
         check(!root.appearance.animationsEnabled && privateStore.appearance.animationsEnabled, "Preferences synchronize within the normal owner")
 
+        var custom = SidebarTheme.ocean.palette
+        custom.gradientDirection = .upLeft
+        custom.grain = 0.65
+        custom.intensity = 1.3
+        child.setCustomTheme(custom)
+        try child.saveCurrentTheme(in: child.space.id, name: "Pacific dusk")
+        let savedTheme = child.savedThemes[0]
+        let savedLibrary = try root.vault?.load(BrowserDocument.self)?.preferences.savedThemes
+        let metadata = try Data(contentsOf: root.sessionURL)
+        check(root.savedThemes == [savedTheme] && savedLibrary?.items == [savedTheme] &&
+              metadata.range(of: Data(savedTheme.name.utf8)) == nil,
+              "A named theme reaches other normal windows through the encrypted owner")
+        try root.applyTheme(savedTheme, to: root.space.id)
+        child.setTheme(.sand)
+        check(root.space.customTheme == custom && child.activeTheme.palette == SidebarTheme.sand.palette &&
+              child.savedThemes[0].palette == custom, "Theme copies retain grain, angle and intensity when another Space changes")
+        do {
+            try child.applyTheme(savedTheme, to: otherSpace)
+            check(false, "A stale Space target cannot apply a theme")
+        } catch SpaceManagementError.missingSpace {
+            check(child.space.customTheme == nil, "A stale Space target cannot apply a theme")
+        }
+        try root.renameTheme(savedTheme, in: root.space.id, to: "Pacific evening")
+        do {
+            try child.removeTheme(savedTheme, in: child.space.id)
+            check(false, "A stale menu cannot delete a renamed theme")
+        } catch SavedThemes.Failure.changed {
+            check(child.savedThemes.first?.name == "Pacific evening" && child.savedThemes.first?.id == savedTheme.id,
+                  "A stale menu cannot delete a renamed theme")
+        }
+        check(privateStore.savedThemes.isEmpty, "Private windows never inherit the names of normal themes")
+        try privateStore.saveCurrentTheme(in: privateStore.space.id, name: "Only here")
+        try child.removeTheme(child.savedThemes[0], in: child.space.id)
+        check(root.savedThemes.isEmpty && root.space.customTheme == custom && privateStore.savedThemes.first?.name == "Only here",
+              "Removing a saved theme leaves applied colors and the private library untouched")
+
         let savedBefore = try root.vault?.load(BrowserDocument.self)
         let stale = root.makeDocument()
         let newProfile = try child.createProfile(name: "Testing Profile")

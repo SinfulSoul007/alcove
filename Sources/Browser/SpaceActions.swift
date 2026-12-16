@@ -54,6 +54,39 @@ extension BrowserStore {
         guard session.spaces[index].name != cleaned else { return }
         var candidate = makeDocument(); candidate.session.spaces[index].name = cleaned; try commitSpaceDocument(candidate)
     }
+    var savedThemes: [SavedTheme] { preferences.savedThemes?.items ?? [] }
+
+    private func editThemes(in id: UUID, _ edit: (inout SavedThemes) throws -> Void) throws {
+        guard space.id == id else { throw SpaceManagementError.missingSpace }
+        _ = try requireManagedSpace(id)
+        var candidate = makeDocument()
+        var library = candidate.preferences.savedThemes ?? SavedThemes()
+        try edit(&library)
+        candidate.preferences.savedThemes = library.items.isEmpty ? nil : library
+        try commitSpaceDocument(candidate)
+    }
+
+    func saveCurrentTheme(in id: UUID, name: String) throws {
+        try editThemes(in: id) { try $0.save(activeTheme.palette, name: name) }
+    }
+
+    func renameTheme(_ theme: SavedTheme, in id: UUID, to name: String) throws {
+        try editThemes(in: id) { try $0.rename(theme, to: name) }
+    }
+
+    func removeTheme(_ theme: SavedTheme, in id: UUID) throws {
+        try editThemes(in: id) { try $0.remove(theme) }
+    }
+
+    func applyTheme(_ theme: SavedTheme, to id: UUID) throws {
+        guard space.id == id else { throw SpaceManagementError.missingSpace }
+        let index = try requireManagedSpace(id)
+        guard savedThemes.contains(theme) else { throw SavedThemes.Failure.changed }
+        guard space.customTheme != theme.palette else { return }
+        var candidate = makeDocument()
+        candidate.session.spaces[index].customTheme = theme.palette
+        try commitSpaceDocument(candidate)
+    }
     func setSpaceIcon(_ id:UUID,icon:String) throws {
         let index = try requireManagedSpace(id)
         guard SpaceSymbol(rawValue:icon) != nil else { throw SpaceManagementError.invalidIcon }

@@ -127,6 +127,15 @@ import Vision
         let panel = mount(AppearancePanel(store: store, availableHeight: 400, onResetSidebarWidth: {}), size: NSSize(width: 720, height: 400))
         _ = try await capture(panel, "customization-compact")
         check(panel.fittingSize.height <= 400.5, "The customization panel fits the compact native viewport")
+        let originalPalette = store.space.customTheme
+        store.setCustomTheme(palette)
+        try store.saveCurrentTheme(in: store.space.id, name: "Blue Hour")
+        let savedImage = try await capture(panel, "customization-saved-theme")
+        let savedText = try recognizedText(savedImage)
+        check(savedText.localizedCaseInsensitiveContains("Blue Hour") && panel.fittingSize.width <= 720.5 &&
+              panel.fittingSize.height <= 400.5, "A named theme is visible in compact Customize without widening its window")
+        try store.removeTheme(store.savedThemes[0], in: store.space.id)
+        store.session.spaces[store.spaceIndex].customTheme = originalPalette
         panel.window?.orderOut(nil)
 
         var appearance = store.appearance; appearance.animationsEnabled = false; store.appearance = appearance

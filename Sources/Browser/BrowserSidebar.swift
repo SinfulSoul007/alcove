@@ -254,7 +254,27 @@ struct BrowserSidebar: View {
                         Button("Customize…") { store.appearanceVisible = true }.disabled(!store.canModifyLocalMetadata)
                         Button("Boost This Site…") { do { try store.requestBoostEditor(for: store.primaryPeekView ?? store.currentView) } catch { store.message = error.localizedDescription } }
                         Button("Extensions…") {store.requestExtensionManager()}
-                        Menu("Theme") { ForEach(SidebarTheme.allCases) { choice in Button(choice.name) { withAnimation(motion) { store.setTheme(choice) } } } }.disabled(!store.canModifyLocalMetadata)
+                        Menu("Theme") {
+                            if !store.savedThemes.isEmpty {
+                                Section("My Themes") {
+                                    ForEach(store.savedThemes) { item in
+                                        Button {
+                                            do { try withAnimation(motion) { try store.applyTheme(item, to: space.id) } }
+                                            catch { store.message = error.localizedDescription }
+                                        } label: {
+                                            if item.palette == theme.palette { Label(item.name, systemImage: "checkmark") }
+                                            else { Text(item.name) }
+                                        }
+                                    }
+                                }
+                            }
+                            ForEach(SidebarTheme.allCases) { choice in
+                                Button(choice.name) {
+                                    guard store.space.id == space.id, store.canManageSpace(space.id) else { return }
+                                    withAnimation(motion) { store.setTheme(choice) }
+                                }
+                            }
+                        }.disabled(!store.canManageSpace(space.id))
                         Button("Split View") { store.toggleSplit() }
                         Button("Bookmark Page") { store.addBookmark() }
                             .disabled(store.isPrivate || !store.savingEnabled || store.profileUnavailable(store.activeProfileID) ||
