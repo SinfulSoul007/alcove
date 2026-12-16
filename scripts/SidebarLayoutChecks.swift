@@ -379,9 +379,9 @@ import CryptoKit
         grip.setAccessibilityValue(236 as NSNumber); await settle()
         let modal = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [], backing: .buffered, defer: false)
         modal.isReleasedWhenClosed = false
-        func mouse(_ type: NSEvent.EventType, x: CGFloat) -> NSEvent {
+        func mouse(_ type: NSEvent.EventType, x: CGFloat, in owner: NSWindow? = nil) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 100), modifierFlags: [], timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+                windowNumber: (owner ?? window).windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
         }
         // Override native modality attributes only; never present a sheet or enter a modal loop.
         grip.mouseDown(with: mouse(.leftMouseDown, x: 200)); grip.mouseDragged(with: mouse(.leftMouseDragged, x: 220))
@@ -461,6 +461,20 @@ import CryptoKit
               "Resizing one normal window updates its width and the default for future windows")
         check(number(rightGrip.accessibilityValue()) == 236,
               "Resizing one normal window leaves the other open window's sidebar in place")
+        rightGrip.mouseDown(with: mouse(.leftMouseDown, x: 236, in: rightWindow))
+        rightGrip.mouseUp(with: mouse(.leftMouseUp, x: 236, in: rightWindow))
+        await settle()
+        check(rightWindow.firstResponder === rightGrip && number(rightGrip.accessibilityValue()) == 236 && saved() == 320,
+              "Clicking the other divider focuses it without replacing the default width")
+        rightGrip.mouseDown(with: mouse(.leftMouseDown, x: 236, in: rightWindow))
+        rightGrip.mouseDragged(with: mouse(.leftMouseDragged, x: 268, in: rightWindow))
+        await settle()
+        check(number(rightGrip.accessibilityValue()) == 268 && rightMember.store.windowSidebarWidth == 236,
+              "The second window follows a drag without committing its temporary width")
+        rightGrip.mouseUp(with: mouse(.leftMouseUp, x: 236, in: rightWindow))
+        await settle()
+        check(number(rightGrip.accessibilityValue()) == 236 && number(leftGrip.accessibilityValue()) == 320 && saved() == 320,
+              "Returning the divider to its starting position keeps both widths and the default")
         let next = try owner.acquirePrimaryStore(copying: root)
         let nextWindow = mount(next.store)
         defer { nextWindow.contentView = nil; nextWindow.close(); owner.release(next.lease) }

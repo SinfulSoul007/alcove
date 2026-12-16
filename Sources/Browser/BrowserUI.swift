@@ -446,7 +446,11 @@ struct BrowserUI: View {
                                 }
                                 resize.drag(by: delta, windowWidth: geometry.size.width)
                             }, onEnd: {
-                                if let value = resize.finish() { setSidebarWidth(value) }
+                                // Only a change to this window's width should update the default for new windows.
+                                if let value = resize.finish(),
+                                   value != SidebarSizing.width(saved: sidebarWidth, windowWidth: geometry.size.width) {
+                                    setSidebarWidth(value)
+                                }
                                 reveal.endResize()
                             }, onCancel: {
                                 resizeReadiness.cancel()
