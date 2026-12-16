@@ -302,10 +302,7 @@ struct BrowserUI: View {
         setSidebarWidth(SidebarSizing.defaultWidth)
         reveal.endResize()
     }
-    var sidebarInteractionBlocked: Bool {
-        store.commandVisible || store.onboardingVisible || store.primaryPeekView != nil ||
-            store.presentedPanel != nil || store.visibleRecentTabSwitcher != nil
-    }
+    var sidebarInteractionBlocked: Bool { store.sidebarInteractionBlocked }
     var sheetPanel: Binding<BrowserPanel?> {
         Binding(get:{ store.presentedPanel == .spaces ? nil : store.presentedPanel },set:{ next in
             if next != nil || store.presentedPanel != .spaces { store.presentedPanel = next }

@@ -104,6 +104,13 @@ private struct SidebarDockButton: NSViewRepresentable {
     }
 }
 
+extension BrowserStore {
+    var sidebarInteractionBlocked: Bool {
+        commandVisible || onboardingVisible || primaryPeekView != nil ||
+            presentedPanel != nil || visibleRecentTabSwitcher != nil
+    }
+}
+
 /// The complete sidebar keeps its native tracking and chrome models owned by
 /// BrowserUI, while its layout has a separate SwiftUI dependency boundary.
 struct BrowserSidebar: View {
@@ -311,7 +318,8 @@ struct BrowserSidebar: View {
                 enabled: canSwipeSpaces,
                 motion: motion,
                 select: { destination in
-                    guard nearbySpaces == swipeSpaces, canSwipeSpaces else { return }
+                    // A keyboard shortcut can open an overlay before SwiftUI updates this gesture.
+                    guard nearbySpaces == swipeSpaces, canSwipeSpaces, !store.sidebarInteractionBlocked else { return }
                     store.selectSpace(destination)
                 }
             ))

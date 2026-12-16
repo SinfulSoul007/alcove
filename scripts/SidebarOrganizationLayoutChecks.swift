@@ -655,6 +655,29 @@ import BrowserCore
                   "Opening the command overlay cancels a pending Space switch")
             store.dismissCommand()
             await settle()
+
+            // Release in the same turn as the keyboard action, before SwiftUI can refresh the gesture region.
+            check(send(.began, x: -74, at: shelf), "A swipe begins before the new-tab command opens")
+            store.showCommand(new: true)
+            store.command = "Keep this draft"
+            _ = send(.ended, at: shelf)
+            check(store.space.id == first && store.commandVisible && store.commandOpensNewTab && store.command == "Keep this draft",
+                  "An immediate swipe release preserves the new-tab command and its draft in the original Space")
+            store.dismissCommand()
+            if store.space.id != first { store.selectSpace(first) }
+            await settle()
+
+            check(send(.began, x: -74, at: shelf), "A swipe begins before the recent-tab switcher opens")
+            let openedSwitcher = store.advanceRecentTab(1)
+            let highlightedTab = store.visibleRecentTabSwitcher?.selected.id
+            _ = send(.ended, at: shelf)
+            check(openedSwitcher && highlightedTab != nil && store.space.id == first &&
+                  store.visibleRecentTabSwitcher?.selected.id == highlightedTab,
+                  "An immediate swipe release preserves the recent-tab switcher and its highlighted tab")
+            store.cancelRecentTabSwitcher()
+            if store.space.id != first { store.selectSpace(first) }
+            await settle()
+
             let menu = NSMenu(title: "Owned sidebar menu")
             check(send(.began, x: -75, at: shelf), "A mounted native menu fixture begins with an active swipe")
             NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
