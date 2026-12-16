@@ -27,8 +27,9 @@ struct OnboardingView: View {
             ZStack {
                 store.activeTheme.surface
                     .overlay {
-                        Circle().fill(store.activeTheme.accent.opacity(0.1)).frame(width: 520, height: 520)
-                            .blur(radius: 90).offset(x: 240, y: -140).accessibilityHidden(true)
+                        RadialGradient(colors: [store.activeTheme.accent.opacity(0.12), store.activeTheme.accent.opacity(0)],
+                                       center: UnitPoint(x: 0.8, y: 0.16), startRadius: 0, endRadius: 430)
+                            .allowsHitTesting(false).accessibilityHidden(true)
                     }
                     .ignoresSafeArea()
                 VStack(spacing: 0) {
@@ -47,8 +48,9 @@ struct OnboardingView: View {
                         VStack(spacing: 24) {
                             if step == 0 { introduction(compact: compact) }
                             else if step == 1 { styleStep(compact: geometry.size.height < 680) }
-                            else { setupStep }
-                        }.frame(maxWidth: .infinity).padding(.vertical, compact ? 8 : 4)
+                            else { setupStep(sideBySide: geometry.size.width >= 740 && geometry.size.height < 700,
+                                             short: geometry.size.height < 465) }
+                        }.frame(maxWidth: .infinity).padding(.vertical, compact && step != 2 ? 8 : 4)
                     }.id(step)
                     if let setupError, step == 2 {
                         HStack {
@@ -76,7 +78,9 @@ struct OnboardingView: View {
                         } label: {
                             Text(step == 2 ? "Start browsing" : "Continue")
                                 .foregroundStyle(ThemeColor.readableForeground(over: [store.activeTheme.palette.resolvedForDisplay.accent]).color)
-                        }.buttonStyle(.borderedProminent).tint(store.activeTheme.accent).controlSize(.large).keyboardShortcut(.defaultAction).accessibilityIdentifier("welcome-continue")
+                                .font(.system(size: 13, weight: .medium)).padding(.horizontal, 16).frame(minHeight: 30)
+                                .background(store.activeTheme.accent, in: Capsule()).contentShape(Capsule())
+                        }.buttonStyle(.plain).keyboardShortcut(.defaultAction).accessibilityIdentifier("welcome-continue")
                     }.padding(.top, compact ? 12 : 20)
                 }
                 .padding(compact ? 24 : 32).frame(width: min(900, geometry.size.width - 48), height: geometry.size.height - 48)
@@ -173,28 +177,46 @@ struct OnboardingView: View {
             }
         }
     }
-    private var setupStep: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Text("Make yourself at home.").font(.system(size: 30, weight: .medium, design: .rounded))
-            WelcomeSpaceEditor(draft: $draft, theme: store.activeTheme, motion: motion)
-            Picker("Tab density", selection: Binding(get: { density ?? store.appearance.density }, set: { density = $0 })) {
-                ForEach(SidebarDensity.allCases) { Text($0.rawValue.capitalized).tag($0) }
-            }.pickerStyle(.segmented)
-            if updates.updatesEnabled {
-                Toggle("Check for new versions automatically", isOn: $automaticChecks)
-                Text("Alcove checks GitHub at most once a day when this is enabled. Your browsing history is never included. Downloads are installed only when you choose.").font(.caption).opacity(0.6)
-            } else {
-                Text(updates.unavailableReason).font(.caption).opacity(0.6)
+    private func setupStep(sideBySide: Bool, short: Bool) -> some View {
+        // A short window still has room beside the Space editor. Keep the same
+        // controls mounted across a resize so it doesn't reset text focus.
+        let columns = sideBySide ? AnyLayout(HStackLayout(alignment: .top, spacing: 24))
+                                 : AnyLayout(VStackLayout(alignment: .leading, spacing: 20))
+        return VStack(alignment: .leading, spacing: short ? 8 : (sideBySide ? 12 : 20)) {
+            Text("Make yourself at home.")
+                .font(.system(size: sideBySide ? 23 : 30, weight: .medium, design: .rounded))
+                .accessibilityAddTraits(.isHeader)
+            columns {
+                VStack(alignment: .leading, spacing: sideBySide ? 10 : 20) {
+                    WelcomeSpaceEditor(draft: $draft, theme: store.activeTheme, motion: motion, compact: sideBySide)
+                    Picker("Tab density", selection: Binding(get: { density ?? store.appearance.density }, set: { density = $0 })) {
+                        ForEach(SidebarDensity.allCases) { Text($0.rawValue.capitalized).tag($0) }
+                    }.pickerStyle(.segmented).controlSize(sideBySide ? .small : .regular)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: sideBySide ? 12 : 20) {
+                    if updates.updatesEnabled {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle("Check for new versions automatically", isOn: $automaticChecks)
+                            Text("Alcove checks GitHub at most once a day without sending your browsing history. You choose when to install.")
+                                .font(.caption).foregroundStyle(store.activeTheme.secondaryInk)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        Text(updates.unavailableReason).font(.caption).foregroundStyle(store.activeTheme.secondaryInk)
+                    }
+                    DefaultBrowserControl()
+                    Text("This preview isn’t notarized. macOS may block it.")
+                        .font(.caption).foregroundStyle(store.activeTheme.secondaryInk)
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
-            DefaultBrowserControl()
             HStack(alignment: .top, spacing: 10) {
                 let peekTip = store.pageEngine == .webKit ? " Shift-click a link to Peek." : ""
                 Image(systemName: "keyboard")
                 Text("⌘T opens the command bar.\(peekTip) Drag the sidebar edge to resize it.")
                     .font(.system(size: 12)).lineSpacing(4)
-            }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(store.activeTheme.tile, in: RoundedRectangle(cornerRadius: 12))
-            Text("This build is an unsigned preview. macOS may restrict downloads until trusted signing is available.").font(.caption).opacity(0.5)
-        }.frame(maxWidth: 480).transition(.opacity.combined(with: .offset(x: animates ? 18 : 0)))
+            }.padding(short ? 0 : 16).frame(maxWidth: .infinity, alignment: .leading)
+                .background(short ? Color.clear : store.activeTheme.tile, in: RoundedRectangle(cornerRadius: 12))
+        }.frame(maxWidth: sideBySide ? 740 : 480).transition(.opacity.combined(with: .offset(x: animates ? 18 : 0)))
     }
     private func reloadSpace() {
         draft = WelcomeSpaceDraft(store.space, index: store.spaceIndex)
@@ -214,15 +236,16 @@ struct WelcomeSpaceEditor: View {
     @Binding var draft: WelcomeSpaceDraft
     let theme: AppearanceTheme
     let motion: Animation?
+    var compact = false
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 12) {
             HStack(spacing: 12) {
                 Image(systemName: draft.symbol.rawValue)
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(theme.accent)
-                    .frame(width: 44, height: 44)
+                    .frame(width: compact ? 38 : 44, height: compact ? 38 : 44)
                     .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 13))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
@@ -247,7 +270,7 @@ struct WelcomeSpaceEditor: View {
                     iconRow(SpaceSymbol.allCases.dropFirst(split))
                 }
             }
-        }.foregroundStyle(theme.ink).tint(theme.accent).padding(14)
+        }.foregroundStyle(theme.ink).tint(theme.accent).padding(compact ? 10 : 14)
             .background(theme.tile, in: RoundedRectangle(cornerRadius: 18))
             .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(focused ? theme.accent : theme.ink.opacity(0.10), lineWidth: focused ? 1.5 : 1) }
     }

@@ -177,7 +177,9 @@ jobs:
 
           The sidebar follows your selection through Favorites, Pinned and Today. Opening a tab in a closed folder reveals the matching folder without expanding it. If you scroll away, the arrow returns you to the active tab. Press ⌘S to move navigation into the title bar. Choose Customize in the Space menu to adjust the theme and gradient direction.
 
-          In Extensions, Discover filters suggestions locally. Open a listing in the Chrome Web Store and choose Add to Alcove to review it. Use Installed to search this profile and manage permissions or updates. Add Manually still accepts a store link, extension ID, folder, ZIP or CRX3.
+          Save a named theme in Customize and reuse it in other Spaces. When you resize the sidebar, the divider follows the final mouse position even on a fast drag. In short windows, the welcome screen puts update and default browser choices beside the Space editor.
+
+          In Extensions, Discover filters suggestions locally. Choose Add to Alcove on a suggestion or store listing to review its permissions before installing. Use Installed to search this profile and manage permissions or updates. Add Manually still accepts a store link, extension ID, folder, ZIP or CRX3.
 
           A compact Mini Player appears above the Space dock for a background playing page in the current window and profile. Pause and Play control its native WebKit media. Show Tab returns to the original live page; Close stops playback without closing the tab. A paused page stays paused when shown, while its own playback controls become available. Navigation, window transfer, profile changes and shutdown release browser playback holds. Normal and private media state stays transient and separate.
 

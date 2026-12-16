@@ -169,8 +169,18 @@ import Vision
         print("WELCOME_SPACE_OCR", finalText)
         check(finalText.contains("Start browsing") && finalText.contains("Space name"),
               "The final step exposes both the Space editor and the finish button even at compact height")
+        func showsBrowserChoices(_ text: String) -> Bool {
+            text.localizedCaseInsensitiveContains("new versions") && text.localizedCaseInsensitiveContains("default browser")
+        }
+        check(showsBrowserChoices(finalText),
+              "The update and default browser choices are visible without scrolling in the short window")
         quiet.window?.setContentSize(NSSize(width: 1060, height: 740))
-        _ = try await capture(quiet, "welcome-space-regular")
+        let regularText = try recognizedText(await capture(quiet, "welcome-space-regular"))
+        check(showsBrowserChoices(regularText), "Both browser choices remain visible after expanding the Space editor")
+        quiet.window?.setContentSize(NSSize(width: 800, height: 540))
+        let resizedText = try recognizedText(await capture(quiet, "welcome-space-resized"))
+        check(showsBrowserChoices(resizedText) && resizedText.contains("Space name") && resizedText.contains("Start browsing"),
+              "Shrinking the window restores the compact setup with the editor, choices and finish action visible")
         quiet.window?.orderOut(nil)
 
         var draft = WelcomeSpaceDraft(store.space, index: store.spaceIndex)
