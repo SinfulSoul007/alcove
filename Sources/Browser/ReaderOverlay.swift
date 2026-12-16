@@ -5,19 +5,34 @@ import BrowserCore
 enum ReaderTheme: String, CaseIterable, Identifiable {
     case light = "Light", sepia = "Sepia", dark = "Dark"
     var id: String { rawValue }
+    // Set the Reader host's appearance, never the browser window's. A SwiftUI
+    // color scheme alone can leave AppKit text fields and labels in Space colors.
+    var controlAppearance: NSAppearance? {
+        NSAppearance(named: self == .dark ? .darkAqua : .aqua)
+    }
     var colors: (String, String, String, String) {
         switch self {
-        case .light: return ("#faf9f6", "#242424", "#68645e", "#245ba7")
-        case .sepia: return ("#f3ead7", "#352d23", "#71634f", "#79501c")
+        case .light: return ("#faf9f6", "#242424", "#56524d", "#245ba7")
+        case .sepia: return ("#f3ead7", "#352d23", "#5c4e3c", "#79501c")
         case .dark: return ("#202225", "#e1dfda", "#aaa8a3", "#9abef5")
         }
     }
-    var paper: Color {
-        switch self {
-        case .light: return Color(red: 0.980, green: 0.976, blue: 0.965)
-        case .sepia: return Color(red: 0.953, green: 0.918, blue: 0.843)
-        case .dark: return Color(red: 0.125, green: 0.133, blue: 0.145)
-        }
+    private func swatch(_ hex: String) -> Color {
+        let rgb = UInt32(hex.dropFirst(), radix: 16) ?? 0
+        return Color(.sRGB, red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
+                     blue: Double(rgb & 255) / 255, opacity: 1)
+    }
+    var paper: Color { swatch(colors.0) }
+    var ink: Color { swatch(colors.1) }
+    var muted: Color { swatch(colors.2) }
+}
+
+/// The enclosing Space supplies its own foreground style. Replace both levels
+/// with the exact article palette, including inside the appearance popover.
+struct ReaderPaperStyle: ViewModifier {
+    let theme: ReaderTheme
+    func body(content: Content) -> some View {
+        content.foregroundStyle(theme.ink, theme.muted).background(theme.paper)
     }
 }
 
@@ -42,6 +57,7 @@ enum ReaderTheme: String, CaseIterable, Identifiable {
     required init(rootView: ReaderPresentation<ReaderSession>) {
         super.init(rootView: rootView)
         identifier = NSUserInterfaceItemIdentifier("AlcoveReader")
+        appearance = rootView.session.theme.controlAppearance
         rootView.session.overlay = self
     }
     @MainActor required dynamic init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -54,20 +70,37 @@ struct ReaderPresentation<Session: ReaderViewSession>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Button { session.dismiss(restoringFocus: true) } label: { Label("Back to Page", systemImage: "chevron.left") }
-                    .help("Exit Reader and return to the original page")
+                Button { session.dismiss(restoringFocus: true) } label: {
+                    ViewThatFits(in: .horizontal) {
+                        Label("Back to Page", systemImage: "chevron.left").fixedSize()
+                        Image(systemName: "chevron.left").frame(width: 28)
+                    }
+                    .frame(height: 30).contentShape(Rectangle())
+                }.accessibilityLabel("Back to Page").help("Exit Reader and return to the original page")
                 Spacer(minLength: 0)
-                Text("Reader").font(.system(size: 12, weight: .semibold)).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                Button { appearanceVisible.toggle() } label: { Image(systemName: "textformat.size") }
-                    .accessibilityLabel("Reading appearance").help("Reading appearance")
-                    .popover(isPresented: $appearanceVisible, arrowEdge: .bottom) { appearance }
+                Button { appearanceVisible.toggle() } label: {
+                    Image(systemName: "textformat.size").frame(width: 30, height: 30).contentShape(Rectangle())
+                }.accessibilityLabel("Reading appearance").help("Reading appearance")
+                    .popover(isPresented: $appearanceVisible, arrowEdge: .bottom) {
+                        appearance.modifier(ReaderPaperStyle(theme: session.theme))
+                            .preferredColorScheme(session.theme == .dark ? .dark : .light)
+                    }
             }.buttonStyle(.plain).padding(.horizontal, 16).frame(height: 44)
+                .overlay {
+                    ViewThatFits(in: .horizontal) {
+                        Text("Reader").font(.system(size: 12, weight: .semibold))
+                            .fixedSize().padding(.horizontal, 120).accessibilityAddTraits(.isHeader)
+                        Color.clear.accessibilityHidden(true)
+                    }.allowsHitTesting(false)
+                }
             Divider()
             if session.searchVisible {
                 HStack(spacing: 10) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                    TextField("Find in article", text: $session.searchText).textFieldStyle(.plain).focused($searchFocused).onSubmit { session.find(backwards: false) }
+                    TextField("Find in article", text: $session.searchText,
+                              prompt: Text("Find in article").foregroundColor(session.theme.muted))
+                        .textFieldStyle(.plain).foregroundColor(session.theme.ink)
+                        .focused($searchFocused).onSubmit { session.find(backwards: false) }
                         .accessibilityLabel("Find in article")
                     if session.searchResult == false { Text("No matches").font(.caption).foregroundStyle(.secondary) }
                     Button { session.find(backwards: true) } label: { Image(systemName: "chevron.up") }.accessibilityLabel("Previous match")
@@ -94,7 +127,7 @@ struct ReaderPresentation<Session: ReaderViewSession>: View {
                 }
             }
         }.onChange(of: session.searchFocusRequest) { _, _ in searchFocused = true }
-            .background(session.theme.paper).environment(\.colorScheme, session.theme == .dark ? .dark : .light)
+            .modifier(ReaderPaperStyle(theme: session.theme))
     }
     private var appearance: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -104,15 +137,29 @@ struct ReaderPresentation<Session: ReaderViewSession>: View {
             HStack {
                 Text("Text Size")
                 Spacer()
-                Button { session.textSize = max(14, session.textSize - 2) } label: { Image(systemName: "textformat.size.smaller") }.disabled(session.textSize <= 14).accessibilityLabel("Smaller text")
+                sizeButton("textformat.size.smaller", "Smaller text", enabled: session.textSize > 14) {
+                    session.textSize = max(14, session.textSize - 2)
+                }
                 Text("\(Int(session.textSize))").monospacedDigit().frame(width: 24)
-                Button { session.textSize = min(30, session.textSize + 2) } label: { Image(systemName: "textformat.size.larger") }.disabled(session.textSize >= 30).accessibilityLabel("Larger text")
+                sizeButton("textformat.size.larger", "Larger text", enabled: session.textSize < 30) {
+                    session.textSize = min(30, session.textSize + 2)
+                }
             }
             Slider(value: $session.lineWidth, in: 480...960, step: 40) { Text("Content Width") }
                 .accessibilityLabel("Content width")
             Text("Text is processed locally. Images and interactive content stay on the original page.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }.padding(20).frame(width: 300)
+    }
+
+    private func sizeButton(_ icon: String, _ label: String, enabled: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).foregroundStyle(session.theme.ink)
+                .frame(width: 32, height: 26)
+                .background(session.theme.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(!enabled).accessibilityLabel(label)
     }
 }
 

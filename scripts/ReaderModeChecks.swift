@@ -62,8 +62,35 @@ import Darwin
         _ = try await source.evaluateJavaScript("document.getElementById('draft').value='typed draft';window.sourceSentinel=42;window.scrollTo(0,320);true")
         let before = try await source.evaluateJavaScript("document.documentElement.outerHTML") as? String
         let document = store.documentIdentity(for: source), originalURL = source.url
+        window.appearance = NSAppearance(named: .darkAqua)
         let originalAppearance = window.effectiveAppearance.name
         let session = try await reader(store, source)
+        func controlsUse(_ name: NSAppearance.Name) -> Bool {
+            session.overlay?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == name
+        }
+        check(session.theme == .sepia && controlsUse(.aqua),
+              "Sepia Reader requests the light native appearance even in a dark Space")
+        for theme in ReaderTheme.allCases {
+            // BrowserUI applies a Space foreground outside the hosted Reader.
+            // A native appearance check alone misses inherited white-on-cream text.
+            let stripes = HStack(spacing: 0) {
+                Rectangle()
+                Rectangle().foregroundStyle(.secondary)
+                Color.clear
+            }.frame(width: 60, height: 20)
+                .modifier(ReaderPaperStyle(theme: theme))
+                .foregroundStyle(theme == .dark ? Color.black : Color.white)
+            guard let pixels = ImageRenderer(content: stripes).cgImage else { throw Failure.fixture }
+            let bitmap = NSBitmapImageRep(cgImage: pixels)
+            func sample(_ x: Int) throws -> ThemeColor {
+                guard let c = bitmap.colorAt(x: x, y: 10)?.usingColorSpace(.sRGB) else { throw Failure.fixture }
+                return ThemeColor(c.redComponent, c.greenComponent, c.blueComponent)
+            }
+            let paper = try sample(50), ink = try sample(10), muted = try sample(30)
+            print("READER_CONTRAST", theme.rawValue, "primary", ink.contrast(with: paper), "secondary", muted.contrast(with: paper))
+            check(ink.contrast(with: paper) >= 7 && muted.contrast(with: paper) >= 4.5,
+                  "\(theme.rawValue) Reader text remains legible against its paper under the opposite Space foreground")
+        }
         let firstResponder = window.firstResponder as? NSView
         print("READER_FOCUS_STATE", "active", NSApp.isActive, "key", window.isKeyWindow, "mounted", session.reader.window === window, "accepts", session.reader.acceptsFirstResponder, "responder", window.firstResponder.map { String(describing: type(of: $0)) } ?? "none")
         check(window.isKeyWindow && firstResponder.map { $0 === session.reader || $0.isDescendant(of: session.reader) } == true, "The visible Reader receives keyboard focus instead of scrolling the hidden source")
@@ -96,6 +123,7 @@ import Darwin
             try await Task.sleep(for: .milliseconds(20))
         }
         check(window.effectiveAppearance.name == originalAppearance, "Reader theme leaves the original window appearance unchanged")
+        check(controlsUse(.darkAqua), "Dark Reader switches the native controls to light text")
         print("READER_STYLE_STATE", session.state, "current", session.isCurrent, "sameDocument", store.documentIdentity(for: source) === document, "sourceMessage", store.message ?? "none")
         check((try await session.reader.evaluateJavaScript("getComputedStyle(document.documentElement).getPropertyValue('--paper').trim()==='#202225'&&document.documentElement.style.getPropertyValue('--font').includes('-apple-system')&&document.documentElement.style.getPropertyValue('--width')==='560px'") as? Bool) == true, "Reader controls apply the requested theme, font, text size and width")
         let samePassage = try await session.reader.evaluateJavaScript("""

@@ -11,7 +11,9 @@ import SwiftUI
     @Published private(set) var searchResult: Bool?
     @Published var searchText = "" { didSet { if searchText != oldValue { searchGeneration = UUID(); searchResult = nil } } }
     private var searchGeneration = UUID()
-    @Published var theme = ReaderTheme.sepia { didSet { updateStyle() } }
+    @Published var theme = ReaderTheme.sepia {
+        didSet { overlay?.appearance = theme.controlAppearance; updateStyle() }
+    }
     @Published var sansSerif = false { didSet { updateStyle() } }
     @Published var textSize = 20.0 { didSet { updateStyle() } }
     @Published var lineWidth = 720.0 { didSet { updateStyle() } }

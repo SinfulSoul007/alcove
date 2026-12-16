@@ -119,7 +119,9 @@ extension AppDelegate {
     @Published private(set) var searchFocusRequest = 0
     @Published private(set) var searchResult: Bool?
     @Published var searchText = "" { didSet { searchGeneration = UUID(); searchResult = nil } }
-    @Published var theme = ReaderTheme.sepia { didSet { updateStyle() } }
+    @Published var theme = ReaderTheme.sepia {
+        didSet { overlay?.appearance = theme.controlAppearance; updateStyle() }
+    }
     @Published var sansSerif = false { didSet { updateStyle() } }
     @Published var textSize = 20.0 { didSet { updateStyle() } }
     @Published var lineWidth = 720.0 { didSet { updateStyle() } }
@@ -156,6 +158,7 @@ extension AppDelegate {
               let window = target.window else { dismiss(); return }
         let overlay = NSHostingView(rootView: ReaderPresentation(session: self))
         overlay.identifier = NSUserInterfaceItemIdentifier("AlcoveNativeReader")
+        overlay.appearance = theme.controlAppearance
         overlay.frame = view.frame; overlay.autoresizingMask = [.width, .height]
         self.overlay = overlay; originallyHidden = view.isHidden
         parent.addSubview(overlay, positioned: .above, relativeTo: view)

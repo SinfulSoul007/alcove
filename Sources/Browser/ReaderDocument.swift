@@ -13,7 +13,7 @@ struct ReaderDocument {
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'none'; media-src 'none'; font-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
         <meta name="referrer" content="no-referrer"><meta http-equiv="x-dns-prefetch-control" content="off"><meta name="viewport" content="width=device-width, initial-scale=1">
         <title>\(escape(title)) — Reader</title><style>
-        :root { --paper:#f3ead7; --ink:#352d23; --muted:#71634f; --link:#79501c; --size:20px; --width:720px; --font:Georgia,Charter,serif; color-scheme:light dark; }
+        :root { --paper:#f3ead7; --ink:#352d23; --muted:#5c4e3c; --link:#79501c; --size:20px; --width:720px; --font:Georgia,Charter,serif; color-scheme:light dark; }
         * { box-sizing:border-box; } html { background:var(--paper); color:var(--ink); }
         body { margin:0 auto; padding:clamp(28px,6vw,68px) clamp(20px,5vw,54px) 100px; max-width:calc(var(--width) + 108px); overflow-wrap:break-word; font:var(--size)/1.75 var(--font); -webkit-font-smoothing:antialiased; }
         header { border-bottom:1px solid color-mix(in srgb,var(--ink) 15%,transparent); margin-bottom:2em; padding-bottom:1.4em; }
