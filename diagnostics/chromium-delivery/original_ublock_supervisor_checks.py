@@ -20,6 +20,31 @@ SPEC.loader.exec_module(SUPERVISOR)
 
 
 class SupervisorChecks(unittest.TestCase):
+    def test_disposable_runtime_requires_opted_in_non_ci_mac_and_no_guest_compiler(self):
+        with patch.dict(os.environ, {}, clear=True), patch.object(SUPERVISOR.platform, 'system', return_value='Darwin'), \
+             patch.object(SUPERVISOR.platform, 'machine', return_value='arm64'), patch.object(os, 'getuid', return_value=501), \
+             patch.object(os, 'geteuid', return_value=501), patch.object(SUPERVISOR.subprocess, 'check_output') as command:
+            with self.assertRaisesRegex(ValueError, 'ALCOVE_DISPOSABLE_MAC'):
+                SUPERVISOR.disposable_mac_tools()
+            os.environ['ALCOVE_DISPOSABLE_MAC'] = '1'
+            for marker in SUPERVISOR.CI_MARKERS:
+                with patch.dict(os.environ, {marker: 'false'}), self.assertRaisesRegex(ValueError, 'outside CI'):
+                    SUPERVISOR.disposable_mac_tools()
+            for field, value in (('system', 'Linux'), ('machine', 'x86_64')):
+                with patch.object(SUPERVISOR.platform, field, return_value=value), self.assertRaisesRegex(ValueError, 'silicon'):
+                    SUPERVISOR.disposable_mac_tools()
+            with patch.object(os, 'getuid', return_value=0), patch.object(os, 'geteuid', return_value=0), \
+                 self.assertRaisesRegex(ValueError, 'non-root'):
+                SUPERVISOR.disposable_mac_tools()
+            command.assert_not_called()
+            command.return_value = '26.5\n'
+            self.assertEqual(SUPERVISOR.disposable_mac_tools()['executionTarget'], 'disposable-mac')
+            command.assert_called_once_with(['/usr/bin/sw_vers', '-productVersion'],
+                                            env={'PATH': SUPERVISOR.DISPOSABLE_PATH}, text=True, timeout=15)
+            command.return_value = '15.7\n'
+            with self.assertRaisesRegex(ValueError, 'macOS 26'):
+                SUPERVISOR.disposable_mac_tools()
+
     def test_non_hosted_invocation_is_refused_before_tool_queries(self):
         with patch.dict(os.environ, {'GITHUB_ACTIONS': 'false'}, clear=True), \
              patch.object(SUPERVISOR.subprocess, 'check_output', side_effect=AssertionError('unexpected tool')):

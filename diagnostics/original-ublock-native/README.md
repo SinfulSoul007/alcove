@@ -42,7 +42,34 @@ python3 -B diagnostics/original-ublock-native/run-ublock-fixture.py \
 
 For core smoke or sidebar motion, add `--core-smoke` or `--sidebar-motion` to both commands and use the corresponding loopback script's digest. Each build needs a fresh output directory. Keep local diagnostic packages private because their receipts contain absolute build paths.
 
-The local producer option only selects the engine's origin. The uBlock and core smoke supervisor still requires the hosted environment below to run a prebuilt diagnostic. On that runner, keep the same verification arguments and replace `--verify-only` with `--evidence "$RUNNER_TEMP/alcove-local-evidence"`. The existing hosted workflow fetches hosted builds only. It does not transfer local packages. The separate sidebar motion runner accepts hosted builds only.
+`--local-producer` selects the engine's origin. By default, the diagnostic above still requires the hosted environment below for execution. On that runner, keep the same verification arguments and replace `--verify-only` with `--evidence "$RUNNER_TEMP/alcove-local-evidence"`. The hosted workflow fetches hosted builds only. The separate sidebar motion runner accepts hosted builds only.
+
+## Test on a disposable Mac
+
+Use a clean, logged-in Apple silicon macOS 26 guest outside CI. The guest must have a visible desktop, a non-root user, Git and Python with process supervision through `os.waitid` or macOS `kqueue`. Only the build machine needs the producer's exact Xcode and SDK. The guest checks the recorded compiler provenance and launches a prebuilt diagnostic. The explicit opt-in declares the guest disposable. The supervisor cannot determine whether the machine contains personal data.
+
+On the build machine, prepare a separate owner. Add `--core-smoke` to **both** commands in this section for [core smoke](../chromium-actual-native/core-smoke/README.md). Use a fresh package and fresh evidence directory for each test.
+
+```sh
+python3 -B diagnostics/original-ublock-native/prepare-ublock-fixture.py \
+  --local-producer --disposable-mac --derived-inputs "$approved_engine_bundle" \
+  --approval-manifest "$approved_manifest" --approval-sha256 "$approved_manifest_sha256" \
+  --app-source-commit "$fixture_commit" --sdk "$matching_macos_sdk" --output "$fresh_output"
+```
+
+Review the build receipt and the matching loopback script (`loopback_ublock.py` or `loopback_core_smoke.py`). Record their SHA-256 digests separately. Transfer the complete private `package` directory with its original permissions and symlinks. The guest checkout needs the exact fixture commit and local Git objects for the approved producer and any packaging retry. Keep macOS protections in place. If the unsealed bundle cannot launch, retain the failure evidence. Changing or signing the packaged images invalidates the receipt.
+
+Run the following from that checkout inside the guest. For a preliminary offline check, replace `--evidence "$fresh_evidence"` with `--verify-only` and omit the environment opt-in.
+
+```sh
+ALCOVE_DISPOSABLE_MAC=1 python3 -B diagnostics/original-ublock-native/run-ublock-fixture.py \
+  --local-producer --disposable-mac --app-source-commit "$fixture_commit" \
+  --approval-sha256 "$approved_manifest_sha256" --receipt "$guest_package/receipt.json" \
+  --receipt-sha256 "$diagnostic_build_receipt_sha256" --loopback-sha256 "$reviewed_loopback_sha256" \
+  --evidence "$fresh_evidence"
+```
+
+The supervisor uses a fresh mode-0700 directory, private home and temporary paths, and a restricted child environment. The uBlock installer needs access to its pinned public release. Both tests retain the usual independent HTTP checks and reverify the package after execution. The receipt and `native-diagnostic.json` identify `executionTarget` as `disposable-mac` and keep `productQualified` false. Hosted and disposable packages have distinct executable names, bundle IDs and runtime guards. Their receipts cannot be interchanged.
 
 ## Run the diagnostic on the qualified hosted runner
 

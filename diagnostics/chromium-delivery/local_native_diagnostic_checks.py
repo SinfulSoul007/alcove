@@ -41,7 +41,8 @@ class LocalNativeDiagnosticChecks(unittest.TestCase):
         names = [*APP.BUILD_SCRIPTS, *APP.LOCAL_BUILD_SCRIPTS, BUILDER.PREPARER, 'scripts/Info.plist',
                  'scripts/Entitlements.plist', 'LICENSE', 'vendor/ardia-engine-services/ac_engine.h',
                  *('vendor/ardia-engine-services/' + name for name in APP.SERVICES)]
-        for recipe in (BUILDER.LOCAL_UBLOCK_RECIPE, BUILDER.SMOKE_RECIPE, BUILDER.MOTION_RECIPE):
+        for recipe in (BUILDER.LOCAL_UBLOCK_RECIPE, BUILDER.SMOKE_RECIPE, BUILDER.MOTION_RECIPE,
+                       BUILDER.DISPOSABLE_UBLOCK_RECIPE, BUILDER.DISPOSABLE_SMOKE_RECIPE):
             names.extend((*recipe.swift, *recipe.support))
         for name in set(names):
             fixture.write(checkout / name, (ROOT / name).read_bytes())
@@ -115,6 +116,88 @@ class LocalNativeDiagnosticChecks(unittest.TestCase):
                 self.assertFalse(result['engineExecuted'])
                 self.assertFalse(result['productQualified'])
 
+    def test_disposable_recipes_require_local_provenance_and_reject_cross_mode_receipts(self):
+        self.options.disposable_mac = True
+        self.options.local_producer = False
+        with self.assertRaisesRegex(ValueError, 'requires --local-producer'):
+            BUILDER.select_recipe(self.options)
+        self.options.local_producer = self.options.sidebar_motion = True
+        with self.assertRaisesRegex(ValueError, 'only uBlock'):
+            BUILDER.select_recipe(self.options)
+        self.options.sidebar_motion = False
+        guard = BUILDER.DIAGNOSTIC + 'DisposableMacRuntime.swift'
+        for smoke, hosted, guest in ((False, BUILDER.LOCAL_UBLOCK_RECIPE, BUILDER.DISPOSABLE_UBLOCK_RECIPE),
+                                     (True, BUILDER.SMOKE_RECIPE, BUILDER.DISPOSABLE_SMOKE_RECIPE)):
+            self.options.core_smoke = smoke
+            for disposable, selected, wrong in ((True, guest, hosted), (False, hosted, guest)):
+                with self.subTest(smoke=smoke, disposable=disposable):
+                    self.options.disposable_mac = disposable
+                    self.options.output = self.fixture.root / selected.executable
+                    self.assertIs(BUILDER.select_recipe(self.options), selected)
+                    receipt = self.package()
+                    sha = RUNNER.PREVIEW.digest(receipt)
+                    executable, build = RUNNER.checked_bundle(receipt, sha, selected, local=self.local)
+                    self.assertEqual(executable.name, selected.executable)
+                    self.assertNotEqual(selected.bundle_id, wrong.bundle_id)
+                    self.assertEqual(guard in build['fixtureSHA256'], disposable)
+                    self.assertEqual('diagnostics/sidebar-display-clock/CaptureRuntime.swift' in build['fixtureSHA256'],
+                                     not disposable)
+                    self.assertEqual('ALCOVE_DISPOSABLE_MAC' in build['commands'][1], disposable)
+                    with self.assertRaisesRegex(ValueError, 'disposable Mac'):
+                        RUNNER.checked_bundle(receipt, sha, wrong, local=self.local)
+                    if disposable:
+                        self.assertIs(build['productQualified'], False)
+                        self.assertEqual(build['executionTarget'], 'disposable-mac')
+                        with self.assertRaisesRegex(ValueError, 'local disposable Mac'):
+                            RUNNER.checked_bundle(receipt, sha, selected)
+                        build['fixtureSHA256'][guard] = '0' * 64
+                        receipt.write_text(json.dumps(build))
+                        with self.assertRaisesRegex(ValueError, 'fixture sources'):
+                            RUNNER.checked_bundle(receipt, RUNNER.PREVIEW.digest(receipt), selected, local=self.local)
+
+    def test_disposable_supervisor_isolates_guest_and_keeps_failed_launch_evidence(self):
+        self.options.disposable_mac = True
+        self.options.receipt = self.package()
+        self.options.receipt_sha256 = RUNNER.PREVIEW.digest(self.options.receipt)
+        self.options.loopback_sha256 = RUNNER.PREVIEW.digest(ROOT / BUILDER.DIAGNOSTIC / 'loopback_ublock.py')
+        self.options.evidence = self.fixture.root / 'evidence'
+        self.options.verify_only = True
+        output = io.StringIO()
+        with redirect_stdout(output), patch.object(RUNNER.os, 'waitid', None, create=True), \
+             patch.object(RUNNER, 'disposable_mac_tools', side_effect=AssertionError('runtime requested')), \
+             patch.object(RUNNER, 'OwnedProcess', side_effect=AssertionError('process started')):
+            self.assertEqual(RUNNER.run(self.options), 0)
+        self.assertEqual(json.loads(output.getvalue())['executionTarget'], 'disposable-mac')
+        self.assertFalse(self.options.evidence.exists())
+
+        self.options.verify_only = False
+        with patch.dict(os.environ, {'UNRELATED': 'ignored'}), \
+             patch.object(RUNNER, 'require_process_support'), patch.object(RUNNER, 'disposable_mac_tools', return_value={}), \
+             patch.object(RUNNER, 'runner_tools', side_effect=AssertionError('hosted tools requested')), \
+             patch.object(RUNNER, 'OwnedProcess') as launch:
+            server = launch.return_value
+            server.first_line.return_value = b'{"origin":"http://127.0.0.1:54321"}'
+            server.finish.return_value = {'exit': 0, 'logDrained': True}
+            launch.side_effect = [server, OSError('test launch refused')]
+            self.assertEqual(RUNNER.run(self.options), 1)
+        self.assertEqual(launch.call_count, 2)
+        _, scratch, environment = launch.call_args.args
+        self.assertEqual(set(environment), {'PATH', 'HOME', 'TMPDIR', 'LANG', 'ALCOVE_DISPOSABLE_MAC',
+                                            'ALCOVE_DISPOSABLE_MAC_ROOT', 'ALCOVE_UBLOCK_DIAGNOSTIC_INPUT'})
+        self.assertEqual(environment['ALCOVE_DISPOSABLE_MAC'], '1')
+        self.assertEqual(Path(environment['ALCOVE_DISPOSABLE_MAC_ROOT']), scratch.parent)
+        self.assertEqual(Path(environment['HOME']), scratch.parent / 'home')
+        self.assertEqual(Path(environment['TMPDIR']), scratch.parent / 'tmp')
+        self.assertEqual(Path(environment['ALCOVE_UBLOCK_DIAGNOSTIC_INPUT']), scratch / 'input.json')
+        self.assertFalse(scratch.parent.exists())
+        result = json.loads((self.options.evidence / 'native-diagnostic.json').read_text())
+        self.assertTrue(result['bundleReverified'])
+        self.assertEqual(result['executionTarget'], 'disposable-mac')
+        self.assertEqual(result['diagnostic'], 'original-ublock')
+        self.assertEqual(result['launchFailure'], 'test launch refused')
+        self.assertIs(result['productQualified'], False)
+        self.assertIs(result['diagnosticPassed'], False)
+
     def test_local_mode_is_explicit_and_does_not_relax_hosted_execution(self):
         self.options.local_producer = False
         with self.assertRaisesRegex(ValueError, 'approved artifact provenance'):
@@ -122,7 +205,8 @@ class LocalNativeDiagnosticChecks(unittest.TestCase):
         self.assertFalse(self.options.output.exists())
         self.options.local_producer = True
         self.options.verify_only = False
-        with patch.dict(os.environ, {}, clear=True), patch.object(RUNNER, 'checked_bundle', side_effect=AssertionError()):
+        with patch.dict(os.environ, {}, clear=True), patch.object(RUNNER, 'require_process_support'), \
+             patch.object(RUNNER, 'checked_bundle', side_effect=AssertionError()):
             with self.assertRaisesRegex(ValueError, 'hosted'):
                 RUNNER.run(self.options)
         (self.options.sdk / 'SDKSettings.json').write_bytes(b'{"CanonicalName":"macosx27.2"}')

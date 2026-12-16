@@ -59,7 +59,11 @@ extension EngineExtensionCatalogEntry: UBlockCatalogRow {}
                     ownedOrigin: URL, evidence: URL) async throws -> Report {
         var report = Report()
         do {
+            #if ALCOVE_DISPOSABLE_MAC
+            try require(DisposableMacRuntime.uBlock.qualified(), "Invalid disposable Mac uBlock runtime")
+            #else
             try require(CaptureRuntime.qualified(), "Requires qualified disposable macOS ARM64 and Xcode 26.5")
+            #endif
             // official-filter-source.json attests the bundled rule in this release.
             try require(EngineOriginalUBlockRelease.version == "1.77.0" &&
                         EngineOriginalUBlockRelease.archiveBytes == 6_225_338 &&

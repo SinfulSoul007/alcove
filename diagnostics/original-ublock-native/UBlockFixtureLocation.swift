@@ -18,8 +18,13 @@ struct UBlockFixtureLocation {
     // Native Chromium helpers inherit the launcher environment. Only the
     // browser opens the JSON file or creates fixture state.
     static func inherited(environment: [String: String]) throws -> Self {
+        #if ALCOVE_DISPOSABLE_MAC
+        let scratchRoot = DisposableMacRuntime.ownedRoot(in: environment)
+        #else
+        let scratchRoot = environment["RUNNER_TEMP"]
+        #endif
         guard let path = environment["ALCOVE_UBLOCK_DIAGNOSTIC_INPUT"],
-              let runner = environment["RUNNER_TEMP"], path.hasPrefix("/"), runner.hasPrefix("/"),
+              let runner = scratchRoot, path.hasPrefix("/"), runner.hasPrefix("/"),
               !path.utf8.contains(0), !runner.utf8.contains(0) else {
             throw FixtureFailure("Missing owned fixture input")
         }

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Verify a prebuilt diagnostic, or run it on a qualified hosted Mac."""
+"""Verify a prebuilt diagnostic or run it on its matching hosted or disposable Mac."""
 import argparse
+from contextlib import closing, contextmanager
+import errno
 from importlib.util import module_from_spec, spec_from_file_location
 from itertools import chain
 import json
@@ -9,6 +11,7 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import select
 import signal
 import stat
 import subprocess
@@ -30,6 +33,9 @@ PREVIEW, VERIFIER, SOURCE = PACKAGER.PREVIEW, PACKAGER.VERIFIER, PACKAGER.SOURCE
 require = SOURCE.require
 LOG_LIMIT = 128 * 1024
 FILE_LIMIT = 400 * 1024 * 1024
+DISPOSABLE_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
+CI_MARKERS = ('CI', 'GITHUB_ACTIONS', 'RUNNER_OS', 'RUNNER_ENVIRONMENT', 'RUNNER_TEMP',
+              'BUILDKITE', 'GITLAB_CI', 'JENKINS_URL', 'CIRCLECI', 'TF_BUILD')
 CONSENT = (
     'normal reviewer pressed Install uBlock Origin',
     'private reviewer pressed Install and Allow Private Access',
@@ -72,6 +78,44 @@ def runner_tools():
     return {'macOS': macos, 'xcode': xcode, 'sdk': sdk, 'architecture': platform.machine()}
 
 
+def disposable_mac_tools():
+    require(os.environ.get('ALCOVE_DISPOSABLE_MAC') == '1' and not any(key in os.environ for key in CI_MARKERS),
+            'Disposable Mac execution requires ALCOVE_DISPOSABLE_MAC=1 outside CI')
+    require(platform.system() == 'Darwin' and platform.machine() == 'arm64' and os.getuid() == os.geteuid() != 0,
+            'Require a non-root Apple silicon Mac session')
+    # Packaging checked the exact compiler and SDK. A guest only consumes the
+    # prebuilt owner and independently replays its recorded provenance.
+    macos = subprocess.check_output(['/usr/bin/sw_vers', '-productVersion'], env={'PATH': DISPOSABLE_PATH},
+                                    text=True, timeout=15).strip()
+    require(macos.split('.')[0] == '26', 'Disposable Mac execution requires macOS 26')
+    return {'macOS': macos, 'architecture': 'arm64', 'executionTarget': 'disposable-mac'}
+
+
+@contextmanager
+def launch_environment(disposable):
+    if not disposable:
+        allow = ('PATH', 'HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'DEVELOPER_DIR', 'GITHUB_ACTIONS',
+                 'RUNNER_ENVIRONMENT', 'RUNNER_OS')
+        environment = {name: os.environ[name] for name in allow if name in os.environ}
+        runner_temp = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+        environment['RUNNER_TEMP'] = str(runner_temp)
+        yield runner_temp, environment
+        return
+
+    parent = Path(tempfile.gettempdir()).resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix='alcove-disposable-mac-', dir=parent) as temporary:
+        root = Path(temporary)
+        metadata = root.lstat()
+        require(stat.S_ISDIR(metadata.st_mode) and metadata.st_uid == os.getuid()
+                and stat.S_IMODE(metadata.st_mode) == 0o700 and root.resolve(strict=True) == root,
+                'Require a private, owned disposable Mac directory')
+        home, tmp = root / 'home', root / 'tmp'
+        home.mkdir(mode=0o700)
+        tmp.mkdir(mode=0o700)
+        yield root, {'PATH': DISPOSABLE_PATH, 'HOME': str(home), 'TMPDIR': str(tmp), 'LANG': 'en_US.UTF-8',
+                     'ALCOVE_DISPOSABLE_MAC': '1', 'ALCOVE_DISPOSABLE_MAC_ROOT': str(root)}
+
+
 class LocalApproval(NamedTuple):
     app_source_commit: str
     approval_sha256: str
@@ -106,6 +150,11 @@ def checked_bundle(receipt_path, approved_sha, recipe=RECIPE.UBLOCK_RECIPE, *, l
     require(SOURCE.hex_digest(approved_sha, 64) and SOURCE.digest(raw) == approved_sha,
             'Diagnostic receipt differs from its reviewed SHA-256')
     receipt = SOURCE.object_from_json(raw)
+    if recipe.disposable_mac:
+        require(local is not None and receipt.get('executionTarget') == 'disposable-mac'
+                and receipt.get('productQualified') is False, 'Require a local disposable Mac diagnostic receipt')
+    else:
+        require('executionTarget' not in receipt, 'A disposable Mac receipt cannot authorize a hosted diagnostic')
     require(receipt.get('diagnosticOnly') is True and receipt.get('engineExecuted') is False
             and receipt.get('bundleSealed') is False and receipt.get(recipe.qualification) is False
             and receipt.get('executable') == executable_name and receipt.get('bundleIdentifier') == bundle_id
@@ -176,8 +225,41 @@ def checked_bundle(receipt_path, approved_sha, recipe=RECIPE.UBLOCK_RECIPE, *, l
     return executable, receipt
 
 
+def require_process_support():
+    if callable(getattr(os, 'waitid', None)) and all(
+            hasattr(os, flag) for flag in ('P_PID', 'WEXITED', 'WNOHANG', 'WNOWAIT')):
+        return 'waitid'
+    require(sys.platform == 'darwin' and callable(getattr(select, 'kqueue', None))
+            and callable(getattr(select, 'kevent', None))
+            and all(hasattr(select, flag) for flag in ('KQ_FILTER_PROC', 'KQ_EV_ADD', 'KQ_EV_ONESHOT',
+                                                       'KQ_NOTE_EXIT', 'KQ_EV_ERROR')),
+            'Execution requires os.waitid with WNOWAIT or macOS kqueue process notifications.')
+    return 'kqueue'
+
+
+def mac_child_exited(pid):
+    # The Command Line Tools' Python 3.9 omits os.waitid. Observe only our
+    # unreaped child. Darwin reports ESRCH when it exited before registration.
+    watch = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                          fflags=select.KQ_NOTE_EXIT)
+    with closing(select.kqueue()) as queue:
+        try:
+            events = queue.control([watch], 1, 0)
+        except ProcessLookupError:
+            return True
+    if not events:
+        return False
+    event = events[0]
+    if event.flags & select.KQ_EV_ERROR:
+        if event.data == errno.ESRCH:
+            return True
+        raise OSError(event.data, os.strerror(event.data))
+    return bool(event.fflags & select.KQ_NOTE_EXIT)
+
+
 class OwnedProcess:
     def __init__(self, argv, cwd, environment):
+        self.observer = require_process_support()
         self.prefix = bytearray()
         self.tail = bytearray()
         self.total = 0
@@ -196,6 +278,8 @@ class OwnedProcess:
 
     def exited(self):
         # Keep the group leader's PID reserved until all group signals are sent.
+        if self.observer == 'kqueue':
+            return mac_child_exited(self.process.pid)
         return os.waitid(os.P_PID, self.process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
 
     def wait(self, seconds):
@@ -320,9 +404,11 @@ ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, plistlib.Inv
 
 
 def run(options):
-    tools = None if options.verify_only else runner_tools()
     smoke = options.core_smoke
     recipe = RECIPE.select_recipe(options)
+    if not options.verify_only:
+        require_process_support()
+        tools = disposable_mac_tools() if recipe.disposable_mac else runner_tools()
     local = LocalApproval(options.app_source_commit, options.approval_sha256) if options.local_producer else None
     receipt = options.receipt.parent.resolve(strict=True) / options.receipt.name
     executable, build = checked_bundle(receipt, options.receipt_sha256, recipe, local=local)
@@ -335,17 +421,15 @@ def run(options):
         require(build['fixtureSHA256'][loopback.relative_to(REPO).as_posix()] == options.loopback_sha256,
                 'Loopback bytes differ from the Git-bound package receipt')
     if options.verify_only:
-        print(json.dumps({'verified': True, 'engineExecuted': False, 'productQualified': False,
-                          'appSourceCommit': build['appSourceCommit'], 'approvalSHA256': build['approvalSHA256'],
-                          'producer': build['frameworkSource']['approvedArtifact'], 'executable': recipe.executable}))
+        verified = {'verified': True, 'engineExecuted': False, 'productQualified': False,
+                    'appSourceCommit': build['appSourceCommit'], 'approvalSHA256': build['approvalSHA256'],
+                    'producer': build['frameworkSource']['approvedArtifact'], 'executable': recipe.executable}
+        if recipe.disposable_mac:
+            verified['executionTarget'] = 'disposable-mac'
+        print(json.dumps(verified))
         return 0
     output = options.evidence.parent.resolve(strict=True) / options.evidence.name
     output.mkdir(mode=0o700)
-    allow = ('PATH', 'HOME', 'TMPDIR', 'USER', 'LOGNAME', 'LANG', 'DEVELOPER_DIR', 'GITHUB_ACTIONS',
-             'RUNNER_ENVIRONMENT', 'RUNNER_OS')
-    environment = {name: os.environ[name] for name in allow if name in os.environ}
-    runner_temp = Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
-    environment['RUNNER_TEMP'] = str(runner_temp)
     result = {'diagnosticOnly': True, 'productQualified': False, 'diagnosticPassed': False, 'toolchain': tools,
               'buildReceiptSHA256': options.receipt_sha256, 'loopbackSHA256': options.loopback_sha256,
               'appSourceCommit': build['appSourceCommit']}
@@ -354,9 +438,13 @@ def run(options):
                       producer=build['frameworkSource']['approvedArtifact'])
     if smoke:
         result['diagnostic'] = 'core-smoke'
+    if recipe.disposable_mac:
+        result.update(executionTarget='disposable-mac', executable=recipe.executable,
+                      diagnostic='core-smoke' if smoke else 'original-ublock')
     smoke_token = uuid.uuid4().hex if smoke else None
     prefix = 'alcove-core-smoke-' if smoke else 'alcove-ublock-fixture-'
-    with tempfile.TemporaryDirectory(prefix=prefix, dir=runner_temp) as temporary:
+    with launch_environment(recipe.disposable_mac) as (runner_temp, environment), \
+            tempfile.TemporaryDirectory(prefix=prefix, dir=runner_temp) as temporary:
         root = Path(temporary)
         server_records = root / 'loopback-requests.json'
         native_records = root / ('native-core-smoke.json' if smoke else 'native-original-ublock.json')
@@ -429,15 +517,19 @@ def main():
     parser.add_argument('--receipt-sha256', required=True)
     parser.add_argument('--loopback-sha256', required=True)
     action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument('--evidence', type=Path, help='Run the diagnostic on the qualified hosted runner')
+    action.add_argument('--evidence', type=Path, help='Run the diagnostic on its matching Mac')
     action.add_argument('--verify-only', action='store_true', help='Inspect the prebuilt package without launching it')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--core-smoke', action='store_true')
     mode.add_argument('--sidebar-motion', action='store_true', help='Verify the separate sidebar motion diagnostic')
     parser.add_argument('--local-producer', action='store_true', help='Require local compiler provenance')
+    parser.add_argument('--disposable-mac', action='store_true',
+                        help='Use the local-producer diagnostic built for a disposable Mac outside CI')
     parser.add_argument('--app-source-commit', help='Reviewed app commit for a local build')
     parser.add_argument('--approval-sha256', help='Reviewed local engine approval digest')
     options = parser.parse_args()
+    if options.disposable_mac and (not options.local_producer or options.sidebar_motion):
+        parser.error('--disposable-mac requires --local-producer and supports only uBlock or --core-smoke')
     if options.sidebar_motion and not options.verify_only:
         parser.error('Use the dedicated sidebar motion runner for execution')
     if options.local_producer:

@@ -86,7 +86,11 @@ let status: Int32 = MainActor.assumeIsolated {
                 throw FixtureFailure("A helper attempted to initialize the diagnostic UI")
             }.run()
         }
+        #if ALCOVE_DISPOSABLE_MAC
+        guard DisposableMacRuntime.uBlock.qualified() else { throw FixtureFailure("Invalid disposable Mac uBlock owner") }
+        #else
         guard CaptureRuntime.qualified() else { throw FixtureFailure("Requires qualified hosted macOS 26 ARM64 and Xcode 26.5") }
+        #endif
         let fixture = try Fixture(FixtureInput.read(in: location))
         let runtime = try ChromiumApplicationRuntime(arguments: CommandLine.arguments, dataRoot: location.engine,
                                                        engineStorage: .alcoveDerivedV1) { runtime in

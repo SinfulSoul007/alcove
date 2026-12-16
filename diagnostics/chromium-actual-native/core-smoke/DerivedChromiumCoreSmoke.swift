@@ -30,7 +30,12 @@ private struct SmokeLocation {
     // Helpers compute the exact owned engine root before entering Ardia.
     // Reading input.json and creating metadata is exclusive to the browser role.
     static func inherited(_ environment: [String: String]) throws -> Self {
-        guard let path = environment["ALCOVE_CORE_SMOKE_INPUT"], let runner = environment["RUNNER_TEMP"],
+        #if ALCOVE_DISPOSABLE_MAC
+        let scratchRoot = DisposableMacRuntime.ownedRoot(in: environment)
+        #else
+        let scratchRoot = environment["RUNNER_TEMP"]
+        #endif
+        guard let path = environment["ALCOVE_CORE_SMOKE_INPUT"], let runner = scratchRoot,
               path.hasPrefix("/"), runner.hasPrefix("/"), !path.utf8.contains(0), !runner.utf8.contains(0) else {
             throw SmokeFailure("Missing owned core smoke input")
         }
@@ -557,7 +562,11 @@ let status: Int32 = MainActor.assumeIsolated {
                 throw SmokeFailure("A helper attempted to initialize core smoke UI")
             }.run()
         }
+        #if ALCOVE_DISPOSABLE_MAC
+        try require(DisposableMacRuntime.coreSmoke.qualified(), "Invalid disposable Mac core smoke owner")
+        #else
         try require(CaptureRuntime.qualified(), "Requires qualified hosted macOS 26 ARM64 and Xcode/SDK 26.5")
+        #endif
         let smoke = try CoreSmoke(input: SmokeInput.read(location), location: location)
         let runtime = try ChromiumApplicationRuntime(arguments: CommandLine.arguments, dataRoot: location.engine,
                                                        engineStorage: .alcoveDerivedV1) { runtime in

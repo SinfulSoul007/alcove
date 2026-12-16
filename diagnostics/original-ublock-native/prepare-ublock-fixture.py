@@ -43,6 +43,7 @@ class Diagnostic(NamedTuple):
     swift: dict[str, str]
     support: tuple[str, ...]
     compiler_options: tuple[str, ...] = ()
+    disposable_mac: bool = False
 
 
 UBLOCK_RECIPE = Diagnostic(EXECUTABLE, BUNDLE_ID, 'Alcove Chromium uBlock Diagnostic',
@@ -54,6 +55,22 @@ SMOKE_RECIPE = Diagnostic('AlcoveChromiumCoreSmoke', 'dev.openbrowser.chromium-d
                           'Alcove Chromium Core Smoke', 'coreSmokeQualified', SMOKE_FILES,
                           (CORE_SMOKE + 'loopback_core_smoke.py', CORE_SMOKE + 'check_core_smoke.py',
                            DIAGNOSTIC + 'run-ublock-fixture.py'))
+
+
+def disposable_recipe(base):
+    # The execution boundary is part of the frozen Swift input set and bundle
+    # identity. A launch flag cannot turn a hosted binary into a guest owner.
+    swift = dict(base.swift)
+    del swift['diagnostics/sidebar-display-clock/CaptureRuntime.swift']
+    swift[DIAGNOSTIC + 'DisposableMacRuntime.swift'] = 'DisposableMacRuntime.swift'
+    return base._replace(executable=base.executable + 'DisposableMac',
+                         bundle_id=base.bundle_id + '-disposable-mac',
+                         display_name=base.display_name + ' (Disposable Mac)',
+                         swift=swift, compiler_options=('-D', 'ALCOVE_DISPOSABLE_MAC'), disposable_mac=True)
+
+
+DISPOSABLE_UBLOCK_RECIPE = disposable_recipe(LOCAL_UBLOCK_RECIPE)
+DISPOSABLE_SMOKE_RECIPE = disposable_recipe(SMOKE_RECIPE)
 MOTION_RECIPE = Diagnostic('AlcoveChromiumSidebarMotion', 'dev.openbrowser.chromium-derived-sidebar-motion',
                            'Alcove Chromium Sidebar Motion', 'sidebarMotionQualified', {
                                SIDEBAR_MOTION + 'DerivedChromiumSidebarMotion.swift': 'main.swift',
@@ -66,6 +83,10 @@ MOTION_RECIPE = Diagnostic('AlcoveChromiumSidebarMotion', 'dev.openbrowser.chrom
 
 
 def select_recipe(options):
+    if getattr(options, 'disposable_mac', False):
+        if not options.local_producer or options.sidebar_motion:
+            raise ValueError('--disposable-mac requires --local-producer and supports only uBlock or --core-smoke')
+        return DISPOSABLE_SMOKE_RECIPE if options.core_smoke else DISPOSABLE_UBLOCK_RECIPE
     if options.sidebar_motion:
         return MOTION_RECIPE
     if options.core_smoke:
@@ -182,6 +203,8 @@ def package(options):
                 'imagesSHA256': {name: digest(app / name) for name in images}, 'infoSHA256': digest(app / 'Contents/Info.plist'),
                 'ownerLinkage': owner_report, 'roles': roles, 'nativeLinkage': linkage, 'strictSignatureInspection': signature,
             }
+            if recipe.disposable_mac:
+                receipt.update(executionTarget='disposable-mac', productQualified=False)
             (publish / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
             publish.rename(output / 'package')
             return output / 'package' / 'receipt.json'
@@ -195,6 +218,8 @@ def main():
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--local-producer', action='store_true',
                         help='Use the approved local framework and its matching Xcode and SDK')
+    parser.add_argument('--disposable-mac', action='store_true',
+                        help='Build a separate local-producer diagnostic for an opted-in disposable Mac')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--core-smoke', action='store_true')
     mode.add_argument('--sidebar-motion', action='store_true')
