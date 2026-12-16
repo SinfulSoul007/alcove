@@ -2,6 +2,16 @@ import AppKit
 import SwiftUI
 import BrowserCore
 
+enum SidebarSlide {
+    static let duration = 0.24
+    // Start at the window edge with enough initial velocity to clear the
+    // page's eight-point inset, then ease to rest without overshoot.
+    static let curve = UnitCurve.bezier(startControlPoint: UnitPoint(x: 0.26, y: 0.34),
+                                        endControlPoint: UnitPoint(x: 0.42, y: 1))
+    static var animation: Animation { .timingCurve(curve, duration: duration) }
+    static func hiddenOffset(width: Double) -> Double { -width }
+}
+
 struct SidebarResizeHandle: View {
     var interactionEnabled = true
     let width: Double

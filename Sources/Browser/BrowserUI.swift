@@ -313,7 +313,7 @@ struct BrowserUI: View {
     private var motionEnabled: Bool { !reduceMotion && appearance.animationsEnabled }
     var motion: Animation? { motionEnabled ? .spring(response: 0.28, dampingFraction: 0.88) : nil }
     private var sidebarSlide: Animation? {
-        motionEnabled ? .timingCurve(0.25, 0.08, 0.25, 1, duration: 0.24) : nil
+        motionEnabled ? SidebarSlide.animation : nil
     }
     private var reservesSidebar: Bool {
         // Commit the viewport change with the slide. Reading the requested
@@ -457,7 +457,7 @@ struct BrowserUI: View {
                                 resize.cancel(); setSidebarWidth(value); reveal.endResize()
                             }, onFocusChange: { reveal.setKeyboardFocus($0) }).frame(width: 6 + resizeGutter)
                         }
-                        .offset(x: panelOnScreen ? (sidebarDock == .expanding && !reveal.revealed ? -12 : 0) : -width - 16)
+                        .offset(x: panelOnScreen ? (sidebarDock == .expanding && !reveal.revealed ? -12 : 0) : SidebarSlide.hiddenOffset(width: width))
                         .allowsHitTesting(shown).accessibilityHidden(!shown)
                         .animation(sidebarSlide, value: reveal.revealed)
                     SidebarTracking(controller: reveal, region: .edge, enabled: floatingAllowed).frame(width: 8)

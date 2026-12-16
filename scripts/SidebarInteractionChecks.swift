@@ -18,6 +18,25 @@ import BrowserCore
         func check(_ ok: Bool, _ name: String) {
             print("\(ok ? "PASS" : "FAIL"): \(name)"); if !ok { failures += 1 }
         }
+        // Sample the production slide geometry, independent of the host's
+        // refresh rate. The page starts eight points in from the window edge.
+        let curve = SidebarSlide.curve
+        let duration = SidebarSlide.duration
+        let widths = [196.0, 236.0, 260.0, 360.0]
+        for rate in [60.0, 120.0] {
+            let firstStep = curve.value(at: 1 / (rate * duration))
+            let firstEdges = widths.map { width in
+                width + SidebarSlide.hiddenOffset(width: width) * (1 - firstStep)
+            }
+            print("Slide at \(Int(rate)) Hz, first interval in points: \(firstEdges)")
+            check(firstEdges.allSatisfy { $0 > 8 }, "Opening moves beyond page padding in the first \(Int(rate)) Hz interval at every supported width")
+        }
+        let samples = (0...240).map { curve.value(at: Double($0) / 240) }
+        check(widths.allSatisfy { SidebarSlide.hiddenOffset(width: $0) == -$0 } &&
+              samples.first == 0 && samples.last == 1 && zip(samples, samples.dropFirst()).allSatisfy { $0 <= $1 },
+              "The panel parks flush outside the window and moves without reversing or overshooting")
+        check(duration <= 0.24 && curve.velocity(at: 1) < 0.01,
+              "The slide comes to a smooth stop within the existing duration")
         func pause(_ milliseconds: Int = 300) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
         // Task.sleep specifies a minimum suspension, not when another actor task starts.
         // Observe the transition with a finite deadline; retain pauses for negative/held-state checks.
