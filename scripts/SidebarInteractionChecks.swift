@@ -196,8 +196,9 @@ import BrowserCore
         let handle = SidebarResizeHandle.Handle(frame: NSRect(x: 0, y: 0, width: 6, height: 300))
         resizeParent.addSubview(handle)
         var storedWidth = 236.0, begins = 0, ends = 0, cancels = 0, resets = 0, absoluteSets = 0
+        var dragOffsets: [Double] = []
         handle.begin = { begins += 1; width.begin(at: storedWidth) }
-        handle.drag = { width.drag(by: $0, windowWidth: 1000) }
+        handle.drag = { dragOffsets.append($0); width.drag(by: $0, windowWidth: 1000) }
         handle.end = { [weak handle] in ends += 1; if let value = width.finish() { storedWidth = value; handle?.width = value } }
         handle.cancel = { cancels += 1; width.cancel() }
         handle.reset = { resets += 1; width.cancel(); storedWidth = 236 }
@@ -219,17 +220,35 @@ import BrowserCore
         handle.mouseUp(with: mouse(.leftMouseUp, x: 250, owner: resizeWindow))
         handle.mouseUp(with: mouse(.leftMouseUp, x: 250, owner: resizeWindow))
         check(storedWidth == 286 && ends == 1 && width.temporaryWidth == nil, "Mouse release commits the width exactly once")
+        check(dragOffsets == [50], "Releasing at the last drag position does not repeat the movement")
+        dragOffsets.removeAll()
         handle.mouseDown(with: mouse(.leftMouseDown, x: 200, owner: resizeWindow))
         handle.mouseDragged(with: mouse(.leftMouseDragged, x: 250, owner: resizeWindow))
         handle.keyDown(with: key(53, owner: resizeWindow))
         handle.mouseDragged(with: mouse(.leftMouseDragged, x: 300, owner: resizeWindow))
         handle.mouseUp(with: mouse(.leftMouseUp, x: 300, owner: resizeWindow))
         check(cancels == 1 && ends == 1 && storedWidth == 286 && width.temporaryWidth == nil, "Escape cancels once and late drag/up events cannot persist the abandoned width")
+        check(dragOffsets == [50], "A cancelled gesture ignores the pointer's later release position")
         handle.mouseDown(with: mouse(.leftMouseDown, x: 200, owner: resizeWindow))
         handle.mouseDragged(with: mouse(.leftMouseDragged, x: 230, owner: resizeWindow))
         check(SidebarResizeHandle.cancelActiveResize(in: resizeWindow) && !SidebarResizeHandle.cancelActiveResize(in: resizeWindow),
               "The browser Escape router consumes only an active resize, once")
         check(cancels == 2 && storedWidth == 286 && width.temporaryWidth == nil, "Browser-level cancellation preserves the original saved width")
+        dragOffsets.removeAll()
+        handle.mouseDown(with: mouse(.leftMouseDown, x: 200, owner: resizeWindow))
+        handle.mouseUp(with: mouse(.leftMouseUp, x: 200, owner: resizeWindow))
+        check(dragOffsets.isEmpty && storedWidth == 286 && ends == 2 && width.temporaryWidth == nil,
+              "Clicking the divider without moving does not trigger a drag")
+        handle.mouseDown(with: mouse(.leftMouseDown, x: 200, owner: resizeWindow))
+        handle.mouseDragged(with: mouse(.leftMouseDragged, x: 220, owner: resizeWindow))
+        handle.mouseUp(with: mouse(.leftMouseUp, x: 250, owner: resizeWindow))
+        check(dragOffsets == [20, 50] && storedWidth == 336 && ends == 3 && width.temporaryWidth == nil,
+              "The final pointer position supersedes an earlier drag sample before committing")
+        dragOffsets.removeAll()
+        handle.mouseDown(with: mouse(.leftMouseDown, x: 300, owner: resizeWindow))
+        handle.mouseUp(with: mouse(.leftMouseUp, x: 250, owner: resizeWindow))
+        check(dragOffsets == [-50] && storedWidth == 286 && ends == 4 && width.temporaryWidth == nil,
+              "A quick resize uses the release position even without an intermediate drag event")
         handle.mouseDown(with: mouse(.leftMouseDown, x: 100, clicks: 2, owner: resizeWindow))
         let beforeDoubleBegin = begins, beforeDoubleEnd = ends
         handle.mouseDragged(with: mouse(.leftMouseDragged, x: 400, owner: resizeWindow))

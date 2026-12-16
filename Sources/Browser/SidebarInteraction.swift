@@ -37,6 +37,7 @@ struct SidebarResizeHandle: View {
             didSet { if oldValue != interactionEnabled { window?.invalidateCursorRects(for: self) } }
         }
         private var origin = 0.0
+        private var lastDragX = 0.0
         private var originWidth = 236.0
         private var dragging = false
         private var closed = false
@@ -120,19 +121,26 @@ struct SidebarResizeHandle: View {
             showFocusRing(false)
             window?.makeFirstResponder(self)
             if event.clickCount >= 2 { width = SidebarSizing.width(saved: 236, windowWidth: viewportWidth); reset(); return }
-            origin = event.locationInWindow.x; originWidth = currentWidth; dragging = true; begin()
+            origin = event.locationInWindow.x; lastDragX = origin
+            originWidth = currentWidth; dragging = true; begin()
+        }
+        private func updateDrag(to x: Double) {
+            guard dragging, x != lastDragX else { return }
+            lastDragX = x
+            let delta = x - origin
+            width = SidebarSizing.width(saved: originWidth + delta, windowWidth: viewportWidth)
+            drag(delta)
         }
         override func mouseDragged(with event: NSEvent) {
             guard event.windowNumber == window?.windowNumber else { return }
             guard available else { deactivate(); return }
-            if dragging {
-                width = SidebarSizing.width(saved: originWidth + event.locationInWindow.x - origin, windowWidth: viewportWidth)
-                drag(event.locationInWindow.x - origin)
-            }
+            updateDrag(to: event.locationInWindow.x)
         }
         override func mouseUp(with event: NSEvent) {
             guard event.windowNumber == window?.windowNumber else { return }
             guard available else { deactivate(); return }
+            // A fast release may contain the last (or only) movement.
+            updateDrag(to: event.locationInWindow.x)
             guard dragging else { return }; dragging = false; end()
             NSAccessibility.post(element: self, notification: .valueChanged)
         }
