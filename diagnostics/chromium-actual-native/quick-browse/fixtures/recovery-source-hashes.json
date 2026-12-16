@@ -2,8 +2,8 @@
   "binderStorageTypecheckSHA256": "069ef5a1b93104c3d2881bb77b32568218416e9a42f835f58e12c17f466e64a1",
   "changes": {
     "Sources/Browser/BrowserAppDelegate.swift": {
-      "afterSHA256": "13aef0bf22a5370cd87374e858c73e900063b10e81db9df54e37164b742ae316",
-      "beforeSHA256": "3d748b14eaf705cd709e1931235dcc7d746e73b841b6f86792933a942b5c3171"
+      "afterSHA256": "49714f02d102eda8f207522dbacb3f1b45961de27ce9b7953861433cf9b50f0a",
+      "beforeSHA256": "25705fbc2a8111180ba55d5a6e7e03ac53568232783e0a7eb9a6fe785f877693"
     },
     "Sources/Browser/BrowserStore.swift": {
       "afterSHA256": "990a33f3510cea9e7f87da6e55813a9e954bf7c92bf5e273512f54098852ec65",

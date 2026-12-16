@@ -6,6 +6,7 @@ import SwiftUI
     typealias State = ReaderLoadState.Phase
     @Published private var loadState = ReaderLoadState()
     var state: State { loadState.phase }
+    @Published var appearanceVisible = false
     @Published private(set) var searchVisible = false
     @Published private(set) var searchFocusRequest = 0
     @Published private(set) var searchResult: Bool?
@@ -95,6 +96,7 @@ import SwiftUI
     }
     func dismiss(restoringFocus: Bool = false) {
         guard state != .closed else { return }
+        appearanceVisible = false
         let source = source, window = window
         dismissFind(); loadState.close(); timeout?.cancel(); timeout = nil; sourceURL = nil
         if let closing { NotificationCenter.default.removeObserver(closing); self.closing = nil }
@@ -108,7 +110,12 @@ import SwiftUI
         reader.stopLoading(); reader.navigationDelegate = nil; reader.uiDelegate = nil; reader.loadHTMLString("", baseURL: nil)
         if restoringFocus, let source, source.window === window { window?.makeFirstResponder(source) }
     }
-    func requestFind() { guard isCurrent, state == .ready else { return }; searchVisible = true; searchFocusRequest += 1 }
+    func requestFind() {
+        guard isCurrent, state == .ready else { return }
+        appearanceVisible = false
+        searchVisible = true
+        searchFocusRequest += 1
+    }
     func dismissFind() { searchVisible = false; searchGeneration = UUID(); searchResult = nil }
     func find(backwards: Bool = false) {
         guard isCurrent, state == .ready, searchVisible, !searchText.isEmpty else { searchResult = nil; return }

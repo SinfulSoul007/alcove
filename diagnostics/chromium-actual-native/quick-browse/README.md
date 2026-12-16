@@ -4,6 +4,8 @@ This diagnostic builds a separate `AlcoveChromiumQuickDiagnostic.app` with bundl
 
 The Recovery candidate is fixture data. `fixtures/recovery.patch.b64` decodes to the exact reviewed patch with SHA-256 `5d867f3c4e23fa62d288c1f63d95787a3e7791fd589c1b728450a77701d11298`. The adjacent map pins all eight preimages and postimages against the reviewed Chromium settings source. The rebase keeps the Library Resume implementation and all seven other recovery files byte-identical. The diagnostic settings also retain the incoming-link restriction. The build applies it only to private scratch copied from an exact Git commit. The ordinary app entry and package remain separate. The uBlock diagnostic is a separate lane.
 
+The Reader keyboard change updates the two hashes for `BrowserAppDelegate.swift`. Applying the unchanged patch to both inputs produces the same two Reader Escape call changes in the output. All seven other input and output records match the previous map. The Git base and typecheck hashes describe the original diagnostic. Recheck the selected commit with the commands below.
+
 ## Offline checks
 
 Run from the repository root. The first command also runs in the Ubuntu Chromium package-input job. It verifies the real fixture bytes and tests the staging mechanism in synthetic scratch using Python and Git. The second command optionally tests the actual overlay against the selected Git commit.

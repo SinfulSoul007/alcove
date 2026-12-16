@@ -39,6 +39,7 @@ struct ReaderPaperStyle: ViewModifier {
 @MainActor protocol ReaderViewSession: ObservableObject {
     var state: ReaderLoadState.Phase { get }
     var reader: WKWebView { get }
+    var appearanceVisible: Bool { get set }
     var searchVisible: Bool { get }
     var searchFocusRequest: Int { get }
     var searchResult: Bool? { get }
@@ -50,6 +51,16 @@ struct ReaderPaperStyle: ViewModifier {
     func dismiss(restoringFocus: Bool)
     func dismissFind()
     func find(backwards: Bool)
+}
+
+extension ReaderViewSession {
+    // The browser's key monitor sees Escape before the SwiftUI popover.
+    // Only dismiss the topmost layer of this window's Reader.
+    func handleReaderEscape() {
+        if appearanceVisible { appearanceVisible = false }
+        else if searchVisible { dismissFind() }
+        else { dismiss(restoringFocus: true) }
+    }
 }
 
 @MainActor final class ReaderOverlay: NSHostingView<ReaderPresentation<ReaderSession>> {
@@ -65,7 +76,6 @@ struct ReaderPaperStyle: ViewModifier {
 
 struct ReaderPresentation<Session: ReaderViewSession>: View {
     @ObservedObject var session: Session
-    @State private var appearanceVisible = false
     @FocusState private var searchFocused: Bool
     var body: some View {
         VStack(spacing: 0) {
@@ -78,10 +88,10 @@ struct ReaderPresentation<Session: ReaderViewSession>: View {
                     .frame(height: 30).contentShape(Rectangle())
                 }.accessibilityLabel("Back to Page").help("Exit Reader and return to the original page")
                 Spacer(minLength: 0)
-                Button { appearanceVisible.toggle() } label: {
+                Button { session.appearanceVisible.toggle() } label: {
                     Image(systemName: "textformat.size").frame(width: 30, height: 30).contentShape(Rectangle())
                 }.accessibilityLabel("Reading appearance").help("Reading appearance")
-                    .popover(isPresented: $appearanceVisible, arrowEdge: .bottom) {
+                    .popover(isPresented: $session.appearanceVisible, arrowEdge: .bottom) {
                         appearance.modifier(ReaderPaperStyle(theme: session.theme))
                             .preferredColorScheme(session.theme == .dark ? .dark : .light)
                     }

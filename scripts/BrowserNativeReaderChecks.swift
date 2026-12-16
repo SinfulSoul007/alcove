@@ -175,6 +175,10 @@ import CryptoKit
               "An existing Reader respects modal command availability while remaining discoverable in suggestions")
         _ = app.handleEscape(in: normal.window)
         check(!normal.store.commandVisible && first?.searchVisible == true, "Escape dismisses the command palette before the underlying Reader")
+        first?.appearanceVisible = true
+        _ = app.handleEscape(in: normal.window)
+        check(first?.appearanceVisible == false && first?.searchVisible == true && app.nativeReaderSession(in: normal.window) === first,
+              "Escape closes Reader appearance first and preserves article search")
         _ = app.handleEscape(in: normal.window)
         check(first?.searchVisible == false && app.nativeReaderSession(in: normal.window) === first,
               "Escape closes article search before dismissing Reader")

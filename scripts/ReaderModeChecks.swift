@@ -147,7 +147,12 @@ import Darwin
         let resultObservation = session.$searchResult.sink { print("READER_FIND_RESULT", $0.map(String.init) ?? "pending") }
         defer { queryObservation.cancel(); resultObservation.cancel() }
         print("READER_FIND_STATE", "active", NSApp.isActive, "key", window.isKeyWindow, "current", session.isCurrent, "mounted", session.reader.window === window)
+        session.appearanceVisible = true
+        check(app.handleEscape(in: window) && !session.appearanceVisible && store.readerSession(for: source) === session,
+              "Escape closes appearance without leaving the article")
+        session.appearanceVisible = true
         session.requestFind()
+        check(!session.appearanceVisible, "Find closes appearance before focusing article search")
         try await wait("Reader find field focus") { session.searchVisible && window.firstResponder is NSTextView }
         session.searchText = "river"; session.find()
         // Native text bindings can echo an unchanged value while WebKit searches.
@@ -159,7 +164,10 @@ import Darwin
         session.searchText = "missing-owned-reader-phrase"; session.find()
         try await wait("Reader no matches") { session.searchResult != nil }
         check(session.searchResult == false, "Reader find reports missing text without searching a hidden original page")
-        check(app.handleEscape(in: window) && !session.searchVisible && store.readerSession(for: source) === session, "Escape first closes Reader find without leaving the article")
+        session.appearanceVisible = true
+        check(app.handleEscape(in: window) && !session.appearanceVisible && session.searchVisible && session.searchResult == false,
+              "Escape closes appearance before Find and keeps the article search intact")
+        check(app.handleEscape(in: window) && !session.searchVisible && store.readerSession(for: source) === session, "Escape closes Reader find without leaving the article")
         check(app.handleEscape(in: window) && store.readerSession(for: source) == nil, "A second Escape exits Reader through the native window command")
         session.dismiss(restoringFocus: true)
         check(store.readerSession(for: source) == nil && source.superview === host && source.url == originalURL && store.documentIdentity(for: source) === document, "Exit restores the same original view, address and document identity")

@@ -231,7 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if let manager=ExtensionManagerWindowController.active {manager.escape();return true}
         if SidebarResizeHandle.cancelActiveResize(in: window) { return true }
         if let pickerStore = browserStore(in: window), pickerStore.boostPicker?.source.window === window { pickerStore.cancelBoostPicker(); return true }
-        if let target = outputTarget(in: window), let reader = target.store.readerSession(for: target.web) { if reader.searchVisible { reader.dismissFind() } else { reader.dismiss(restoringFocus: true) }; return true }
+        if let target = outputTarget(in: window), let reader = target.store.readerSession(for: target.web) { reader.handleReaderEscape(); return true }
         if let quick = quickWindows.values.first(where: { $0.window === window }),
            quick.state.findVisible || quick.state.isEditingAddress || quick.store.quickPeekView(quick.pageID) != nil { quick.escape(); return true }
         guard let store = windows[window] else { return false }
@@ -239,7 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         else if store.presentedPanel != nil { store.presentedPanel = nil }
         else if store.commandVisible { store.dismissCommand() }
         else if let reader = nativeReaderSession(in: window) {
-            if reader.searchVisible { reader.dismissFind() } else { reader.dismiss(restoringFocus: true) }
+            reader.handleReaderEscape()
         }
         else if store.findVisible { store.findVisible = false }
         else if store.primaryPeekView != nil { store.closePrimaryPeek() }

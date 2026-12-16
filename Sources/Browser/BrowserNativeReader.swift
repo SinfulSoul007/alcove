@@ -115,6 +115,7 @@ extension AppDelegate {
 @MainActor final class BrowserNativeReaderSession: NSObject, ReaderViewSession, WKNavigationDelegate, WKUIDelegate {
     @Published private var loadState = ReaderLoadState()
     var state: ReaderLoadState.Phase { loadState.phase }
+    @Published var appearanceVisible = false
     @Published private(set) var searchVisible = false
     @Published private(set) var searchFocusRequest = 0
     @Published private(set) var searchResult: Bool?
@@ -214,6 +215,7 @@ extension AppDelegate {
     }
     func dismiss(restoringFocus: Bool = false) {
         guard state != .closed else { return }
+        appearanceVisible = false
         let restore = target.isCurrent()
         loadState.close(); dismissFind(); timeout?.cancel(); timeout = nil
         modelObservation = nil
@@ -228,7 +230,12 @@ extension AppDelegate {
         if restoringFocus, restore, let view = target.view, let window = target.window,
            window.isKeyWindow, window.attachedSheet == nil, view.window === window { window.makeFirstResponder(view) }
     }
-    func requestFind() { guard isCurrent, state == .ready else { return }; searchVisible = true; searchFocusRequest += 1 }
+    func requestFind() {
+        guard isCurrent, state == .ready else { return }
+        appearanceVisible = false
+        searchVisible = true
+        searchFocusRequest += 1
+    }
     func dismissFind() { searchVisible = false; searchGeneration = UUID(); searchResult = nil }
     func find(backwards: Bool = false) {
         guard isCurrent, state == .ready, searchVisible, !searchText.isEmpty else { searchResult = nil; return }
