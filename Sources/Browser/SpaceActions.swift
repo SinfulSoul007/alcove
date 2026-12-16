@@ -21,6 +21,24 @@ extension BrowserStore {
             try commitQuickDocument(candidate, discarding: ids, beforePublish: beforePublish)
         } else { try commitProfileDocument(candidate,discarding:ids,resetting:spaceID,beforePublish:beforePublish) }
     }
+    /// Publish the new Space and onboarding preferences together. A failed
+    /// write must leave the editor open without starting an update check.
+    func finishOnboarding(space draft: WelcomeSpaceDraft, density: SidebarDensity?, automaticChecks: Bool?) throws {
+        guard onboardingVisible, space.id == draft.spaceID else { throw WelcomeSpaceDraft.Conflict.changed }
+        let index = try requireManagedSpace(draft.spaceID)
+        var candidate = makeDocument()
+        candidate.session.spaces[index] = try draft.applying(to: candidate.session.spaces[index])
+        if let density {
+            var settings = appearance
+            settings.density = density
+            candidate.preferences.appearance = settings
+        }
+        if let automaticChecks { candidate.preferences.automaticUpdateChecks = automaticChecks }
+        candidate.preferences.onboardingCompleted = true
+        try commitSpaceDocument(candidate)
+        onboardingVisible = false
+        onboardingDidFinish?()
+    }
     @discardableResult func createSpace(name:String,profileID:UUID? = nil) throws -> UUID {
         let owner = isPrivate ? BrowserProfile.defaultID : (profileID ?? activeProfileID)
         try requireSpaceProfile(owner)

@@ -57,7 +57,7 @@ These describe the downloadable WebKit preview. Chromium’s implemented source 
 - A bottom Space dock and delayed collapsed-sidebar edge reveal. Alcove reuses tab and folder lists during a resize and saves sidebar width on release.
 - Themed Spaces overview, rename/icons/reordering, and encrypted Recently Deleted/Undo recovery.
 - Automatic startup avoids interactive Keychain authorization; explicit **Unlock Local Data** handles denied access while private browsing remains available.
-- Original skippable opening animation before first-launch setup, plus a replayable welcome tour. Existing sessions and private windows skip setup.
+- The first-launch welcome animation is skippable and respects Reduce Motion. Choose a theme, then name your Space and pick an icon. **Start browsing** saves the final form, including tab density and your update preference. Clearing the name keeps the existing one. **Skip setup** leaves the final form unsaved. Replay the tour from Appearance. Existing sessions and private windows skip setup.
 - Experimental native extension manager for reviewed Chrome Web Store packages, CRX3, ZIPs and folders. Native APIs require macOS 15.4+; compatibility varies. Full uBlock Origin is unsupported.
 - Native Easels with notes, images, drawings and PNG/standalone HTML export. Live capture cards explicitly Play a profile-owned webpage, then Stop to retain the offline preview; private captures remain in memory.
 - GitHub update checks with stable and preview channels, optional daily checks, publisher-signed update offers and a local verifier for downloaded installers. Installation is manual.

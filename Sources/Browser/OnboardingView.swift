@@ -8,6 +8,15 @@ struct OnboardingView: View {
     @State private var step = 0
     @State private var automaticChecks = false
     @State private var introDismissed = false
+    @State private var draft: WelcomeSpaceDraft
+    @State private var density: SidebarDensity?
+    @State private var setupError: String?
+
+    init(store: BrowserStore, updates: UpdateController) {
+        self.store = store
+        self.updates = updates
+        _draft = State(initialValue: WelcomeSpaceDraft(store.space, index: store.spaceIndex))
+    }
 
     private var animates: Bool { !reduceMotion && store.appearance.animationsEnabled }
     private var showsIntro: Bool { animates && !introDismissed }
@@ -30,9 +39,9 @@ struct OnboardingView: View {
                             Text("ALCOVE").font(.system(size: 11, weight: .semibold)).tracking(3)
                         }.opacity(0.8)
                         Spacer()
-                        Button("Skip setup") { finish(saveUpdateChoice: step == 2) }
+                        Button("Skip setup") { withAnimation(motion) { store.finishOnboarding() } }
                             .buttonStyle(.plain).font(.system(size: 12)).opacity(0.65)
-                            .accessibilityHint("Start browsing with your current choices").accessibilityIdentifier("welcome-skip")
+                            .accessibilityHint("Start browsing without saving the final setup form").accessibilityIdentifier("welcome-skip")
                     }.padding(.bottom, compact ? 12 : 24)
                     ScrollView {
                         VStack(spacing: 24) {
@@ -40,7 +49,14 @@ struct OnboardingView: View {
                             else if step == 1 { styleStep(compact: compact) }
                             else { setupStep }
                         }.frame(maxWidth: .infinity).padding(.vertical, compact ? 8 : 4)
-                    }.scrollIndicators(.hidden)
+                    }.id(step)
+                    if let setupError, step == 2 {
+                        HStack {
+                            Label(setupError, systemImage: "exclamationmark.circle")
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("Reload", action: reloadSpace)
+                        }.font(.callout).padding(.top, 8)
+                    }
                     HStack {
                         VStack(alignment: .leading, spacing: 7) {
                             Text(["Welcome", "Your atmosphere", "Make it yours"][step])
@@ -55,7 +71,7 @@ struct OnboardingView: View {
                         Spacer()
                         if step > 0 { Button("Back") { withAnimation(motion) { step -= 1 } }.buttonStyle(.plain).padding(.trailing, 12).accessibilityIdentifier("welcome-back") }
                         Button {
-                            if step == 2 { finish(saveUpdateChoice: true) }
+                            if step == 2 { finish() }
                             else { withAnimation(motion) { step += 1 } }
                         } label: {
                             Text(step == 2 ? "Start browsing" : "Continue")
@@ -74,6 +90,8 @@ struct OnboardingView: View {
                 .onAppear {
                     automaticChecks = store.preferences.automaticUpdateChecks ?? false
                 }
+                .onChange(of: store.space.id) { _, _ in reloadSpace() }
+                .onChange(of: store.space.effectiveProfileID) { _, _ in reloadSpace() }
                 .onChange(of: animates, initial: true) { _, enabled in
                     if !enabled { introDismissed = true }
                 }
@@ -137,8 +155,10 @@ struct OnboardingView: View {
     private var setupStep: some View {
         VStack(alignment: .leading, spacing: 20) {
             Text("Make yourself at home.").font(.system(size: 30, weight: .medium, design: .rounded))
-            TextField("Name this Space", text: Binding(get: { store.space.name }, set: { store.session.spaces[store.spaceIndex].name = String($0.prefix(60)); store.save() })).textFieldStyle(.roundedBorder)
-            Picker("Tab density", selection: Binding(get: { store.appearance.density }, set: { var settings = store.appearance; settings.density = $0; store.appearance = settings })) { ForEach(SidebarDensity.allCases) { Text($0.rawValue.capitalized).tag($0) } }.pickerStyle(.segmented)
+            WelcomeSpaceEditor(draft: $draft, theme: store.activeTheme, motion: motion)
+            Picker("Tab density", selection: Binding(get: { density ?? store.appearance.density }, set: { density = $0 })) {
+                ForEach(SidebarDensity.allCases) { Text($0.rawValue.capitalized).tag($0) }
+            }.pickerStyle(.segmented)
             if updates.updatesEnabled {
                 Toggle("Check for new versions automatically", isOn: $automaticChecks)
                 Text("Alcove checks GitHub at most once a day when this is enabled. Your browsing history is never included. Downloads are installed only when you choose.").font(.caption).opacity(0.6)
@@ -155,8 +175,79 @@ struct OnboardingView: View {
             Text("This build is an unsigned preview. macOS may restrict downloads until trusted signing is available.").font(.caption).opacity(0.5)
         }.frame(maxWidth: 480).transition(.opacity.combined(with: .offset(x: animates ? 18 : 0)))
     }
-    private func finish(saveUpdateChoice: Bool) {
-        if saveUpdateChoice && updates.updatesEnabled { store.preferences.automaticUpdateChecks = automaticChecks }
-        withAnimation(motion) { store.finishOnboarding() }
+    private func reloadSpace() {
+        draft = WelcomeSpaceDraft(store.space, index: store.spaceIndex)
+        setupError = nil
+    }
+    private func finish() {
+        do {
+            try withAnimation(motion) {
+                try store.finishOnboarding(space: draft, density: density,
+                    automaticChecks: updates.updatesEnabled ? automaticChecks : nil)
+            }
+        } catch { setupError = error.localizedDescription }
+    }
+}
+
+struct WelcomeSpaceEditor: View {
+    @Binding var draft: WelcomeSpaceDraft
+    let theme: AppearanceTheme
+    let motion: Animation?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: draft.symbol.rawValue)
+                    .font(.system(size: 20, weight: .medium))
+                    .foregroundStyle(theme.accent)
+                    .frame(width: 44, height: 44)
+                    .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 13))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Space name").font(.caption).foregroundStyle(theme.secondaryInk)
+                    TextField("Name this Space", text: $draft.name, prompt: Text(draft.displayName).foregroundStyle(theme.secondaryInk))
+                        .textFieldStyle(.plain).font(.system(size: 18, weight: .semibold))
+                        .focused($focused).accessibilityLabel("Space name").accessibilityIdentifier("welcome-space-name")
+                        .onChange(of: draft.name) { _, name in
+                            if name.count > 60 { draft.name = String(name.prefix(60)) }
+                        }
+                }
+                if focused {
+                    Text("\(draft.name.count)/60").font(.caption.monospacedDigit())
+                        .foregroundStyle(theme.secondaryInk).fixedSize()
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                iconRow(SpaceSymbol.allCases[...])
+                VStack(spacing: 6) {
+                    let split = (SpaceSymbol.allCases.count + 1) / 2
+                    iconRow(SpaceSymbol.allCases.prefix(split))
+                    iconRow(SpaceSymbol.allCases.dropFirst(split))
+                }
+            }
+        }.foregroundStyle(theme.ink).tint(theme.accent).padding(14)
+            .background(theme.tile, in: RoundedRectangle(cornerRadius: 18))
+            .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(focused ? theme.accent : theme.ink.opacity(0.10), lineWidth: focused ? 1.5 : 1) }
+    }
+    private func iconRow(_ symbols: ArraySlice<SpaceSymbol>) -> some View {
+        HStack(spacing: 4) {
+            ForEach(symbols) { symbol in
+                let selected = symbol == draft.symbol
+                Button {
+                    withAnimation(motion) { draft.symbol = symbol }
+                } label: {
+                    Image(systemName: symbol.rawValue)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(selected ? theme.accent : theme.ink)
+                        .frame(minWidth: 30, idealWidth: 30, maxWidth: .infinity, minHeight: 30)
+                        .background(selected ? theme.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .overlay { if selected { RoundedRectangle(cornerRadius: 8).strokeBorder(theme.accent, lineWidth: 1.5) } }
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).help(symbol.name)
+                    .accessibilityLabel("\(symbol.name) Space icon").accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("welcome-icon-\(symbol.rawValue)")
+            }
+        }
     }
 }

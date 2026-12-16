@@ -135,7 +135,46 @@ import Vision
         let quietText = try recognizedText(quietImage)
         check(quietText.contains("Skip setup") && quietText.contains("Continue") && !quietText.contains("Skip intro"),
               "Animation-off compact setup immediately shows its visible navigation controls")
+        // Exercise the actual default button in the compact welcome window.
+        func advance(_ view: NSView) async throws {
+            guard let window = view.window, window.isKeyWindow else { throw CocoaError(.coderInvalidValue) }
+            for kind in [NSEvent.EventType.keyDown, .keyUp] {
+                guard let event = NSEvent.keyEvent(with: kind, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)
+                else { throw CocoaError(.coderInvalidValue) }
+                NSApp.sendEvent(event)
+            }
+            await settle()
+        }
+        try await advance(quiet)
+        let styles = try await capture(quiet, "welcome-theme-compact")
+        check(try recognizedText(styles).contains("Find your atmosphere"), "Return advances from the welcome to theme selection")
+        try await advance(quiet)
+        let finalStep = try await capture(quiet, "welcome-space-compact")
+        let finalText = try recognizedText(finalStep)
+        print("WELCOME_SPACE_OCR", finalText)
+        check(finalText.contains("Start browsing") && finalText.contains("Space name"),
+              "The final step exposes both the Space editor and the finish button even at compact height")
+        quiet.window?.setContentSize(NSSize(width: 1060, height: 740))
+        _ = try await capture(quiet, "welcome-space-regular")
         quiet.window?.orderOut(nil)
+
+        var draft = WelcomeSpaceDraft(store.space, index: store.spaceIndex)
+        func editor(_ value: WelcomeSpaceDraft) -> some View {
+            let theme = AppearanceTheme(palette: SidebarTheme.lavender.palette)
+            return WelcomeSpaceEditor(draft: .constant(value), theme: theme, motion: nil)
+                .padding(16).background { theme.surface }.environment(\.colorScheme, .light)
+        }
+        let card = mount(editor(draft), size: NSSize(width: 440, height: 218))
+        let beforeIcon = try await capture(card, "welcome-space-icon-default")
+        draft.symbol = .travel
+        card.rootView = editor(draft)
+        let afterIcon = try await capture(card, "welcome-space-icon-travel")
+        check(previewChanged(beforeIcon, afterIcon, "welcome-icon", minimum: 0.001),
+              "Selecting a Space symbol visibly changes the editor without committing the draft")
+        check(store.space.icon != SpaceSymbol.travel.rawValue, "Previewing the symbol leaves the sidebar selection unchanged")
+        card.window?.orderOut(nil)
 
         appearance.animationsEnabled = true; store.appearance = appearance
         let welcomeStarted = ContinuousClock.now

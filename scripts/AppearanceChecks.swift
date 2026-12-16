@@ -139,4 +139,38 @@ let staleHide = hover.schedule(); hover.cancelPending(); hover.completeHide(stal
 check(hover.revealed, "Reentering the floating sidebar cancels stale delayed hides")
 let staleReveal = hover.schedule(); hover.reset(); hover.completeReveal(staleReveal)
 check(!hover.revealed, "Pinning or resetting cancels a pending sidebar reveal")
+do {
+    let original = Space(name: "Personal")
+    var draft = WelcomeSpaceDraft(original, index: 1)
+    check(draft.symbol == .moon, "Welcome reflects the same default icon as the sidebar")
+    draft.name = " \n "
+    let blank = try draft.applying(to: original)
+    check(blank == original && draft.displayName == original.name, "Clearing a name keeps the existing Space intact")
+    draft.name = "  Design  "
+    draft.symbol = .code
+    var current = original
+    current.theme = "iris"
+    let result = try draft.applying(to: current)
+    check(result.name == "Design" && result.icon == SpaceSymbol.code.rawValue && result.theme == "iris" &&
+          result.id == original.id && result.tabs == original.tabs, "Welcome changes only the edited fields of the original Space")
+    draft.name = String(repeating: "🌕", count: 64)
+    check(draft.displayName.count == 60, "Welcome respects the Space name limit without splitting a grapheme")
+    let other = Space(name: "Personal")
+    check((try? draft.applying(to: other)) == nil, "A late welcome action cannot rename a different Space")
+    current.name = "Renamed elsewhere"
+    check((try? draft.applying(to: current)) == nil, "A simultaneous rename cannot be silently overwritten")
+    draft.name = ""
+    let merged = try draft.applying(to: current)
+    check(merged.name == current.name && merged.icon == SpaceSymbol.code.rawValue, "An icon-only edit preserves a concurrent rename")
+    current.icon = SpaceSymbol.star.rawValue
+    check((try? draft.applying(to: current)) == nil, "An edited icon cannot overwrite a newer selection")
+    current = original
+    current.profileID = UUID()
+    check((try? draft.applying(to: current)) == nil, "A draft cannot follow a Space to a different profile")
+    let legacy = Space(name: " ")
+    let repaired = try WelcomeSpaceDraft(legacy, index: 0).applying(to: legacy)
+    check(repaired.name == "Personal", "Setup can repair an older blank Space name")
+} catch {
+    check(false, "Welcome Space draft checks failed \(error)")
+}
 exit(failures == 0 ? 0 : 1)

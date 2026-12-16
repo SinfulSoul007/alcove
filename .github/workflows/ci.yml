@@ -9,7 +9,7 @@ on:
       suite:
         description: Verification group; all preserves every release gate
         type: choice
-        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics, engine-source-readiness, engine-source-build, engine-derived-quick-diagnostic, engine-derived-ublock-diagnostic, engine-derived-core-smoke, engine-derived-sidebar-motion]
+        options: [all, chromium-native, browser-completion, browser-features, browser-workflows, private-extensions, fixture-modules, media-diagnostics, page-commands, full-tests, sidebar-motion, sidebar-diagnostics, welcome, engine-source-readiness, engine-source-build, engine-derived-quick-diagnostic, engine-derived-ublock-diagnostic, engine-derived-core-smoke, engine-derived-sidebar-motion]
         default: all
       engine_build_phase:
         description: Derived engine source-build phase
@@ -454,7 +454,7 @@ jobs:
             dist/SHA256SUMS.txt
 
   welcome-motion:
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.suite == 'all' || inputs.suite == 'chromium-native' || inputs.suite == 'welcome' }}
     name: Welcome animation (Reduce Motion ${{ matrix.reduce_motion }})
     runs-on: macos-26
     timeout-minutes: 20
@@ -492,6 +492,11 @@ jobs:
           /usr/bin/defaults read com.apple.universalaccess reduceMotion > "$motion_evidence/defaults-after.txt"
           .build/manual/arm64/welcome-customization-native-checks --motion-preflight 2>&1 | tee "$motion_evidence/preflight.log"
           ALCOVE_WELCOME_RENDER_DIR="$motion_evidence/capture" .build/manual/arm64/welcome-customization-native-checks 2>&1 | tee "$motion_evidence/native.log"
+      - name: Check saved setup choices after relaunch
+        if: matrix.reduce_motion == 'false'
+        run: |
+          set -euo pipefail
+          bash scripts/build.sh startup-test 2>&1 | tee .build/welcome-motion/false/startup.log
       - name: Verify source stayed unchanged
         if: always()
         run: |
