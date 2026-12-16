@@ -8,6 +8,10 @@ ZIP parsing checks central/local records, descriptors, CRCs, names, ranges and r
 
 ## Checking the Chromium Discover suggestions
 
+The Chromium app selects Store packages using the version of the Chromium framework in its own app bundle. Missing or inconsistent framework metadata stops the request. The WebKit preview continues to use Chrome’s stable version metadata for its compatibility checks.
+
+In Chromium, pasting the original uBlock Origin ID or listing and pressing Return opens its separate release review or the controls for the verified local installation. The Lite extension follows the normal Store path. Search and category controls stay fixed during review so the selected listing stays visible.
+
 The default tests use generated keys and local resources. Run these from the repository root on macOS.
 
 ```sh
@@ -16,7 +20,7 @@ bash scripts/build.sh chromium-extension-installation-core-test
 bash scripts/build.sh extension-download-test
 ```
 
-After building the download checks, use this optional command to check the current Chrome Web Store packages.
+After building the download checks, run this optional command from the repository root. It uses the Chromium version in `engine/alcove/source-lock.json` to check current Chrome Web Store packages.
 
 ```sh
 ".build/manual/${BROWSER_ARCH:-$(uname -m)}/extension-download-checks" --verify-suggestions

@@ -20,21 +20,29 @@ enum ExtensionStoreDownload {
         let (data,_) = try await ExtensionStoreTransfer.fetch(url:url,resource:resource,limit:limit)
         return data
     }}
-    private static func archive(id:String,platform:ExtensionStorePlatform,transport:Transport) async throws -> Data {
-        guard BrowserExtensionRecord.validExternalID(id) else {throw ExtensionStoreError.invalidLocation}
+    /// Use the exact framework staged by the preview packager. An unrelated
+    /// stable Chrome release may support a newer extension manifest.
+    static func bundledChromiumVersion(in frameworks: URL? = Bundle.main.privateFrameworksURL) throws -> String {
+        guard let infoURL = frameworks?.appendingPathComponent("Chromium Framework.framework/Resources/Info.plist"),
+              let data = try? Data(contentsOf: infoURL),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              info["CFBundlePackageType"] as? String == "FMWK",
+              info["CFBundleExecutable"] as? String == "Chromium Framework",
+              let version = info["CFBundleShortVersionString"] as? String,
+              info["CFBundleVersion"] as? String == version else { throw ExtensionStoreError.invalidVersion }
+        return version
+    }
+    private static func archive(id:String,version:String,transport:Transport) async throws -> Data {
         try Task.checkCancellation()
-        let metadata = try await transport(ExtensionStoreCatalog.versionURL(platform:platform),.metadata(platform),1_048_576)
-        try Task.checkCancellation()
-        let version = try ExtensionStoreCatalog.selectionVersion(from:metadata,platform:platform)
         let address = try ExtensionStoreCatalog.downloadURL(id:id,version:version)
         let archive = try await transport(address,.package,ExtensionPackageLimits.default.inputBytes)
         try Task.checkCancellation()
         return archive
     }
-    static func fetchNative(listing:ExtensionStoreLocation,stagingRoot:URL,platform:ExtensionStorePlatform = .current,
+    static func fetchNative(listing:ExtensionStoreLocation,stagingRoot:URL,chromiumVersion:String,
                             transport:Transport = liveTransport) async throws -> ExtensionPackage.NativeStoreCRX {
         guard EngineExtensionStoreListing.permitsPackage(listing) else { throw ExtensionStoreError.invalidLocation }
-        let bytes = try await archive(id: listing.id, platform: platform, transport: transport)
+        let bytes = try await archive(id: listing.id, version: chromiumVersion, transport: transport)
         let preparation = Task.detached(priority: .userInitiated) {
             try ExtensionPackage.NativeStoreCRX(data: bytes, listing: listing, stagingRoot: stagingRoot)
         }
@@ -43,7 +51,12 @@ enum ExtensionStoreDownload {
         return package
     }
     static func fetch(id:String,stagingRoot:URL,platform:ExtensionStorePlatform = .current,transport:Transport = liveTransport) async throws -> PreparedExtensionPackage {
-        let archive = try await archive(id: id, platform: platform, transport: transport)
+        guard BrowserExtensionRecord.validExternalID(id) else {throw ExtensionStoreError.invalidLocation}
+        try Task.checkCancellation()
+        let metadata = try await transport(ExtensionStoreCatalog.versionURL(platform:platform),.metadata(platform),1_048_576)
+        try Task.checkCancellation()
+        let version = try ExtensionStoreCatalog.selectionVersion(from:metadata,platform:platform)
+        let archive = try await archive(id: id, version: version, transport: transport)
         let preparation = Task.detached(priority:.userInitiated) {try ExtensionPackage.prepareWebStoreArchive(archive,expectedID:id,stagingRoot:stagingRoot)}
         let package = try await withTaskCancellationHandler(operation:{try await preparation.value},onCancel:{preparation.cancel()})
         try Task.checkCancellation();return package

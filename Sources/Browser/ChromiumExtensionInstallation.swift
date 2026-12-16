@@ -119,7 +119,8 @@ private func chromiumExtensionInstallationReply(_ context:UnsafeMutableRawPointe
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("AlcoveStoreReviews", isDirectory: true)
         selection.download = Task { @MainActor [weak self, weak selection] in
             do {
-                let package = try await ExtensionStoreDownload.fetchNative(listing: listing, stagingRoot: root)
+                let version = try ExtensionStoreDownload.bundledChromiumVersion()
+                let package = try await ExtensionStoreDownload.fetchNative(listing: listing, stagingRoot: root, chromiumVersion: version)
                 guard let self, let selection, self.selections[selection.id] === selection else { return }
                 selection.download = nil
                 self.presentStoreReview(package, selection: selection, profileName: profileName, target: target)
