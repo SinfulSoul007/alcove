@@ -5,6 +5,7 @@ import Security
 import CryptoKit
 import BrowserCore
 import ApplicationServices
+import ScreenCaptureKit
 
 @MainActor private final class DeferredConnectionReader: ConnectionCertificateReading {
     var pending: CheckedContinuation<[Data], Never>?
@@ -98,9 +99,13 @@ import ApplicationServices
         check(ConnectionInformationSource(store: store, web: unowned) == nil, "An unregistered view cannot borrow a browser profile")
         _ = await initializeOwnAX()
         check(find("connection-information-button", in: control) != nil, "The actual connection control is accessible")
-        press(find("connection-information-button", in: control)); try? await Task.sleep(for: .milliseconds(150))
-        let allContent = NSApp.windows.compactMap(\.contentView)
-        check(allContent.contains { find("connection-information-status", in: $0) != nil }, "Pressing the actual connection button opens its transport explanation")
+        func anyControl(_ identifier: String) -> AnyObject? {
+            NSApp.windows.filter(\.isVisible).compactMap(\.contentView).compactMap { find(identifier, in: $0) }.first
+        }
+        press(find("connection-information-button", in: control))
+        let opened = await wait { anyControl("connection-information-status") != nil }
+        check(opened, "The first press of the actual connection button opens its transport explanation")
+        check(anyControl("connection-certificate-button") == nil, "The HTTP explanation offers no certificate action")
         try await capture(window, "http-control")
         window.makeKeyAndOrderFront(nil)
 
@@ -126,9 +131,6 @@ import ApplicationServices
         let displayed = details.certificate()?.takeUnretainedValue()
         check(displayed.map { SecCertificateCopyData($0) as Data } == first && !details.isEditable() && !details.isTrustDisplayed() && details.detailsDisplayed() && details.detailsDisclosed(), "Native details display the exact certificate with trust editing and trust controls disabled")
 
-        func anyControl(_ identifier: String) -> AnyObject? {
-            NSApp.windows.compactMap(\.contentView).compactMap { find(identifier, in: $0) }.first
-        }
         press(find("connection-information-button", in: control))
         _ = await initializeOwnAX()
         _ = await wait { anyControl("connection-certificate-button") != nil }
@@ -145,7 +147,43 @@ import ApplicationServices
         let sheetDetails = sheet?.contentView.flatMap(nativeDetails)
         check(sheetDetails?.certificate().map { SecCertificateCopyData($0.takeUnretainedValue()) as Data } == first && sheetDetails?.isEditable() == false && sheetDetails?.isTrustDisplayed() == false,
               "The actual certificate sheet contains the current leaf and no editable trust controls")
-        if let sheet { try await capture(sheet, "certificate-sheet") }
+        if let sheet {
+            // AppKit publishes attachedSheet before the compositor finishes
+            // presenting it. Keep the exact same panel and require a real image.
+            try await Task.sleep(for: .milliseconds(400))
+            if let content = sheet.contentView, let details = sheetDetails {
+                content.layoutSubtreeIfNeeded()
+                let bounds = sheet.convertToScreen(content.convert(content.bounds, to: nil))
+                func frame(_ id: String) -> NSRect {
+                    find(id, in: content)?.accessibilityFrame?() ?? .zero
+                }
+                let origin = frame("connection-certificate-origin")
+                let explanation = frame("connection-certificate-context")
+                let done = frame("connection-certificate-done")
+                let visible = sheet.convertToScreen(details.convert(details.visibleRect, to: nil))
+                let viewport = NSRect(x: bounds.minX, y: done.maxY, width: bounds.width,
+                                      height: max(0, explanation.minY - done.maxY))
+                let fits = [origin, explanation, done].allSatisfy { !$0.isEmpty && bounds.contains($0) }
+                print("Certificate layout", bounds, origin, explanation, visible, done)
+                check(fits && origin.minY >= explanation.maxY && visible.intersection(viewport).height >= 100,
+                      "The origin, trust context and Done button fit around the scrollable certificate details")
+            } else {
+                check(false, "The parent-owned sheet has no certificate content")
+            }
+            for attempt in 1...4 {
+                guard window.attachedSheet === sheet, sheet.isVisible, sheet.sheetParent === window else {
+                    throw CocoaError(.featureUnsupported)
+                }
+                do {
+                    try await capture(sheet, "certificate-sheet")
+                    break
+                } catch let error as NSError where attempt < 4 && error.domain == SCStreamErrorDomain &&
+                          error.code == SCStreamError.Code.invalidParameter.rawValue {
+                    print("Retrying attached certificate sheet capture after compositor error", error.code, attempt)
+                    try await Task.sleep(for: .milliseconds(250))
+                }
+            }
+        }
         press(sheet?.contentView.flatMap { find("connection-certificate-done", in: $0) })
         _ = await wait { window.attachedSheet == nil }
         check(sheet != nil && window.attachedSheet == nil, "The actual Done button dismisses the parent-owned certificate sheet")

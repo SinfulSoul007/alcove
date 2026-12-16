@@ -23,7 +23,7 @@ import BrowserCore
     }
 }
 
-@MainActor final class ConnectionInformationSource {
+@MainActor final class ConnectionInformationSource: Identifiable {
     private weak var store: BrowserStore?
     private weak var web: WKWebView?
     private weak var window: NSWindow?
@@ -85,7 +85,6 @@ struct ConnectionInformationControl: View {
     @ObservedObject var store: BrowserStore
     let web: WKWebView?
     @State private var source: ConnectionInformationSource?
-    @State private var showing = false
     private var information: ConnectionInformation {
         ConnectionInformation(url: web?.url, committedURL: web?.backForwardList.currentItem?.url,
                               isLoading: web?.isLoading ?? false, hasOnlySecureContent: web?.hasOnlySecureContent ?? false,
@@ -94,7 +93,6 @@ struct ConnectionInformationControl: View {
     var body: some View {
         Button {
             source = web.flatMap { ConnectionInformationSource(store: store, web: $0) }
-            showing = source != nil
         } label: {
             Image(systemName: information.symbol).font(.system(size: 11))
                 .frame(width: 24, height: 26).contentShape(Rectangle())
@@ -104,11 +102,15 @@ struct ConnectionInformationControl: View {
             .help("Connection Information — " + information.title)
             .accessibilityLabel("Connection Information")
             .accessibilityIdentifier("connection-information-button")
-            .popover(isPresented: $showing, arrowEdge: .bottom) {
-                if let source { ConnectionInformationPopover(source: source) { showing = false } }
+            // Present the same capture that triggered the click. A separate
+            // flag can show an empty first popover with the previous nil source.
+            .popover(item: $source, arrowEdge: .bottom) { presented in
+                ConnectionInformationPopover(source: presented) {
+                    if source === presented { source = nil }
+                }
             }
-            .onChange(of: store.revision) { if source?.isCurrent == false { showing = false } }
-            .onChange(of: web.map(ObjectIdentifier.init)) { showing = false; source = nil }
+            .onChange(of: store.revision) { if source?.isCurrent == false { source = nil } }
+            .onChange(of: web.map(ObjectIdentifier.init)) { source = nil }
     }
 }
 
@@ -125,7 +127,10 @@ struct ConnectionInformationControl: View {
 struct ReadOnlyCertificateView: NSViewRepresentable {
     let certificate: SecCertificate
     func makeNSView(context: Context) -> ConnectionCertificateDetailsView { ConnectionCertificateDetailsView(certificate: certificate) }
-    func updateNSView(_ view: ConnectionCertificateDetailsView, context: Context) { view.display(certificate) }
+    func updateNSView(_ view: ConnectionCertificateDetailsView, context: Context) {
+        if let current = view.certificate()?.takeUnretainedValue(), CFEqual(current, certificate) { return }
+        view.display(certificate)
+    }
 }
 
 private struct ConnectionInformationPopover: View {
@@ -167,14 +172,29 @@ private struct ConnectionCertificateSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Certificate").font(.title2.weight(.semibold))
             Text(origin).font(.callout.monospaced()).textSelection(.enabled).lineLimit(3)
+                .accessibilityIdentifier("connection-certificate-origin")
             if certificates.count > 1 {
-                Picker("Certificate", selection: $selection) {
+                Picker("Chain", selection: $selection) {
                     ForEach(certificates.indices, id: \.self) { index in
                         Text((SecCertificateCopySubjectSummary(certificates[index]) as String?) ?? "Certificate \(index + 1)").tag(index)
                     }
                 }
             }
-            ReadOnlyCertificateView(certificate: certificates[selection]).id(selection).frame(maxWidth: .infinity, maxHeight: .infinity)
+            // SFCertificateView receives only the selected certificate, while
+            // the picker is populated from WebKit's full server trust.
+            Text("WebKit supplied this chain for the connection. macOS evaluates the selected certificate separately below.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("connection-certificate-context")
+            // The native view reports the full expanded certificate height.
+            // Keep its origin, chain picker and dismissal action outside the scroll area.
+            ScrollView {
+                ReadOnlyCertificateView(certificate: certificates[selection])
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .id(selection)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityLabel("Certificate details")
             HStack { Spacer(); Button("Done", action: done).keyboardShortcut(.defaultAction).accessibilityIdentifier("connection-certificate-done") }
         }.padding(20).frame(width: 680, height: 560).onExitCommand(perform: done)
     }
