@@ -9,18 +9,6 @@ final class OutputPrintThreadProbe: @unchecked Sendable {
     var values: [Bool] { lock.withLock { deliveries } }
 }
 
-@MainActor final class OutputQuitBoundary {
-    var counts: [Int] = [], callbacks: [(PageOutputQuitChoice) -> Void] = []
-    var cancellations = 0
-    var immediateChoice: PageOutputQuitChoice?
-    var presenter: (Int, @escaping (PageOutputQuitChoice) -> Void) -> (() -> Void) {
-        { count, done in
-            self.counts.append(count); self.callbacks.append(done)
-            if let choice = self.immediateChoice { done(choice) }
-            return { self.cancellations += 1 }
-        }
-    }
-}
 
 @main struct PageOutputLifetimeChecks {
     @MainActor static func waitUntil(_ condition: () -> Bool) async throws {

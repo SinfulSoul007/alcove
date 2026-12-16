@@ -2,6 +2,16 @@ import AppKit
 import SwiftUI
 import BrowserCore
 
+enum SidebarSlide {
+    static let duration = 0.24
+    // Start at the window edge with enough initial velocity to clear the
+    // page's eight-point inset, then ease to rest without overshoot.
+    static let curve = UnitCurve.bezier(startControlPoint: UnitPoint(x: 0.26, y: 0.34),
+                                        endControlPoint: UnitPoint(x: 0.42, y: 1))
+    static var animation: Animation { .timingCurve(curve, duration: duration) }
+    static func hiddenOffset(width: Double) -> Double { -width }
+}
+
 struct SidebarResizeHandle: View {
     var interactionEnabled = true
     let width: Double
@@ -37,6 +47,7 @@ struct SidebarResizeHandle: View {
             didSet { if oldValue != interactionEnabled { window?.invalidateCursorRects(for: self) } }
         }
         private var origin = 0.0
+        private var lastDragX = 0.0
         private var originWidth = 236.0
         private var dragging = false
         private var closed = false
@@ -120,19 +131,26 @@ struct SidebarResizeHandle: View {
             showFocusRing(false)
             window?.makeFirstResponder(self)
             if event.clickCount >= 2 { width = SidebarSizing.width(saved: 236, windowWidth: viewportWidth); reset(); return }
-            origin = event.locationInWindow.x; originWidth = currentWidth; dragging = true; begin()
+            origin = event.locationInWindow.x; lastDragX = origin
+            originWidth = currentWidth; dragging = true; begin()
+        }
+        private func updateDrag(to x: Double) {
+            guard dragging, x != lastDragX else { return }
+            lastDragX = x
+            let delta = x - origin
+            width = SidebarSizing.width(saved: originWidth + delta, windowWidth: viewportWidth)
+            drag(delta)
         }
         override func mouseDragged(with event: NSEvent) {
             guard event.windowNumber == window?.windowNumber else { return }
             guard available else { deactivate(); return }
-            if dragging {
-                width = SidebarSizing.width(saved: originWidth + event.locationInWindow.x - origin, windowWidth: viewportWidth)
-                drag(event.locationInWindow.x - origin)
-            }
+            updateDrag(to: event.locationInWindow.x)
         }
         override func mouseUp(with event: NSEvent) {
             guard event.windowNumber == window?.windowNumber else { return }
             guard available else { deactivate(); return }
+            // A fast release may contain the last (or only) movement.
+            updateDrag(to: event.locationInWindow.x)
             guard dragging else { return }; dragging = false; end()
             NSAccessibility.post(element: self, notification: .valueChanged)
         }

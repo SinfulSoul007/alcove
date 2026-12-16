@@ -3,6 +3,7 @@ import SwiftUI
 import WebKit
 import Vision
 import CryptoKit
+import Security
 import BrowserCore
 
 final class KeyGate: @unchecked Sendable {
@@ -43,7 +44,7 @@ final class KeyGate: @unchecked Sendable {
             return image
         }
         func firstWelcomeFrame(width: CGFloat = 800, height: CGFloat = 540) throws -> (text: String, image: CGImage) {
-            let image = try firstFrame(of: OnboardingView(store: welcomeStore), width: width, height: height)
+            let image = try firstFrame(of: OnboardingView(store: welcomeStore, updates: UpdateController(installedTag: "test")), width: width, height: height)
             return try (recognizedText(in: image), image)
         }
         let animatedWelcome = try firstWelcomeFrame()
@@ -75,7 +76,46 @@ final class KeyGate: @unchecked Sendable {
         let staticWelcome = try firstWelcomeFrame().text
         check(staticWelcome.contains("Skip setup") && !staticWelcome.contains("Skip intro"),
               "Disabling Alcove animations shows setup in the first rendered frame")
+        var setup = WelcomeSpaceDraft(welcomeStore.space, index: welcomeStore.spaceIndex)
+        setup.name = "  Design lab  "
+        setup.symbol = .study
+        var setupCallbacks = 0
+        welcomeStore.onboardingDidFinish = { setupCallbacks += 1 }
+        check(welcomeStore.space.name != "Design lab" && welcomeStore.space.icon != SpaceSymbol.study.rawValue,
+              "Typing a name and choosing an icon do not publish a partial Space")
+        let welcomeID = welcomeStore.space.id
+        let initialPreferences = welcomeStore.preferences
+        welcomeStore.savingEnabled = false
+        do {
+            try welcomeStore.finishOnboarding(space: setup, density: .spacious, automaticChecks: true)
+            check(false, "Setup cannot save when local data is unavailable")
+        } catch {
+            check(welcomeStore.onboardingVisible && setupCallbacks == 0 && welcomeStore.space.name != "Design lab" &&
+                  welcomeStore.preferences.automaticUpdateChecks == initialPreferences.automaticUpdateChecks &&
+                  welcomeStore.preferences.onboardingCompleted == initialPreferences.onboardingCompleted &&
+                  welcomeStore.appearance == initialPreferences.appearance,
+                  "An unavailable store keeps setup open without publishing partial choices or starting update checks")
+        }
+        welcomeStore.savingEnabled = true
+        try welcomeStore.finishOnboarding(space: setup, density: .spacious, automaticChecks: true)
+        check(!welcomeStore.onboardingVisible && setupCallbacks == 1 && welcomeStore.space.id == welcomeID &&
+              welcomeStore.space.name == "Design lab" && welcomeStore.space.icon == SpaceSymbol.study.rawValue,
+              "Start browsing applies the draft to the original Space and finishes exactly once")
+        do {
+            try welcomeStore.finishOnboarding(space: setup, density: .compact, automaticChecks: false)
+            check(false, "A late action cannot apply a completed form again")
+        } catch {
+            check(setupCallbacks == 1 && welcomeStore.appearance.density == .spacious,
+                  "A repeated setup action neither overrides density nor repeats the completion callback")
+        }
         welcomeStore.shutdown()
+        let restoredWelcome = BrowserStore(dataRoot: root.appendingPathComponent("welcome"), keyProvider: { _ in key })
+        check(restoredWelcome.space.id == welcomeID && restoredWelcome.space.name == "Design lab" &&
+              restoredWelcome.space.icon == SpaceSymbol.study.rawValue && restoredWelcome.appearance.density == .spacious &&
+              !restoredWelcome.appearance.animationsEnabled && restoredWelcome.preferences.automaticUpdateChecks == true &&
+              restoredWelcome.preferences.onboardingCompleted == true && !restoredWelcome.onboardingVisible,
+              "Reopening the encrypted session preserves the setup choices and skips the completed welcome screen")
+        restoredWelcome.shutdown()
         let seed = BrowserStore(dataRoot: root, keyProvider: { _ in key }); seed.finishOnboarding(); try seed.setDefaultLinkDestination(.mostRecentSpace); seed.shutdown()
         let before = try Data(contentsOf: seed.sessionURL)
         let gate = KeyGate()
@@ -159,9 +199,18 @@ final class KeyGate: @unchecked Sendable {
         overflowOwner.release(overflowLease)
         check(overflowOwner.pendingExternalURLs.isEmpty && overflowOwner.drainExternalLinks().isEmpty, "Closed owners discard queued links and reject late draining")
         owner.release(lease); privateStore.shutdown()
-        let rejected = BrowserStore(dataRoot: root, metadataKeyAccess: MetadataKeyAccess { _, _ in throw CocoaError(.fileReadNoPermission) })
+        let rejected = BrowserStore(dataRoot: root, metadataKeyAccess: MetadataKeyAccess { _, _ in
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+        })
         for _ in 0..<100 where rejected.unlocking { try await Task.sleep(for: .milliseconds(10)) }
         check(rejected.awaitingInitialMetadata && !rejected.unlocking && !rejected.savingEnabled && rejected.metadataLoadError != nil, "Rejected access leaves a responsive recovery state")
+        let guidance = rejected.metadataLoadError ?? ""
+        check(guidance.contains("encrypted") && guidance.contains("After an update") && !guidance.contains("prompt"),
+              "Silent denial explains authorization after an update without directing people to an absent prompt")
+        let missingKey = NSError(domain: NSOSStatusErrorDomain, code: Int(errSecItemNotFound))
+        check(BrowserStore.keyAccessMessage(missingKey, creating: false).contains("missing") &&
+              !BrowserStore.keyAccessMessage(missingKey, creating: true).contains("original copy"),
+              "A missing key for saved data is distinct from a first launch")
         rejected.message = "A waiting link could not open."
         _ = rejected.unlockLocalData(keyProvider:{ throw CocoaError(.fileReadNoPermission) })
         for _ in 0..<100 where rejected.unlocking { try await Task.sleep(for: .milliseconds(10)) }
@@ -177,6 +226,8 @@ final class KeyGate: @unchecked Sendable {
         wrong.flush()
         let afterWrong = try Data(contentsOf: wrong.sessionURL)
         check(!wrong.savingEnabled && wrong.awaitingInitialMetadata && afterWrong == rejectedBytes, "Wrong-key startup preserves unreadable ciphertext")
+        check(wrong.metadataLoadError != nil && !(wrong.metadataLoadError ?? "").contains("Keychain"),
+              "Failure to decrypt the document is separate from a Keychain permission failure")
         wrong.shutdown()
         let quickStore = BrowserStore(dataRoot:root.appendingPathComponent("background-quick"),keyProvider:{ _ in key })
         quickStore.finishOnboarding()

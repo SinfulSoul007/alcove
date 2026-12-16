@@ -16,6 +16,8 @@ enum SidebarFolderError: LocalizedError {
 }
 
 extension BrowserStore {
+    static let pinnedBookmarkConfirmation = "Bookmarked and saved to Pinned."
+
     @discardableResult
     func copyPinnedFolderLinks(_ folder: String, in spaceID: UUID, format: SidebarFolderLinkFormat,
                                to pasteboard: NSPasteboard = .general) -> Bool {
@@ -54,14 +56,15 @@ extension BrowserStore {
             }
         }
         candidate.setLibrary(records,for:profileID)
-        try commitQuickDocument(candidate);message = "Bookmarked and saved to Pinned."
+        try commitQuickDocument(candidate)
+        message = Self.pinnedBookmarkConfirmation
     }
     private func cleanFolderName(_ value:String) throws -> String {
         let name = value.trimmingCharacters(in:.whitespacesAndNewlines).precomposedStringWithCanonicalMapping
         guard !name.isEmpty, name.count <= 80, !name.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) else { throw SidebarFolderError.invalidName }
         return name
     }
-    private func uniqueFolderName(_ value:String,in space:Space,excluding:String? = nil) throws -> String {
+    func uniqueFolderName(_ value:String,in space:Space,excluding:String? = nil) throws -> String {
         let name = try cleanFolderName(value)
         guard !space.folderNames.contains(where:{$0 != excluding && $0.compare(name,options:[.caseInsensitive,.diacriticInsensitive]) == .orderedSame}) else {throw SidebarFolderError.duplicate}
         return name

@@ -3,7 +3,9 @@ import WebKit
 import CryptoKit
 import BrowserCore
 
-private enum LiveCloseFixtureError: Error { case timeout }
+private enum LiveCloseFixtureError: Error {
+    case pageSetupTimeout(scope: String, board: String, phase: String)
+}
 
 /// Actual registered pages and durable close behavior. Fullscreen and physical
 /// CmdW require separate active-app lifecycle qualification.
@@ -56,11 +58,21 @@ private enum LiveCloseFixtureError: Error { case timeout }
                 for _ in 0..<count { items.append(try store.addEaselImage(raster, to: store.easelImageDestination(for: tab), sourceURL: address.absoluteString, sourceTitle: "Owned close source", liveGeometry: geometry)) }
                 let canvas = EaselCanvasView(store: store, tabID: tab); canvas.frame = window.contentLayoutRect; window.contentView = canvas; window.orderFrontRegardless()
                 let pages = try items.map { try store.playEaselCapture(EaselLivePageKey(tabID: tab, itemID: $0.id), in: canvas) }
+                let started = ContinuousClock.now
+                var phase = "waiting for navigation"
                 guard await eventually({
-                    guard pages.allSatisfy({ !$0.isLoading && $0.url == address }) else { return false }
-                    for web in pages { if await token(web) == nil { return false } }
+                    for (index, web) in pages.enumerated() {
+                        let page = "page \(index + 1) of \(pages.count)"
+                        guard !web.isLoading else { phase = "\(page) loading"; return false }
+                        guard web.url == address else { phase = "\(page) missing expected URL"; return false }
+                    }
+                    for (index, web) in pages.enumerated() {
+                        let page = "page \(index + 1) of \(pages.count)"
+                        guard await token(web) != nil else { phase = "\(page) missing document token"; return false }
+                    }
                     return true
-                }) else { throw LiveCloseFixtureError.timeout }
+                }) else { throw LiveCloseFixtureError.pageSetupTimeout(scope: scope, board: title, phase: phase) }
+                print("LIVE_CLOSE_READY", scope, title, started.duration(to: .now))
                 return (tab, canvas, pages, items)
             }
             let target = try await board("Closing board", count: 2)
@@ -140,15 +152,22 @@ private enum LiveCloseFixtureError: Error { case timeout }
             check(!isPrivate || !FileManager.default.fileExists(atPath: rootURL.path), "\(scope) close never creates normal files for private pages")
             withExtendedLifetime((target.canvas, sibling.canvas, betaCanvas)) {}
         }
-        try await exercise(isPrivate: true, pinned: false)
-        try await exercise(isPrivate: true, pinned: true)
-        try await exercise(isPrivate: false, pinned: false)
-        try await exercise(isPrivate: false, pinned: true)
-        try await exercise(isPrivate: false, pinned: false, remote: true)
-        try await exercise(isPrivate: false, pinned: true, remote: true)
-        try await exercise(isPrivate: false, pinned: false, failedSave: true)
-        try await exercise(isPrivate: true, pinned: false, cancelling: "parent")
-        try await exercise(isPrivate: true, pinned: false, cancelling: "document")
+        do {
+            try await exercise(isPrivate: true, pinned: false)
+            try await exercise(isPrivate: true, pinned: true)
+            try await exercise(isPrivate: false, pinned: false)
+            try await exercise(isPrivate: false, pinned: true)
+            try await exercise(isPrivate: false, pinned: false, remote: true)
+            try await exercise(isPrivate: false, pinned: true, remote: true)
+            try await exercise(isPrivate: false, pinned: false, failedSave: true)
+            try await exercise(isPrivate: true, pinned: false, cancelling: "parent")
+            try await exercise(isPrivate: true, pinned: false, cancelling: "document")
+        } catch {
+            // Each exercise has released its windows and shut down its stores.
+            // Retain the original error even if WebKit is still releasing a store.
+            print("LIVE_CLOSE_ERROR_CLEANUP", await websites.cleanup())
+            throw error
+        }
         guard await websites.cleanup() else { exit(1) }
         print("Easel live close checks: \(checks) checked, \(failures) failed")
         exit(failures == 0 ? 0 : 1)

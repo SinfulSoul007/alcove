@@ -114,6 +114,7 @@ extension BrowserStore {
         return true
     }
     func findNext(backwards: Bool = false) {
+        if pageEngine == .chromium { findNativePage(backwards: backwards); return }
         captureLiveFindTargetIfFocused()
         guard let web = easelLiveFindTarget?.currentView(in: self) ?? primaryPeekView ?? currentView,
               !findText.isEmpty else { findResult = ""; return }
@@ -129,6 +130,7 @@ extension BrowserStore {
     }
     func zoom(_ amount: Double) { if let web = currentView { web.pageZoom = min(3, max(0.5, web.pageZoom + amount)) } }
     func addBookmark() {
+        if pageEngine == .chromium { nativeBookmarkRequested?(); return }
         guard let web = primaryPeekView ?? currentView else {return}
         do {try bookmarkWebsite(web)} catch {message = error.localizedDescription}
     }
@@ -208,7 +210,15 @@ extension BrowserStore {
         revision += 1
     }
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { BoostRuntime.navigationStarted(webView); invalidateDocumentIdentity(for: webView) }
-    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { invalidateDocumentIdentity(for: webView); revision += 1 }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        invalidateDocumentIdentity(for: webView)
+        // Keep the previous icon during provisional loads. Once committed,
+        // a document without an icon must not inherit the previous site's.
+        if let id = views.first(where: { $0.value === webView })?.key, siteIcons[id] != nil {
+            siteIcons.removeValue(forKey: id)
+        }
+        revision += 1
+    }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         if (error as NSError).code != NSURLErrorCancelled { reportNavigationFailure(error, from: webView) }; revision += 1
     }

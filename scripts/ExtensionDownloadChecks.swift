@@ -44,8 +44,42 @@ private final class OwnedMetadataGate:@unchecked Sendable {
 }
 
 @main struct ExtensionDownloadChecks {
+    /// Optional live check for changes to the suggested store packages. Uses the
+    /// real review pipeline but never passes a package to an extension engine.
+    private static func verifySuggestions() async -> Bool {
+        struct EngineLock: Decodable { let chromiumVersion: String }
+        let lock = URL(fileURLWithPath: "engine/alcove/source-lock.json")
+        guard let data = try? Data(contentsOf: lock),
+              let engine = try? JSONDecoder().decode(EngineLock.self, from: data) else {
+            print("Run from the project root so the Chromium version can be read from the source lock.")
+            return false
+        }
+        print("Checking suggestions for Chromium \(engine.chromiumVersion)")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("alcove-suggestions-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var failures = 0
+        let suggestions = EngineExtensionSuggestion.matching("")
+        for suggestion in suggestions {
+            do {
+                let package = try await ExtensionStoreDownload.fetchNative(listing: suggestion.listing, stagingRoot: root,
+                    chromiumVersion: engine.chromiumVersion)
+                guard package.listing == suggestion.listing, package.manifest.name == suggestion.name,
+                      package.checkedCommand() != nil else { throw ExtensionStoreError.invalidMetadata }
+                print("PASS: \(suggestion.name) \(package.manifest.version) passed store review checks")
+            } catch {
+                print("FAIL: \(suggestion.name) — \(error.localizedDescription)")
+                failures += 1
+            }
+        }
+        return !suggestions.isEmpty && failures == 0
+    }
+
     static func main() async throws {
         setbuf(stdout,nil)
+        if CommandLine.arguments.dropFirst().elementsEqual(["--verify-suggestions"]) {
+            guard await verifySuggestions() else { exit(1) }
+            return
+        }
         var failures = 0
         func check(_ value:Bool,_ label:String) {print("\(value ? "PASS" : "FAIL"): \(label)");if !value {failures += 1}}
         let url = try ExtensionStoreCatalog.downloadURL(id:String(repeating:"a",count:32),version:"143.0.1234.56")
@@ -107,6 +141,46 @@ private final class OwnedMetadataGate:@unchecked Sendable {
         do {_ = try await ExtensionStoreDownload.fetch(id:String(wrongID),stagingRoot:root,platform:.arm64,transport:{wrong.respond($0,$1,$2)})}
         catch {rejectedIdentity = error.localizedDescription.localizedCaseInsensitiveContains("requested extension")}
         check(rejectedIdentity,"The complete fetch pipeline binds the downloaded developer key to the requested extension ID")
+        let native = OwnedPackageResponses(metadata: Data(), archive: package.bytes)
+        let frameworks = manager.temporaryDirectory.appendingPathComponent("alcove-engine-" + UUID().uuidString)
+        defer { try? manager.removeItem(at: frameworks) }
+        let resources = frameworks.appendingPathComponent("Chromium Framework.framework/Resources")
+        try manager.createDirectory(at: resources, withIntermediateDirectories: true)
+        func writeVersion(_ version: String) throws {
+            let info = ["CFBundlePackageType": "FMWK", "CFBundleExecutable": "Chromium Framework",
+                        "CFBundleShortVersionString": "158.0.8127.88", "CFBundleVersion": version]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+                .write(to: resources.appendingPathComponent("Info.plist"))
+        }
+        check((try? ExtensionStoreDownload.bundledChromiumVersion(in: frameworks)) == nil,
+              "A missing Chromium framework cannot fall back to stable Chrome metadata")
+        try writeVersion("159.0.0.0")
+        check((try? ExtensionStoreDownload.bundledChromiumVersion(in: frameworks)) == nil,
+              "Conflicting framework versions cannot select a store package")
+        try writeVersion("158.0.8127.88")
+        let nativeVersion = try ExtensionStoreDownload.bundledChromiumVersion(in: frameworks)
+        check(nativeVersion == "158.0.8127.88", "Chromium reads the bundled framework version")
+        for (id, reason) in [(package.id, "publisher"), (String(wrongID), "requested extension")] {
+            do {
+                _ = try await ExtensionStoreDownload.fetchNative(listing: ExtensionStoreLocation(id), stagingRoot: root,
+                    chromiumVersion: nativeVersion, transport: { native.respond($0, $1, $2) })
+                check(false, "Native package review must reject a missing or mismatched signature")
+            } catch {
+                check(error.localizedDescription.localizedCaseInsensitiveContains(reason) && !manager.fileExists(atPath: root.path),
+                      "Native store action checks \(reason) before creating an installable package")
+            }
+        }
+        let before = native.observation().0
+        let nativeRequests = try [package.id, String(wrongID)].map { try ExtensionStoreCatalog.downloadURL(id: $0, version: nativeVersion) }
+        check(before == nativeRequests && native.observation().1 == [Int](repeating: ExtensionPackageLimits.default.inputBytes, count: 2),
+              "Native requests use the bundled Chromium version even when stable Chrome metadata is unavailable")
+        do {
+            _ = try await ExtensionStoreDownload.fetchNative(listing: ExtensionStoreLocation("cjpalhdlnbpafiamejdnhcphjbkeiagm"),
+                stagingRoot: root, chromiumVersion: nativeVersion, transport: { native.respond($0, $1, $2) })
+            check(false, "Original uBlock must use its separate pinned route")
+        } catch {
+            check(native.observation().0 == before, "Original uBlock never starts a generic store package transfer")
+        }
         let invalid = OwnedPackageResponses(metadata:metadata,archive:package.bytes)
         do {_ = try await ExtensionStoreDownload.fetch(id:"invalid",stagingRoot:root,platform:.arm64,transport:{invalid.respond($0,$1,$2)});check(false,"Invalid input cannot begin a store transfer")}
         catch {check(invalid.observation().0.isEmpty,"Invalid input cannot begin a store transfer")}

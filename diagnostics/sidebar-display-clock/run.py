@@ -1,0 +1,105 @@
+"""Compile-only on the host; capture only on the qualified disposable CI Mac."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import plistlib
+import re
+import subprocess
+import sys
+from contract import runtime_allowed, classify_measurement, validate_images
+
+
+def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--compile-only',action='store_true')
+    parser.add_argument('--driver',choices=['per-tick','display-clock'],required=True)
+    parser.add_argument('--axis',choices=['coupled','translation','resize'],required=True)
+    parser.add_argument('--output',type=Path)
+    parser.add_argument('--sdk')
+    args=parser.parse_args()
+    source_root=Path(__file__).resolve().parents[2]
+    # Check before making a bundle, signing anything, or launching native code.
+    if not args.compile_only:
+        if not runtime_allowed(os.environ,platform.system(),platform.machine(),int((platform.mac_ver()[0] or '0').split('.')[0]),
+                               subprocess.check_output(['xcrun','--sdk','macosx','--show-sdk-version'],text=True).strip() if platform.system()=='Darwin' else ''):
+            raise SystemExit('Refusing native execution outside the qualified disposable runner')
+        xcode=subprocess.check_output(['xcodebuild','-version'],text=True)
+        if not xcode.startswith('Xcode 26.5\n'): raise SystemExit('Refusing native execution without Xcode26.5')
+    default_sdk=Path('/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk')
+    sdk=args.sdk or (str(default_sdk) if default_sdk.is_dir() else subprocess.check_output(['xcrun','--show-sdk-path'],text=True).strip())
+    selected_sdk=subprocess.check_output(['xcrun','--show-sdk-path'],text=True).strip()
+    if not args.compile_only and Path(sdk).resolve()!=Path(selected_sdk).resolve():
+        raise SystemExit('Refusing native execution with a different selected SDK')
+    paths=[source_root/'diagnostics/sidebar-display-clock'/name for name in ['Checks.swift','DisplayClock.swift','ClockChecks.swift','CaptureRuntime.swift','RuntimeChecks.swift','run.py','contract.py','test_contract.py']]
+    paths.append(source_root/'.github/workflows/ci.yml')
+    source=subprocess.check_output(['git','rev-parse','HEAD'],cwd=source_root,text=True).strip()
+    inputs={str(path.relative_to(source_root)):sha(path) for path in paths}
+    committed=True
+    for name,digest in inputs.items():
+        result=subprocess.run(['git','show',f'{source}:{name}'],cwd=source_root,capture_output=True)
+        if result.returncode or hashlib.sha256(result.stdout).hexdigest()!=digest:committed=False
+    if not args.compile_only and not committed:raise SystemExit('Runtime inputs differ from the committed source')
+    output=(args.output or source_root/'.build/sidebar-display-clock'/args.driver/args.axis).resolve()
+    output.mkdir(parents=True,exist_ok=False)
+    app=output/'Sidebar Display Clock QA.app';mac=app/'Contents/MacOS';mac.mkdir(parents=True)
+    info=app/'Contents/Info.plist'
+    info.write_bytes(plistlib.dumps(dict(CFBundleIdentifier='dev.alcove.qa.sidebar-display-clock',
+        CFBundleExecutable='ClockMotion',CFBundleName='Sidebar Display Clock QA',CFBundlePackageType='APPL',CFBundleVersion='1',
+        NSPrincipalClass='NSApplication',NSHighResolutionCapable=True,LSMinimumSystemVersion='14.0')))
+    command=['xcrun','swiftc','-parse-as-library','-O','-warnings-as-errors','-sdk',sdk,'-target','arm64-apple-macosx14.0',
+             '-module-cache-path',str(output/'cache'),str(paths[0]),str(paths[1]),str(paths[3]),'-o',str(mac/'ClockMotion')]
+    with (output/'compile.log').open('w') as log:result=subprocess.run(command,cwd=source_root,stdout=log,stderr=subprocess.STDOUT,timeout=180)
+    receipt=dict(source=source,inputsSHA256=inputs,inputsCommitted=committed,driver=args.driver,mode=args.axis,command=command,
+                 sdk=sdk,compilerExit=result.returncode,compileOnly=args.compile_only,hostGUIExecuted=False)
+    if result.returncode:
+        (output/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
+        print((output/'compile.log').read_text());return result.returncode
+    receipt.update(binarySHA256=sha(mac/'ClockMotion'),infoSHA256=sha(info))
+    if args.compile_only:
+        receipt.update(inputsUnchanged=all(sha(source_root/name)==digest for name,digest in inputs.items()),nativeExecuted=False)
+        (output/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
+        print(json.dumps({k:receipt[k] for k in ['source','driver','mode','compilerExit','inputsCommitted','inputsUnchanged','compileOnly','nativeExecuted']}));return 0
+    # Recheck the actual host before the first executable mutation/launch.
+    actual_sdk=subprocess.check_output(['xcrun','--sdk','macosx','--show-sdk-version'],text=True).strip()
+    assert runtime_allowed(os.environ,platform.system(),platform.machine(),int(platform.mac_ver()[0].split('.')[0]),actual_sdk)
+    subprocess.run(['codesign','--force','--sign','-',str(app)],check=True,capture_output=True)
+    verification=subprocess.run(['codesign','--verify','--strict','--verbose=2',str(app)],capture_output=True,text=True)
+    if verification.returncode:raise RuntimeError(verification.stdout+verification.stderr)
+    signature=subprocess.run(['codesign','-d','--verbose=4',str(app)],capture_output=True,text=True,check=True)
+    capture=output/'capture'
+    env={**os.environ,'ALCOVE_MOTION_DRIVER':args.driver,'ALCOVE_MOTION_AXIS':args.axis,'ALCOVE_MOTION_MARKERS':'1',
+         'ALCOVE_MOTION_GEOMETRY':'off','ALCOVE_MOTION_OUTPUT':str(capture),'ALCOVE_CAPTURE_SDK':actual_sdk}
+    timed_out=False
+    with (output/'native.log').open('w') as log:
+        child=subprocess.Popen([str(mac/'ClockMotion')],env=env,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+        try:code=child.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            timed_out=True;child.terminate()
+            try:code=child.wait(timeout=10)
+            except subprocess.TimeoutExpired:child.kill();code=child.wait(timeout=10)
+    log=(output/'native.log').read_text(errors='replace');print(log)
+    motion=json.loads((capture/'motion.json').read_text()) if (capture/'motion.json').is_file() else {}
+    passes=len(re.findall(r'^PASS:',log,re.M));failures=re.findall(r'^FAIL:.*$',log,re.M)
+    unchanged=all(sha(source_root/name)==digest for name,digest in inputs.items())
+    images_valid=validate_images(capture,motion)
+    provenance=(committed and unchanged and images_valid and motion.get('mode')==args.axis and motion.get('driver')==args.driver and
+                motion.get('ownedProcessID')==child.pid and motion.get('contentScope')=='currentProcess')
+    classification=classify_measurement(code,timed_out,passes,failures,motion,provenance)
+    receipt.update(nativeExecuted=True,nativePID=child.pid,nativeExit=code,nativeReaped=True,timedOut=timed_out,
+        inputsUnchanged=unchanged,imagesAuthenticated=images_valid,checks=passes+len(failures),passes=passes,failures=failures,
+        classification=classification,allPixelChecksPassed=classification=='aligned',productionQualified=False,
+        binarySHA256=sha(mac/'ClockMotion'),infoSHA256=sha(info),signatureVerificationExit=verification.returncode,
+        signatureInfo=signature.stdout+signature.stderr,images=motion.get('images',[]),runtime=dict(system=platform.system(),
+        machine=platform.machine(),version=platform.mac_ver()[0],sdk=actual_sdk,xcode=xcode))
+    (output/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
+    print('SIDEBAR_DISPLAY_CLOCK',json.dumps({k:receipt[k] for k in ['driver','mode','classification','checks','passes','nativeExit','productionQualified']}))
+    return 2 if classification=='invalid' else 0
+
+
+if __name__=='__main__':sys.exit(main())

@@ -89,15 +89,16 @@ import WebKit
             borrowedWindow.contentView = nil; borrowedWindow.close()
         }
         original!.contentView = reader; await settle()
+        let returningToolbar = original!.toolbar!
         guard await fullscreen(true, original!, transition) else { check(false, "Returning reader fullscreen entry completes"); return }
-        check(ownedToolbar.isVisible == false, "Returning a reader to its original window still uncovers fullscreen navigation")
+        check(!returningToolbar.isVisible, "Returning a reader to its original window still uncovers fullscreen navigation")
         guard await fullscreen(false, original!, transition) else { check(false, "Returning reader fullscreen exit completes"); return }
         original!.contentView = nil
         let next = window(); let nextTransition = FullscreenTransition(); next.delegate = nextTransition
         next.contentView = reader; await settle()
         guard await fullscreen(true, next, nextTransition) else { check(false, "Reattached window fullscreen entry completes"); return }
-        check(next.toolbar?.isVisible == false && ownedToolbar.isVisible,
-              "Moving a chrome reader reconciles only the new window's owned toolbar")
+        check(next.toolbar?.isVisible == false && original!.toolbar == nil,
+              "Moving a chrome reader releases its old toolbar and manages only its new window")
         original!.close(); original = nil; await settle()
         guard await fullscreen(false, next, nextTransition) else { check(false, "Reattached window fullscreen exit completes"); return }
         check(next.toolbar?.isVisible == true, "The reattached window restores normal toolbar visibility")

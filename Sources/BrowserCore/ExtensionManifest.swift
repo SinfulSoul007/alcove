@@ -63,6 +63,9 @@ public struct ExtensionManifest:Equatable,Sendable {
 
     /// Inspection only. Resource code is neither evaluated nor loaded by this reader.
     public static func parse(_ data:Data,readResource:(String)throws -> Data? = {_ in nil}) throws -> Self {
+        try parse(data, chromiumStoreReview: false, readResource: readResource)
+    }
+    static func parse(_ data: Data, chromiumStoreReview: Bool, readResource: (String) throws -> Data?) throws -> Self {
         let manifest = try ExtensionJSON.object(data,limit:1_048_576)
         func invalid(_ key:String) -> ExtensionValidationError { .invalidManifest(key) }
         func string(_ value:Any?,_ key:String,required:Bool = false) throws -> String? {
@@ -112,6 +115,7 @@ public struct ExtensionManifest:Equatable,Sendable {
         let name = try localized(string(manifest["name"],"name",required:true)!)
         guard !name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, name.count <= 75,
               !name.unicodeScalars.contains(where:CharacterSet.controlCharacters.contains) else { throw invalid("name must contain 1 to 75 visible characters") }
+        if chromiumStoreReview && !engineExtensionNameIsValid(name) { throw invalid("invalid extension name for Chromium review") }
         let summary = try string(manifest["description"],"description").map(localized)
         let versionName = try string(manifest["version_name"],"version_name").map(localized)
         let incognito = try string(manifest["incognito"],"incognito") ?? "spanning"
@@ -195,8 +199,12 @@ public struct ExtensionManifest:Equatable,Sendable {
         if let background = try object(manifest["background"],"background") {
             let worker = try resource(background["service_worker"],"service_worker"), page = try resource(background["page"],"background.page")
             let scripts = try strings(background["scripts"],"background.scripts")
-            guard [worker != nil,page != nil,!scripts.isEmpty].filter({$0}).count <= 1 else { throw invalid("ambiguous background declarations") }
-            for path in scripts { _ = try resource(path,"background.scripts") }
+            let paths = try scripts.compactMap { try resource($0,"background.scripts") }
+            // Chromium ignores background.scripts in MV3. Some cross-browser packages
+            // (including Privacy Badger) declare the exact same file for both engines.
+            let sharedWorker = chromiumStoreReview && manifestVersion == 3 && page == nil &&
+                paths.count == 1 && paths.first == worker
+            guard sharedWorker || [worker != nil,page != nil,!scripts.isEmpty].filter({$0}).count <= 1 else { throw invalid("ambiguous background declarations") }
             try bool(background["persistent"],"background.persistent")
             if let kind = try string(background["type"],"background.type"), !["module","classic"].contains(kind) { throw invalid("invalid background type") }
         }

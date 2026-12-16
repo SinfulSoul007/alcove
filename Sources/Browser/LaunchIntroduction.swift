@@ -52,7 +52,7 @@ struct LaunchIntroduction: View {
         }
         .buttonStyle(.plain)
         .keyboardShortcut(.defaultAction)
-        .accessibilityLabel("Skip opening animation")
+        .accessibilityLabel("Skip opening animation").accessibilityIdentifier("welcome-intro-skip")
     }
 
     private func continueToSetup() {
@@ -114,6 +114,11 @@ struct LaunchIntroduction: View {
             startPoint: CGPoint(x: center.x - width * 0.3, y: center.y + 32),
             endPoint: CGPoint(x: center.x + width * 0.3, y: center.y - 32)
         ), style: StrokeStyle(lineWidth: 5.2 * scale, lineCap: .round, lineJoin: .round))
+
+        var caption = context
+        caption.opacity = smoothProgress((elapsed - 2.10) / 0.55)
+        caption.draw(Text("A little room to explore.").font(.system(size: 13, weight: .medium))
+            .foregroundStyle(.white.opacity(0.65)), at: CGPoint(x: center.x, y: height * 0.73))
     }
 
     private static func smoothProgress(_ progress: Double) -> Double {

@@ -105,7 +105,10 @@ def main():
         return
     core = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'Sources/BrowserCore').glob('*.swift'))
     sources = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'Sources/Browser').glob('*.swift') if p.name != 'main.swift')
-    command(['xcrun', 'swiftc', *flags, '-emit-module', '-emit-library', '-enable-testing', '-module-name', 'BrowserCore', *core,
+    # Match the app's whole-module BrowserCore build while the native window
+    # checks retain ordinary per-file optimization.
+    core_flags = ['-whole-module-optimization'] if args.optimized else []
+    command(['xcrun', 'swiftc', *flags, *core_flags, '-emit-module', '-emit-library', '-enable-testing', '-module-name', 'BrowserCore', *core,
              '-o', str(OUT / 'libBrowserCore.dylib'), '-emit-module-path', str(OUT / 'BrowserCore.swiftmodule')])
     native = ['xcrun', 'swiftc', *flags, '-parse-as-library', '-warnings-as-errors', '-I', str(OUT), *sources,
               'scripts/WebsiteFullscreenChecks.swift', 'scripts/WebsiteFullscreenContextChecks.swift',
@@ -119,7 +122,8 @@ def main():
         command([*native, '-typecheck'])
         return
     executable = OUT / 'website-fullscreen-checks'
-    command([*native, '-L', str(OUT), '-lBrowserCore', '-Xlinker', '-rpath', '-Xlinker', '@executable_path', '-o', str(executable)])
+    command([*native, '-L', str(OUT), '-lBrowserCore', '-Xlinker', '-rpath', '-Xlinker', '@executable_path', '-o', str(executable)],
+            timeout=900 if args.optimized else 300)
     for folder in ['ReaderAssets', 'WebsiteProtection']:
         source = ROOT / ('Sources/Browser' if folder == 'ReaderAssets' else 'Resources') / folder
         shutil.copytree(source, OUT / folder, dirs_exist_ok=True)

@@ -28,6 +28,7 @@ public struct Tab: Codable, Identifiable, Equatable, Sendable {
     public var favorite: Bool?
     public var homeURL: String?
     public var pinnedTitle: String?
+    public var originalPinnedTitle: String?
     public var customTitle: String?
     public var folder: String?
     public var lastAccessed: Date?

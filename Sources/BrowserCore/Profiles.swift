@@ -114,9 +114,15 @@ extension BrowserDocument {
             return ProfileLibrary(profileID: id, library: result)
         }
         // Favorites belong to a profile, even when it has no associated Space.
-        var favoriteOwners: [UUID: UUID] = [:]
-        let liveOwners = Dictionary(uniqueKeysWithValues: session.spaces.flatMap { space in space.tabs.map { ($0.id, space.effectiveProfileID) } })
-        let liveFavorites = Set(session.spaces.flatMap(\.tabs).filter { $0.favorite == true }.map(\.id))
+        var savedFavoriteIDs = Set<UUID>()
+        // The previous pass made live tab IDs unique. While normalizing we
+        // only replace rows in place, so these positions stay valid.
+        var mounted: [UUID: [(space: Int, tab: Int)]] = [:]
+        for (s, space) in session.spaces.enumerated() {
+            for t in space.tabs.indices where space.tabs[t].favorite == true {
+                mounted[space.effectiveProfileID, default: []].append((s, t))
+            }
+        }
         for index in (profileLibraries ?? []).indices {
             if let saved = profileLibraries![index].library.easels {
                 profileLibraries![index].library.easels = Easel.merged(saved, [])
@@ -132,25 +138,36 @@ extension BrowserDocument {
                 profileLibraries![index].library.deletedSpaces = DeletedSpace.uniqueSnapshots(snapshots.map { var record = $0; record.space.profileID = owner; return record })
             }
             var favorites = profileLibraries![index].library.favoriteTabs ?? []
-            let live = session.spaces.filter { $0.effectiveProfileID == owner }.flatMap(\.tabs).filter { $0.favorite == true }
-            for tab in live {
-                if let existing = favorites.firstIndex(where: { $0.id == tab.id }) { favorites[existing] = tab }
+            var savedPositions: [UUID: Int] = [:]
+            for (position, tab) in favorites.enumerated() where savedPositions[tab.id] == nil {
+                savedPositions[tab.id] = position
+            }
+            var locations: [UUID: (space: Int, tab: Int)] = [:]
+            for location in mounted[owner] ?? [] {
+                let tab = session.spaces[location.space].tabs[location.tab]
+                locations[tab.id] = location
+                if let existing = savedPositions[tab.id] { favorites[existing] = tab }
                 else { favorites.append(tab) }
             }
             var normalized: [Tab] = []
+            var positions: [UUID: Int] = [:]
             for var tab in favorites {
-                if normalized.contains(tab) { continue }
-                if favoriteOwners[tab.id] != nil || liveOwners[tab.id].map({ $0 != owner || !liveFavorites.contains(tab.id) }) == true { tab.id = UUID() }
+                if let previous = positions[tab.id], normalized[previous] == tab { continue }
+                if savedFavoriteIDs.contains(tab.id) || (tabIDs.contains(tab.id) && locations[tab.id] == nil) {
+                    tab.id = UUID()
+                }
                 tab.favorite = true; tab.pinned = true; tab.folder = nil
                 tab.homeURL = tab.homeURL ?? tab.url; tab.pinnedTitle = tab.pinnedTitle ?? tab.title
-                favoriteOwners[tab.id] = owner; normalized.append(tab)
-                for s in session.spaces.indices where session.spaces[s].effectiveProfileID == owner {
-                    if let t = session.spaces[s].tabs.firstIndex(where: { $0.id == tab.id }) { session.spaces[s].tabs[t] = tab }
+                savedFavoriteIDs.insert(tab.id)
+                positions[tab.id] = normalized.count
+                normalized.append(tab)
+                if let location = locations[tab.id] {
+                    session.spaces[location.space].tabs[location.tab] = tab
                 }
             }
             profileLibraries![index].library.favoriteTabs = normalized
         }
-        var occupied = Set(session.spaces.flatMap(\.tabs).map(\.id)).union(favoriteOwners.keys)
+        var occupied = tabIDs.union(savedFavoriteIDs)
         for index in (profileLibraries ?? []).indices {
             let owner = profileLibraries![index].profileID
             var normalized: [QuickPage] = []; var originals: [QuickPage] = []
@@ -159,7 +176,7 @@ extension BrowserDocument {
                 originals.append(original); var page = original
                 if !occupied.insert(page.id).inserted { page.tab.id = UUID(); occupied.insert(page.id) }
                 page.tab.pinned = false; page.tab.favorite = nil; page.tab.folder = nil
-                page.tab.homeURL = nil; page.tab.pinnedTitle = nil
+                page.tab.homeURL = nil; page.tab.pinnedTitle = nil; page.tab.originalPinnedTitle = nil
                 if !session.spaces.contains(where: { $0.id == page.intendedSpaceID && $0.effectiveProfileID == owner }) { page.intendedSpaceID = nil }
                 normalized.append(page)
             }

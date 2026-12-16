@@ -32,7 +32,9 @@ test -s "$stage/dmg/READ ME FIRST.txt"
 for medium in zip dmg; do
     app="$stage/$medium/Alcove.app"
     codesign --verify --deep --strict --all-architectures "$app"
-    lipo "$app/Contents/MacOS/Alcove" -verify_arch arm64 x86_64
+    for arch in arm64 x86_64; do
+        lipo "$app/Contents/MacOS/Alcove" -verify_arch "$arch"
+    done
     cmp scripts/Info.plist "$app/Contents/Info.plist"
     python3 scripts/refresh-website-protection.py --verify "$app/Contents/Resources/WebsiteProtection"
     diff -qr Resources/WebsiteProtection "$app/Contents/Resources/WebsiteProtection"

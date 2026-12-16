@@ -9,8 +9,10 @@ struct EaselDraftRecovery: View {
     @State private var pendingDiscard: EaselDraftState?
     @State private var pendingRecovery: EaselDraftState?
     @State private var recoveryTitle = "Recovered Easel"
-    init(store: BrowserStore) {
+    private let sidebarInset: CGFloat
+    init(store: BrowserStore, sidebarInset: CGFloat = 0) {
         self.store = store; self.drafts = store.easelDrafts
+        self.sidebarInset = sidebarInset
     }
     var body: some View {
         let failures = drafts.failures(in: store)
@@ -61,7 +63,10 @@ struct EaselDraftRecovery: View {
                         Button("Keep Draft", role: .cancel) { pendingDiscard = nil }
                     } message: { Text("Saved canvas items stay in place. This removes only the unsaved draft shown above.") }
             } else if let message = store.message {
-                BrowserStatusBanner(store: store, message: message).shadow(radius: 10).padding(24)
+                BrowserStatusBanner(store: store, message: message)
+                    .frame(maxWidth: 480)
+                    .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
+                    .padding(18).padding(.leading, sidebarInset)
             }
         }.frame(maxWidth: .infinity)
             .alert("Recover your draft in a new Easel", isPresented: Binding(get: { pendingRecovery != nil }, set: { if !$0 { pendingRecovery = nil } })) {

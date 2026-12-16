@@ -108,6 +108,7 @@ import BrowserCore
         var privateKeys = 0
         let temporary = BrowserStore(isPrivate:true,dataRoot:privateRoot,keyProvider:{_ in privateKeys += 1; return key})
         let temporaryID = try temporary.createSpace(name:"Temporary")
+        try temporary.saveCurrentTheme(in: temporaryID, name: "Temporary colors")
         let removedPrivate = try temporary.deleteSpace(temporaryID)
         _ = try temporary.restoreDeletedSpace(removedPrivate,profileID:BrowserProfile.defaultID)
         check(privateKeys == 0 && temporary.vault == nil && !FileManager.default.fileExists(atPath:privateRoot.path), "Private Space lifecycle never requests a key or creates persistent files")
@@ -116,6 +117,9 @@ import BrowserCore
         let failureID = failed.space.id, failureName = failed.space.name, initialBytes = try Data(contentsOf:failed.sessionURL)
         let obstruction = root.appendingPathComponent("not-a-directory"); try Data().write(to:obstruction)
         failed.vault = MetadataStore(url:obstruction.appendingPathComponent("metadata.sealed"),key:key)
+        rejects("Theme save reports a write failure") { try failed.saveCurrentTheme(in: failureID, name: "Missing") }
+        check(failed.savedThemes.isEmpty, "A failed theme save never publishes an unsaved entry")
+        failed.savingEnabled = true
         rejects("Failed rename does not publish an unsaved name") { try failed.renameSpace(failureID,name:"Must not appear") }
         let afterFailedSave = try Data(contentsOf:failed.sessionURL)
         check(failed.space.name == failureName && afterFailedSave == initialBytes, "Failed Space persistence preserves live state and the original ciphertext")

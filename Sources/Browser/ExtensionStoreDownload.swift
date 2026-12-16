@@ -20,15 +20,43 @@ enum ExtensionStoreDownload {
         let (data,_) = try await ExtensionStoreTransfer.fetch(url:url,resource:resource,limit:limit)
         return data
     }}
+    /// Use the exact framework staged by the preview packager. An unrelated
+    /// stable Chrome release may support a newer extension manifest.
+    static func bundledChromiumVersion(in frameworks: URL? = Bundle.main.privateFrameworksURL) throws -> String {
+        guard let infoURL = frameworks?.appendingPathComponent("Chromium Framework.framework/Resources/Info.plist"),
+              let data = try? Data(contentsOf: infoURL),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              info["CFBundlePackageType"] as? String == "FMWK",
+              info["CFBundleExecutable"] as? String == "Chromium Framework",
+              let version = info["CFBundleShortVersionString"] as? String,
+              info["CFBundleVersion"] as? String == version else { throw ExtensionStoreError.invalidVersion }
+        return version
+    }
+    private static func archive(id:String,version:String,transport:Transport) async throws -> Data {
+        try Task.checkCancellation()
+        let address = try ExtensionStoreCatalog.downloadURL(id:id,version:version)
+        let archive = try await transport(address,.package,ExtensionPackageLimits.default.inputBytes)
+        try Task.checkCancellation()
+        return archive
+    }
+    static func fetchNative(listing:ExtensionStoreLocation,stagingRoot:URL,chromiumVersion:String,
+                            transport:Transport = liveTransport) async throws -> ExtensionPackage.NativeStoreCRX {
+        guard EngineExtensionStoreListing.permitsPackage(listing) else { throw ExtensionStoreError.invalidLocation }
+        let bytes = try await archive(id: listing.id, version: chromiumVersion, transport: transport)
+        let preparation = Task.detached(priority: .userInitiated) {
+            try ExtensionPackage.NativeStoreCRX(data: bytes, listing: listing, stagingRoot: stagingRoot)
+        }
+        let package = try await withTaskCancellationHandler(operation: { try await preparation.value }, onCancel: { preparation.cancel() })
+        try Task.checkCancellation()
+        return package
+    }
     static func fetch(id:String,stagingRoot:URL,platform:ExtensionStorePlatform = .current,transport:Transport = liveTransport) async throws -> PreparedExtensionPackage {
         guard BrowserExtensionRecord.validExternalID(id) else {throw ExtensionStoreError.invalidLocation}
         try Task.checkCancellation()
         let metadata = try await transport(ExtensionStoreCatalog.versionURL(platform:platform),.metadata(platform),1_048_576)
         try Task.checkCancellation()
         let version = try ExtensionStoreCatalog.selectionVersion(from:metadata,platform:platform)
-        let address = try ExtensionStoreCatalog.downloadURL(id:id,version:version)
-        let archive = try await transport(address,.package,ExtensionPackageLimits.default.inputBytes)
-        try Task.checkCancellation()
+        let archive = try await archive(id: id, version: version, transport: transport)
         let preparation = Task.detached(priority:.userInitiated) {try ExtensionPackage.prepareWebStoreArchive(archive,expectedID:id,stagingRoot:stagingRoot)}
         let package = try await withTaskCancellationHandler(operation:{try await preparation.value},onCancel:{preparation.cancel()})
         try Task.checkCancellation();return package
@@ -92,11 +120,11 @@ final class ExtensionStoreTransfer:NSObject,URLSessionDataDelegate,@unchecked Se
         guard allowed,let url = request.url else {completionHandler(nil);finish(.failure(ExtensionDownloadError.untrustedResponse));return}
         completionHandler(self.request(url))
     }
-    func urlSession(_ session:URLSession,didReceive challenge:URLAuthenticationChallenge,completionHandler:@escaping(URLSession.AuthChallengeDisposition,URLCredential?)->Void) {
-        completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge,nil)
+    func urlSession(_ session:URLSession,didReceive challenge:URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition,URLCredential?) {
+        (challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge,nil)
     }
-    func urlSession(_ session:URLSession,task:URLSessionTask,didReceive challenge:URLAuthenticationChallenge,completionHandler:@escaping(URLSession.AuthChallengeDisposition,URLCredential?)->Void) {
-        completionHandler(challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge,nil)
+    func urlSession(_ session:URLSession,task:URLSessionTask,didReceive challenge:URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition,URLCredential?) {
+        (challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge,nil)
     }
     func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive response:URLResponse,completionHandler:@escaping(URLSession.ResponseDisposition)->Void) {
         do {

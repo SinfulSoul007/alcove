@@ -69,6 +69,13 @@ extension BrowserStore {
         page.observations = [web.observe(\.url) { _, _ in changed() }, web.observe(\.isLoading) { _, _ in changed() },
                              web.observe(\.estimatedProgress) { _, _ in changed() },
                              web.observe(\.canGoBack) { _, _ in changed() }, web.observe(\.canGoForward) { _, _ in changed() },
+                             web.observe(\.underPageBackgroundColor, options: [.new]) { [weak self, weak web, weak page] _, _ in
+                                 Task { @MainActor in
+                                     guard let self, let web, let page, !self.isShuttingDown,
+                                           self.peekState(for: web) === page else { return }
+                                     web.needsDisplay = true
+                                 }
+                             },
                              web.observe(\.cameraCaptureState) { _, _ in changed() }, web.observe(\.microphoneCaptureState) { _, _ in changed() }]
         BoostRuntime.install(on: web)
     }
@@ -157,7 +164,9 @@ extension BrowserStore {
         try performPeekPromotion(preparePeekPromotion(in: context, to: destination), allowProfileChange: allowProfileChange)
     }
     func loadSiteIcon(_ web: WKWebView) {
-        guard let id = views.first(where: { $0.value === web })?.key, let url = web.url, ["http", "https"].contains(url.scheme ?? "") else { return }
+        guard !isShuttingDown, appearance.showFavicons,
+              let id = views.first(where: { $0.value === web })?.key, let url = web.url, ["http", "https"].contains(url.scheme ?? "") else { return }
+        let document = documentIdentity(for: web)
         // Rasterize within WebKit's process, using only same-origin icon URLs.
         // The result is bounded PNG data and stays in this window's memory.
         web.callAsyncJavaScript("""
@@ -180,7 +189,8 @@ extension BrowserStore {
                 return canvas.toDataURL('image/png');
             } catch (_) { return null; }
             """, arguments: [:], in: nil, in: .defaultClient) { [weak self, weak web] result in
-                guard let self, let web, web.url == url, self.views[id] === web,
+                guard let self, let web, !self.isShuttingDown, self.appearance.showFavicons,
+                      self.views[id] === web, web.url == url, self.documentIdentity(for: web) === document,
                       case .success(let value) = result, let dataURL = value as? String, dataURL.count < 32768,
                       dataURL.hasPrefix("data:image/png;base64,"), let data = Data(base64Encoded: String(dataURL.dropFirst(22))), let image = NSImage(data: data) else { return }
                 self.siteIcons[id] = image
@@ -197,10 +207,11 @@ struct PeekPanel: View {
                 Spacer()
                 Text(store.primaryPeekView?.url?.host ?? "Loading…").font(.system(size: 12, weight: .medium)).lineLimit(1)
                 Spacer()
+                ConnectionInformationControl(store: store, web: store.primaryPeekView)
                 ReaderControl(store: store, web: store.primaryPeekView)
                 Button(store.peekOpenTitle(in: .primary)) { store.expandPeek(in: .primary) }
             }.buttonStyle(.plain).padding(14).background(.regularMaterial)
-            if let web = store.primaryPeekView { WebPane(webView: web,store:store) }
+            if let web = store.primaryPeekView { WebPane(webView: web,store:store,expectedPeekContext:.primary) }
         }.background(.background).clipShape(RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(0.12))).shadow(color: .black.opacity(0.4), radius: 35, y: 15)
     }
 }

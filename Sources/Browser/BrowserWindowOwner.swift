@@ -96,6 +96,9 @@ enum BrowserWindowOwnerError: LocalizedError {
         guard !isClosed,!store.isPrivate,!store.isShuttingDown else {throw BrowserWindowOwnerError.closed}
         let token = UUID();auxiliaryLeases.insert(token);return token
     }
+    func isHoldingAuxiliaryLease(_ token: UUID) -> Bool {
+        !isClosed && auxiliaryLeases.contains(token)
+    }
     func release(_ token: UUID) {
         guard !isClosed else { return }
         var removed = primaryLeases.remove(token) != nil

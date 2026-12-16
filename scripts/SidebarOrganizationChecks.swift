@@ -26,6 +26,122 @@ import BrowserCore
         }
         throw CocoaError(.coderReadCorrupt)
     }
+    @MainActor private static func checkMarkdownImport(_ application: OwnedSidebarApplication,
+                                                       check: (Bool, String) -> Void) throws {
+        let mail = "https://mail.invalid/inbox", shared = "https://shared.invalid/notes"
+        let work = "https://work.invalid/projects", home = "https://home.invalid/photos"
+        let later = "https://later.invalid/calendar", guide = "https://reference.invalid/guide"
+        let markdown = """
+        # Studio
+        ## Favorites
+        - \(mail)
+        - \(shared)
+        - \(work)
+        - \(later)
+        ## Other
+        ### Reference
+        - [Guide](<\(guide)>)
+        - [Second copy](<\(guide)>)
+
+        # Weekend
+        ## Favorites
+        - \(mail)
+        - \(shared)
+        - \(home)
+        - \(later)
+        """
+        let imported = try SidebarMarkdownImport(data: Data(markdown.utf8))
+        let window = OwnedSidebarWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+                                        styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let delegate = AppDelegate(), previousWindow = application.fixtureWindow, previousMenu = NSApp.mainMenu
+        application.fixtureWindow = window
+        defer { application.fixtureWindow = previousWindow; delegate.windows = [:]; NSApp.mainMenu = previousMenu }
+        delegate.buildMenu()
+        let file = NSApp.mainMenu?.items.first(where: { $0.title == "File" })?.submenu
+        let action = file?.items.first(where: { $0.action == #selector(AppDelegate.importSidebarMarkdown) })
+        for promote in [false, true] {
+            let mode = promote ? "shared Favorites" : "per-Space pins"
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Alcove.Markdown.\(UUID())")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let key = SymmetricKey(size: .bits256)
+            let store = BrowserStore(dataRoot: directory, keyProvider: { _ in key })
+            defer { store.shutdown() }
+            store.finishOnboarding()
+            delegate.windows[window] = store
+            let destination = store.activeProfileID
+            var existing = BrowserCore.Tab(title: "My mail", url: mail, pinned: true)
+            existing.favorite = true; existing.homeURL = mail; existing.pinnedTitle = existing.title
+            store.library.favoriteTabs = [existing]
+            store.library.bookmark(title: "My saved guide", url: guide)
+            let originalGuide = store.library.bookmarks.first
+            // Simulate changing profiles while the document is read.
+            let other = try store.createProfile(name: "Unrelated")
+            store.library.bookmark(title: "Unrelated page", url: "https://unrelated.invalid/")
+            let otherBookmarks = store.library.bookmarks, original = store.session
+            check(action.map(delegate.validateMenuItem) == true, "File offers Markdown import in a writable window (\(mode))")
+            let ids = try store.importSidebarMarkdown(imported, into: destination, useSharedFavorites: promote)
+            let spaces = Array(store.session.spaces.dropFirst(original.spaces.count))
+            check(ids.count == 2 && Set(ids).count == 2 && spaces.map(\.id) == ids && spaces.map(\.name) == ["Studio", "Weekend"],
+                  "Markdown creates a new Space per heading in document order (\(mode))")
+            check(store.activeProfileID == other && store.session.selectedSpace == original.selectedSpace &&
+                  Array(store.session.spaces.prefix(original.spaces.count)) == original.spaces &&
+                  store.library.bookmarks == otherBookmarks && store.favorites.isEmpty && store.views.isEmpty,
+                  "Markdown preserves the active profile, original Spaces and pages without navigating (\(mode))")
+            guard spaces.count == 2 else { continue }
+            let tabs = spaces.flatMap(\.tabs)
+            check(spaces.allSatisfy { space in
+                space.effectiveProfileID == destination && space.tabs.first?.url == "" &&
+                    space.tabs.first?.pinned == false && space.selected == space.tabs.first?.id &&
+                    space.tabs.dropFirst().allSatisfy { $0.pinned && $0.favorite != true && $0.homeURL == $0.url && $0.pinnedTitle != nil }
+            }, "Each imported Space keeps a selected blank and saved pins in the chosen profile (\(mode))")
+            let prefix = promote ? [] : [mail, shared]
+            let studio = spaces[0], weekend = spaces[1]
+            let studioPins = studio.tabs.filter(\.pinned), weekendPins = weekend.tabs.filter(\.pinned)
+            check(studioPins.filter { $0.folder == "Favorites" }.map(\.url) == prefix + [work, later] &&
+                  weekendPins.filter { $0.folder == "Favorites" }.map(\.url) == prefix + [home, later] &&
+                  studioPins.count == prefix.count + 4 && weekendPins.count == prefix.count + 2,
+                  "Only an opted-in leading run moves out of each Favorites folder (\(mode))")
+            let nested = studioPins.filter { $0.folder == "Reference" }
+            check(studio.folderNames == ["Favorites", "Other", "Reference"] && studio.folderParents?["Reference"] == "Other" &&
+                  nested.map(\.url) == [guide, guide] && nested.map(\.sidebarTitle) == ["Guide", "Second copy"],
+                  "Repeated links keep distinct titles under their nested Markdown heading (\(mode))")
+            let shelf = store.favorites(for: destination)
+            check(shelf.first == existing && shelf.map(\.url) == (promote ? [mail, shared] : [mail]) &&
+                  shelf.allSatisfy { $0.favorite == true && $0.pinned && $0.homeURL == $0.url && $0.folder == nil },
+                  "An existing Favorite keeps its identity and the common prefix is promoted at most once (\(mode))")
+            let newIDs = Set(tabs.map(\.id))
+            check(newIDs.count == tabs.count && newIDs.isDisjoint(with: shelf.map(\.id)) &&
+                  newIDs.isDisjoint(with: original.spaces.flatMap(\.tabs).map(\.id)),
+                  "Every Markdown pin and blank has a distinct fresh identity (\(mode))")
+            let bookmarks = store.library(for: destination).bookmarks
+            check(bookmarks.count == 6 && Set(bookmarks.map(\.url)) == Set([mail, shared, work, home, later, guide]) &&
+                  bookmarks.first(where: { $0.url == guide }) == originalGuide,
+                  "The flat library keeps one record per address and the original saved title (\(mode))")
+            let bytes = try Data(contentsOf: store.sessionURL)
+            store.savingEnabled = false
+            let rejected = (try? store.importSidebarMarkdown(imported, into: destination, useSharedFavorites: promote)) == nil
+            let after = try Data(contentsOf: store.sessionURL)
+            check(action.map(delegate.validateMenuItem) == false && rejected && bytes == after &&
+                  store.session.spaces == original.spaces + spaces,
+                  "A locked store rejects Markdown import without changing memory or the encrypted file (\(mode))")
+            store.shutdown()
+            let reopened = BrowserStore(dataRoot: directory, keyProvider: { _ in key })
+            defer { reopened.shutdown() }
+            check(reopened.savingEnabled && reopened.session.spaces == original.spaces + spaces && reopened.activeProfileID == other &&
+                  reopened.favorites(for: destination) == shelf && reopened.library(for: destination).bookmarks == bookmarks &&
+                  reopened.library(for: other).bookmarks == otherBookmarks && reopened.views.isEmpty,
+                  "Encrypted relaunch restores the committed Markdown collection and unrelated profile (\(mode))")
+        }
+        let privateStore = BrowserStore(isPrivate: true)
+        defer { privateStore.shutdown() }
+        delegate.windows[window] = privateStore
+        let original = privateStore.session
+        let rejected = (try? privateStore.importSidebarMarkdown(imported, into: privateStore.activeProfileID, useSharedFavorites: true)) == nil
+        check(action.map(delegate.validateMenuItem) == false && rejected && privateStore.session == original &&
+              privateStore.favorites.isEmpty && privateStore.library.bookmarks.isEmpty && privateStore.views.isEmpty,
+              "Private windows disable and reject Markdown import without retaining any links")
+    }
     @MainActor static func main() async throws {
         let application = OwnedSidebarApplication.shared as! OwnedSidebarApplication
         application.setActivationPolicy(.prohibited);setbuf(stdout,nil)
@@ -177,6 +293,8 @@ import BrowserCore
             check(action.map(delegate.validateMenuItem) == false && (try? privateStore.importBookmarkHTML(imported, into: BrowserProfile.defaultID)) == nil,
                   "Private windows keep the bookmark import command disabled")
         } catch { check(false, "Bookmark HTML import fixture: \(error)") }
+        do { try checkMarkdownImport(application, check: check) }
+        catch { check(false, "Markdown import fixture: \(error)") }
         inWindow { store, _, _ in
             do {
                 let originalSpace = store.space.id

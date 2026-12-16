@@ -1,6 +1,6 @@
 # Alcove
 
-A native, open-source WebKit browser for Mac, inspired by Arc’s sidebar, Spaces and focused browsing workflow. Independent project; no Arc code, trademarks or assets are included.
+A native, open-source browser for Mac, inspired by Arc’s sidebar, Spaces and focused browsing workflow. The public preview uses system WebKit; a separate Chromium app is being developed. Independent project; no Arc code, trademarks or assets are included.
 
 **Status: experimental, unsigned preview.** Useful for testing, not yet recommended as your primary browser. No account or subscription is required. macOS 14 or newer; Apple Silicon and Intel.
 
@@ -16,6 +16,36 @@ Open the DMG and drag **Alcove.app** to Applications, or unzip it and move the a
 
 The preview also includes Reader, bookmark HTML export, native Easels with drawings/live webpages, and noninteractive automatic Keychain startup. Both optimized architectures and the universal installers are verified. It uses system WebKit; full uBlock Origin remains unsupported and the separate experimental engine is not included. Metadata format remains **11**. Full Arc parity, broader extension/site compatibility, accessibility, visual polish and hardware performance remain ongoing work.
 
+## Developing source
+
+### Try the current branch
+
+- **Browse with the sidebar hidden.** Press ⌘S to move navigation into the title bar. Click the site name or press ⌘L to edit the address. Move the pointer to the left edge to peek at your tabs, then choose **Pin Sidebar** to keep them open. The same button hides the docked sidebar.
+- **Start in your Space.** Empty tabs use the Space theme and open the same command bar as ⌘L. In small split panes the search button takes priority over the decoration.
+- **Keep your active Space in sight.** When the row of Space icons overflows, reopening a window or narrowing the sidebar scrolls just enough to show the active icon. You can still scroll along the row to look for another Space.
+- **Preview a Space before switching.** Swipe sideways with two fingers over the tab list. The Space heading shows where you’re going. Release when the arrow fills, or slide back until it’s hollow to stay put. With Reduce Motion on, the heading changes while the shelves stay still.
+- **Organize pinned pages.** Use the folder button beside Pinned, then drag a tab into the new folder. The dialog checks for a valid, unique name in the current Space as you type.
+- **Bring your Spaces from Arc.** In a regular Alcove window choose **File → Import Spaces from Markdown…**, select [Arc’s Markdown export](https://resources.arc.net/hc/en-us/articles/25583851606039-How-Do-I-Export-My-Data-from-Arc), and review the destination profile, Space names and link counts before importing.
+- **Follow a tab in a crowded sidebar.** Selecting a tab scrolls its section into view. If the tab is in a collapsed folder, the visible folder stays closed and shows the selection. Scroll away to browse other tabs, then choose the arrow to return. Unloaded sites use local initials. Turning off **Show website icons** skips Alcove’s WebKit icon requests.
+- **Resize while a page is loading.** Drag the right edge of the pinned sidebar. If a loading WebKit page is busy, a thin guide tracks your pointer while the page stays at its last complete size. Release to save the width or press Escape during the drag to cancel. The guide clears when the loading panes respond or after two seconds.
+- **Download a verified update** from Alcove Updates. When a newer release has an authenticated offer, choose **Download & Verify…** and pick a new filename after the checks finish. Alcove keeps existing files and leaves installation to you. Automatic checks only fetch release information.
+- **Copy the focused page address** with ⇧⌘C, the link button in the sidebar or **Copy Current URL** in the command bar. In Chromium, a pending navigation keeps the previous committed page’s address available until the new page commits.
+- **Customize a Space** from its ••• menu. Choose a preset or edit the colors, turn on a gradient and use the arrow picker to set its direction. The preview follows the selected direction. The sidebar adjusts hint and section text for contrast over the gradient and grain.
+- **Reuse your colors** with **Customize → Save Theme…**. Choose a saved swatch in another Space or use its **••• → Theme** menu. Each Space keeps a copy, including the gradient direction, accent, intensity and grain. Rename or remove a saved theme from its **•••** menu without changing those copies. Up to 24 designs are shared across normal windows. **Save for Session…** in a private window keeps designs only in that window.
+- **Check for updates privately.** Changing channels or checking for a release in a private window leaves regular downloads and their Save dialogs alone. Daily checks run only in regular windows.
+- **Find extensions** in **Extensions → Discover** in a normal profile. Choose **Add to Alcove…** on a suggestion to download the package for review, or **View Listing** to read its store page. Check the profile and permissions before approving. For other extensions, choose **Search Store** or paste a listing link or 32-letter ID. **Manage** opens the installed copy in the current profile. You can also paste a URL or ID into **Installed**. Compatibility varies by extension.
+- **After installation**, the extension manager opens the new entry in **Installed**. Choose **Show All** to see the full list. Alcove selects by ID so extensions with identical names stay separate.
+- **Open a store listing in Chromium.** Choose **View in Alcove…** to review a new extension or open the installed copy in your current profile. After a toolbar install, Alcove checks the profile again before reporting whether the extension is enabled, turned off or blocked by policy.
+- **Original uBlock Origin** has a separate installer in the Chromium development app. In **Discover**, select **Privacy** or search for `ublock`. Use **Download & Review…** for the pinned release from gorhill. If Chromium reports the matching installation directory in this profile, **Manage** opens that copy. Original uBlock updates are manual. Live filtering still needs verification in the compiled Alcove engine. **uBlock Origin Lite** is a separate Chrome Web Store extension.
+
+These changes are under development. For the contents of the 0.24.0 download, see [Features](#features).
+
+### Engine and distribution status
+
+The Chromium target builds a separate **Alcove Chromium Preview.app** with Alcove’s native interface, separate metadata and engine directories, Chrome extension installation, native navigation/Find/zoom/Print/Save/PDF, tab audio, bookmarks, selected local files, Reader, Easel captures, inline extension side panels, Developer Tools, download controls, device selection, address/card-save prompts and casting controls. Available extensions offer native user-script controls and Options pages; existing file/private grants can be removed with registry confirmation. Settings and welcome offer default-browser setup. The original-uBlock installer reviews the official hash-pinned package; private windows have an explicit, separately scoped setup path, including before their first website. Actual normal/private filtering inside Alcove remains unqualified. Product-specific update feeds keep it separate from WebKit. The optimized source builds cleanly; native-engine startup, actual extension behavior, signing and installed distribution still need qualification. **The DMG above does not contain this development target.** See the [hosted engine build checkpoint](docs/research/2026-12-07-hosted-engine-build.md), the [engine identity, pane-focus and archive-preservation checkpoint](docs/research/2026-12-07-engine-identity-and-pane-focus.md), the [earlier native-controls and sidebar checkpoint](docs/research/2026-12-07-extension-access-and-sidebar-insets.md), [private-uBlock checkpoint](docs/research/2026-12-07-private-chromium-extensions.md) and [build instructions](docs/research/2026-12-05-chromium-delivery.md).
+
+The development branch adds opt-in, on-device pinned-title cleanup with undo in tab and Favorite menus. It is off by default and requires an available Apple Intelligence model on macOS 26 or newer; the browser still targets macOS 14. This is **not included in the 0.24.0 download above**. Native control checks pass, while integration, supported-device model output and release checks remain open. See the [source checkpoint](docs/research/2026-12-05-local-title-ui-checkpoint.md).
+
 ## First launch
 
 Alcove opens with its own skippable greeting, followed by theme and browsing preferences. Existing sessions and private windows skip setup. Reduce Motion and disabled interface animations bypass the opening animation; the welcome tour can be replayed.
@@ -26,13 +56,15 @@ This is an unedited capture of the final downloaded app on macOS 15. The [openin
 
 ## Features
 
+These describe the downloadable WebKit preview. Chromium’s implemented source and remaining qualification are tracked in the development checkpoint above.
+
 - Compact, resizable Arc-style sidebar with Favorites tiles, pinned tabs/folders, Today and named Spaces.
 - Twelve per-Space themes, custom gradients and accent colors, color intensity, grain, Space icons, and a live appearance preview.
 - Tab density, text size, corner rounding, responsive Favorite columns, icon/close-button visibility and reduced-motion support.
 - A bottom Space dock and delayed collapsed-sidebar edge reveal. Alcove reuses tab and folder lists during a resize and saves sidebar width on release.
 - Themed Spaces overview, rename/icons/reordering, and encrypted Recently Deleted/Undo recovery.
 - Automatic startup avoids interactive Keychain authorization; explicit **Unlock Local Data** handles denied access while private browsing remains available.
-- Original skippable opening animation before first-launch setup, plus a replayable welcome tour. Existing sessions and private windows skip setup.
+- The first-launch welcome animation is skippable and respects Reduce Motion. Choose a theme, then name your Space and pick an icon. **Start browsing** saves the final form, including tab density and your update preference. Clearing the name keeps the existing one. **Skip setup** leaves the final form unsaved. Replay the tour from Appearance. Existing sessions and private windows skip setup.
 - Experimental native extension manager for reviewed Chrome Web Store packages, CRX3, ZIPs and folders. Native APIs require macOS 15.4+; compatibility varies. Full uBlock Origin is unsupported.
 - Native Easels with notes, images, drawings and PNG/standalone HTML export. Live capture cards explicitly Play a profile-owned webpage, then Stop to retain the offline preview; private captures remain in memory.
 - GitHub update checks with stable and preview channels, optional daily checks, publisher-signed update offers and a local verifier for downloaded installers. Installation is manual.
@@ -155,13 +187,27 @@ The earlier sidebar checkpoint has [historical verification notes](docs/releases
 
 Use **File → Export Bookmarks HTML…** for the selected normal profile. It includes Favorites, pinned Space folders and remaining bookmarks, using saved pin addresses. Today and history are excluded. Choose the destination in the save dialog; the resulting HTML is readable outside Alcove's metadata encryption. This feature is included in the public 0.21 preview. See its [verification and remaining checks](docs/bookmark-export-verification.md).
 
+### Import Spaces from Markdown (development branch)
+
+Alcove treats each `#` heading as a new Space and deeper headings as folders. Existing Spaces keep their names and tabs. Imports with matching names get a numbered suffix. The new Spaces open on blank tabs, with the imported links pinned and added to bookmarks. Your active Space stays selected.
+
+Use one HTTP or HTTPS address per line, optionally with a bullet, or a Markdown link like `[Reading](https://example.org/)`. You can also save the output of **Copy All Links as Markdown** to a file. Without headings, the links go into a new **Imported Links** Space. The importer reads UTF-8 files up to 8 MiB with up to 10,000 links. It skips links with embedded credentials and does not render Markdown or visit the sites.
+
+A Favorites section can also contain ordinary links. Alcove keeps the section as a folder in each Space by default. If every Space starts with the same bare addresses under **Favorites**, you can move those matching links into the profile’s shared Favorites row once. Existing Favorites and bookmark titles are preserved. The file contains links, so browsing state, sign-ins and extensions stay behind.
+
 ## Build from source
 
 The 0.9 preview upgrades metadata to format 5 for extension identities and permissions. Public 0.8 downloads use format 4 and cannot read format 5. Keep a backup and quit Alcove before replacing its bundle. This source also adds a skippable opening greeting before setup; turning interface animations off or using Reduce Motion bypasses it.
 
 Alcove 0.10 introduced encrypted metadata format 6 to save window layouts and selections. Alcove 0.11 advances to format 7 to preserve nested folders, and 0.12 uses format 8 for saved split groups. Existing tabs, folders and window layouts carry forward. Quit Alcove and keep a backup before installing the new preview. Earlier versions refuse newer metadata and preserve the saved file.
 
-The extension manager is available from **Alcove → Extensions…**, Settings, the command bar, the sidebar and Quick Browse. Choose **Browse Chrome Web Store** to search the official storefront. Open an extension listing and select **Review Extension** in Alcove’s toolbar. You can also review a store link or ID, extension folder, ZIP or CRX3. Reviews show the code version, source, supported API/site access and unavailable capabilities. Enable/disable, permission editing, options, explicit package updates and removal use the selected profile. Private windows cannot edit the catalog or grants. Their explicit reload controls can attach an already-open approved profile or detach its extensions after consent; private access is off by default and only spanning extensions can be approved for it. Permission and installation changes remain bound to their initiating browser window and reviewed profile.
+Open **Alcove → Extensions…** from a normal window. Settings, the command bar, the sidebar and Quick Browse also open the manager. In the WebKit development app, select a profile and choose a section.
+
+- **Discover** filters local suggestions as you type. Press Return or choose **Search Store** to send a search to the Chrome Web Store. Choose **Browse Store** with an empty field to open its homepage. **Add to Alcove…** starts a permission review directly from a suggestion or a pasted listing. Cancelling preserves your search and category.
+- **Installed** lets you search this profile, enable or disable an extension, edit permissions, open options, check for updates or remove it. **Manage** on a suggestion takes you to its installed copy.
+- **Add Manually** accepts a store link or ID, extension folder, ZIP or CRX3. The review shows the version, source, supported permissions and unavailable capabilities.
+
+Private windows cannot edit installations or permissions. Reload controls can attach an already-open approved profile or detach its extensions after consent. Private access is off by default and only spanning extensions can be approved for it. Permission and installation changes stay bound to their initiating browser window and reviewed profile.
 
 Use **Update → Check for Store Update** to check a Chrome Web Store installation in the selected profile. A newer signed version opens a permission review. Approving a replacement keeps the existing enable state and carries forward saved exclusions.
 
@@ -216,7 +262,7 @@ This runs core/store/profile/window-lifecycle/real-website/appearance/update che
 
 Broader website/login/media/download compatibility testing, accessibility and keyboard polish, full site-permission management, password-manager integration, independent security review, performance and energy benchmarks, expanded phishing/malware coverage, bookmark portability, Reader compatibility and broader Chrome extension and profile lifecycle testing remain. The public 0.23 preview includes Reader and bookmark export, with combined native/build/package and signed-update verification complete; their broader compatibility and desktop visual/accessibility QA remain open. Publisher-signed updates, bookmark HTML import, Downloads and Playing Tabs are implemented; their broader compatibility and native QA remain part of the release work.
 
-Arc-inspired next steps include more gesture/animation fidelity, automatic site-search discovery, broader Boosts/Easels compatibility and sharing, and media/Mini Player/PiP behavior. Quick Browse supplies the Little Arc-style external-link workflow. Favorites, drag organization and Shift-click Peek are implemented; full Arc parity is not claimed. Encrypted sync and assisted workflows remain unimplemented parts of the broader browser goal. No Safari-equivalent speed or complete-security claim is made.
+Arc-inspired next steps include more gesture/animation fidelity, automatic site-search discovery, broader Boosts/Easels compatibility and sharing, and media/Mini Player/PiP behavior. Quick Browse supplies the Little Arc-style external-link workflow. Favorites, drag organization and Shift-click Peek are implemented; full Arc parity is not claimed. Encrypted sync and the remaining assisted workflows are still part of the broader browser goal; the developing pinned-title component above is one source increment. No Safari-equivalent speed or complete-security claim is made.
 
 Optional tab suspension unloads idle background pages when a window has more than six live pages. It keeps their tabs and last addresses. Unsaved form entries and other in-memory state can be lost when an idle page unloads. The window can keep more than six live pages when playback, capture, or other activity prevents suspension. Optional archive preserves pinned tabs and each Space’s selected tab, and offers restore from the Library. Quick Browse has its own default six-hour policy and can be turned Off.
 

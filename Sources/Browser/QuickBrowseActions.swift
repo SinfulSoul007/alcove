@@ -15,12 +15,12 @@ extension BrowserStore {
         return quickPeekView(id) ?? views[id]
     }
     func performQuickNavigation(_ id: UUID, action: QuickPageNavigation) {
-        guard let web = foregroundQuickView(id) else { return }
+        guard let web = foregroundQuickView(id), let page = pageBackend(for: web) else { return }
         switch action {
-        case .back: web.goBack()
-        case .forward: web.goForward()
-        case .reload: web.reload()
-        case .stop: web.stopLoading()
+        case .back: page.navigate(.back)
+        case .forward: page.navigate(.forward)
+        case .reload: page.navigate(.reload)
+        case .stop: page.navigate(.stop)
         }
     }
     func navigateForegroundQuickPage(_ id: UUID, input: String, selection: SiteSearch? = nil, context: SearchInputContext? = nil) throws {

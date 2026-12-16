@@ -113,3 +113,49 @@ public enum SpaceSymbol: String, CaseIterable, Identifiable {
         guard !value.isEmpty else { throw SpaceManagementError.emptyName }; return value
     }
 }
+
+/// Only hold the fields being edited. A second window can change tabs, the
+/// theme, or the unedited field before the welcome screen finishes.
+public struct WelcomeSpaceDraft {
+    public enum Conflict: LocalizedError {
+        case changed
+        public var errorDescription: String? {
+            "This Space changed in another window. Reload it to continue."
+        }
+    }
+    public let spaceID: UUID
+    public let profileID: UUID
+    private let originalName: String
+    private let originalIcon: String?
+    private let initialSymbol: SpaceSymbol
+    public var name: String
+    public var symbol: SpaceSymbol
+
+    public init(_ space: Space, index: Int) {
+        spaceID = space.id
+        profileID = space.effectiveProfileID
+        originalName = space.name
+        originalIcon = space.icon
+        name = space.name
+        initialSymbol = SpaceSymbol(rawValue: space.icon ?? SpaceSymbol.defaultName(at: index)) ?? .circle
+        symbol = initialSymbol
+    }
+
+    public var displayName: String {
+        (try? SpaceSymbol.cleanedName(name)) ?? (try? SpaceSymbol.cleanedName(originalName)) ?? "Personal"
+    }
+
+    public func applying(to current: Space) throws -> Space {
+        guard current.id == spaceID, current.effectiveProfileID == profileID else { throw Conflict.changed }
+        var updated = current
+        if displayName != originalName {
+            guard current.name == originalName || current.name == displayName else { throw Conflict.changed }
+            updated.name = displayName
+        }
+        if symbol != initialSymbol {
+            guard current.icon == originalIcon || current.icon == symbol.rawValue else { throw Conflict.changed }
+            updated.icon = symbol.rawValue
+        }
+        return updated
+    }
+}

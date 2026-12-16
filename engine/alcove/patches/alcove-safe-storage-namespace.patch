@@ -1,0 +1,117 @@
+diff --git a/engine/patches/chromium-safe-storage-name.patch b/engine/patches/chromium-safe-storage-name.patch
+--- a/engine/patches/chromium-safe-storage-name.patch
++++ b/engine/patches/chromium-safe-storage-name.patch
+@@ -7,9 +7,9 @@
+  #else
+ -const char kDefaultServiceName[] = "Chromium Safe Storage";
+ -const char kDefaultAccountName[] = "Chromium";
+-+// Ardia: its own item, not the one other Chromium builds share.
+-+const char kDefaultServiceName[] = "Ardia Safe Storage";
+-+const char kDefaultAccountName[] = "Ardia";
+++// Alcove uses a distinct Safe Storage item for its own profiles.
+++const char kDefaultServiceName[] = "Alcove Safe Storage";
+++const char kDefaultAccountName[] = "Alcove";
+  #endif
+  
+  // These values are persisted to logs. Entries should not be renumbered and
+diff --git a/engine/ardiacore/src/ardia/core/ac_safe_storage.mm b/engine/ardiacore/src/ardia/core/ac_safe_storage.mm
+--- a/engine/ardiacore/src/ardia/core/ac_safe_storage.mm
++++ b/engine/ardiacore/src/ardia/core/ac_safe_storage.mm
+@@ -167,10 +167,10 @@
+   NSButton* quit = nil;
+   NSButton* second = nil;
+   if (missing) {
+-    alert.messageText = @"Ardia can't read its Safe Storage key.";
++    alert.messageText = @"Alcove can't read its Safe Storage key.";
+     alert.informativeText =
+         @"Your saved passwords and cookies are locked with a key kept in your "
+-        @"login keychain, and Ardia couldn't read it. Quit and open Ardia "
++        @"login keychain, and Alcove couldn't read it. Quit and open Alcove "
+         @"again later, or start over with a new key. If you start over, your "
+         @"saved passwords and cookies can't be recovered.";
+     quit = [alert addButtonWithTitle:@"Quit"];
+@@ -181,36 +181,36 @@
+       second.keyEquivalent = @"\e";
+     }
+   } else if (problem == KeyProblem::kLocked) {
+-    alert.messageText = @"Ardia can't open its Safe Storage key.";
++    alert.messageText = @"Alcove can't open its Safe Storage key.";
+     alert.informativeText =
+         @"Your saved passwords and cookies are locked with a key kept in your "
+-        @"login keychain, and Ardia isn't allowed to open it. Unlock your "
+-        @"login keychain, or allow Ardia to use \u201CArdia Safe Storage\u201D "
++        @"login keychain, and Alcove isn't allowed to open it. Unlock your "
++        @"login keychain, or allow Alcove to use \u201CAlcove Safe Storage\u201D "
+         @"in Keychain Access, then choose Try Again.";
+     quit = [alert addButtonWithTitle:@"Quit"];
+     second = [alert addButtonWithTitle:@"Try Again"];
+   } else if (problem == KeyProblem::kEntitlement) {
+-    alert.messageText = @"This copy of Ardia can't use your keychain.";
+-    alert.informativeText =
+-        @"Ardia keeps the key to your saved passwords and cookies in your "
+-        @"login keychain, and this copy of Ardia isn't allowed to open it. "
+-        @"Reinstall Ardia from ardia.dev, then open it again.";
++    alert.messageText = @"This copy of Alcove can't use your keychain.";
++    alert.informativeText =
++        @"Alcove keeps the key to your saved passwords and cookies in your "
++        @"login keychain, and this copy of Alcove isn't allowed to open it. "
++        @"Install a compatible signed build of Alcove, then open it again.";
+     quit = [alert addButtonWithTitle:@"Quit"];
+     second = [alert addButtonWithTitle:@"Try Again"];
+   } else if (problem == KeyProblem::kOther) {
+-    alert.messageText = @"Ardia couldn't open its Safe Storage key.";
++    alert.messageText = @"Alcove couldn't open its Safe Storage key.";
+     alert.informativeText =
+         @"Your saved passwords and cookies are locked with a key kept in your "
+-        @"login keychain, and Ardia couldn't open it just now. Try again, or "
+-        @"quit and open Ardia later.";
++        @"login keychain, and Alcove couldn't open it just now. Try again, or "
++        @"quit and open Alcove later.";
+     quit = [alert addButtonWithTitle:@"Quit"];
+     second = [alert addButtonWithTitle:@"Try Again"];
+   } else {
+-    alert.messageText = @"Ardia's Safe Storage key is damaged.";
++    alert.messageText = @"Alcove's Safe Storage key is damaged.";
+     alert.informativeText =
+         @"Your saved passwords and cookies are locked with a key kept in your "
+         @"login keychain, and that key can't be used. Restore your login "
+-        @"keychain from a backup, or delete \u201CArdia Safe Storage\u201D in "
++        @"keychain from a backup, or delete \u201CAlcove Safe Storage\u201D in "
+         @"Keychain Access and choose Try Again. If you delete it, your saved "
+         @"passwords and cookies can't be recovered.";
+     quit = [alert addButtonWithTitle:@"Quit"];
+diff --git a/engine/patches/series b/engine/patches/series
+--- a/engine/patches/series
++++ b/engine/patches/series
+@@ -66,8 +66,8 @@
+ chromium chromium-helium-devtools-inspect-shortcut.patch
+ chromium chromium-neterror-game.patch
+ chromium chromium-branding.patch
+-# Load-bearing for every user's data: the Safe Storage item ("Ardia Safe Storage" / "Ardia") holds the key to
+-# their saved passwords and cookies. It must survive any re-sync (plain Chromium for ArdiaCore, a version bump), unchanged.
++# Alcove Safe Storage ("Alcove Safe Storage" / "Alcove") protects Alcove profiles. Preserve the namespace across
++# re-syncs and upgrades. Use a separate user-data root for the Alcove engine.
+ chromium chromium-safe-storage-name.patch mac
+ chromium chromium-safe-storage-no-silent-reset.patch mac
+ chromium chromium-safe-storage-one-key-for-every-data-dir.patch mac
+diff --git a/docs/engine-build.md b/docs/engine-build.md
+--- a/docs/engine-build.md
++++ b/docs/engine-build.md
+@@ -47,7 +47,7 @@
+ | `chromium-password-bubble-hook.patch` | ArdiaCore may replace Chrome's password bubble (`g_ardia_password_bubble`) | Never: Ardia feature (its own password bubble) |
+ | `chromium-extension-install-prompt-hook.patch` | ArdiaCore may replace Chrome's extension install dialog (`g_ardia_extension_install_prompt`) | Never: Ardia feature (its own install dialog) |
+ | `chromium-branding.patch` | Ardia's bundle and team id (`branding_file_path`), for the passkey and payments keychain access groups; product names stay "Chromium" | Never: Ardia's bundle and team id |
+-| `chromium-safe-storage-name.patch` | The Safe Storage key lives in its own "Ardia Safe Storage" keychain item, account "Ardia". **Load-bearing:** it's Chromium's own `os_crypt` code, so ArdiaCore uses it too, and every user's saved passwords and cookies are encrypted with that item's key. Keep it, unchanged, through every re-sync and version bump; without it Chrome reads "Chromium Safe Storage" and nothing decrypts | Never: every user's saved passwords and cookies are encrypted with this item's key |
++| `chromium-safe-storage-name.patch` | The Safe Storage key lives in its own "Alcove Safe Storage" keychain item, account "Alcove". **Load-bearing:** it's Chromium's own `os_crypt` code, so ArdiaCore uses it too, and every user's saved passwords and cookies are encrypted with that item's key. Keep it, unchanged, through every re-sync and version bump; without it Chrome reads "Chromium Safe Storage" and nothing decrypts | Never: every user's saved passwords and cookies are encrypted with this item's key |
+ | `chromium-safe-storage-no-silent-reset.patch` | Ardia never replaces its Safe Storage key. Chromium added a new key whenever the item didn't show up, and its add looked the item up again and overwrote it if it was there by then, so an item briefly invisible at login left every saved password and cookie undecryptable. Now a missing item may be created only when `g_ardia_safe_storage_key_may_be_created` says so: ArdiaCore (`ac_safe_storage.mm`) allows it when, at startup, the user data dir had no `Local State` and no entry holding `Preferences`, `Cookies`, `Network/Cookies`, `Login Data` or `Web Data` and every check answered cleanly (any error but "not found", and any link that doesn't resolve, counts as existing data), or once after the user chose to start over. The add is add-only (`KeychainV2::AddGenericPasswordIfAbsent`): an item that appeared meanwhile is read back, never overwritten. Otherwise the key provider retries 3 × 1 s and fails closed; `g_ardia_safe_storage_unreadable` then gets the error and the retry, and ArdiaCore asks: a missing item, "Ardia can't read its Safe Storage key." with Quit (the default) or Start Over with a New Key, the only choice that lets one key be made; a locked keychain or denied access, unlock it or allow Ardia in Keychain Access; a missing entitlement, reinstall Ardia from ardia.dev; an undecodable secret, "Ardia's Safe Storage key is damaged." (restore the keychain from a backup, or delete the item and try again, which then reaches the missing-item dialog); anything else, a neutral try-again. Each of those offers Quit or Try Again and creates nothing. Test instances can use a file-backed keychain (`ARDIA_TEST` `keychain=file`, `keychainHiddenReads=<n>`, `keychainFail=decode\|denied\|interaction\|entitlement\|io`, `safeStorageAnswer=start-over`), honoured only by the test gate (`ac_launch_switches.cc`: not signed for distribution, the mock keychain, `--user-data-dir` resolving to `--ardia-data-dir`/Chromium) | All of these hold upstream: a Safe Storage key is written add-only, never over an item that appeared meanwhile; a missing item is never created for a profile that already has data, only for a fresh data dir or on the user's explicit choice; and a key that can't be read fails closed with a way to retry, start over with a new key or quit. Until then the patch and `ac_safe_storage.mm`'s recovery dialogs stay |
+ | `chromium-safe-storage-one-key-for-every-data-dir.patch` | Chromium 158 gives a browser on a non-default user data directory its own Safe Storage key: with `KeychainKeyProviderUserDataDirProtection` (on by default) the "v10" key is reported unavailable and new data is encrypted as "v11" with another salt. ArdiaCore always passes `--user-data-dir`, so every Ardia profile would count as non-default and every user's saved passwords and cookies would stop decrypting. Ardia keeps the one provider and the one key for every data directory, whatever the feature says | Never while users' data is encrypted with the one "v10" key; moving to per-directory keys would need a migration that re-encrypts it first |
+ | `chromium-pref-hash-safe-storage-key-change.patch` | A profile keeps its extensions and protected settings when the Safe Storage key changes. A tracked preference's encrypted hash (made with the Safe Storage key) that doesn't verify falls back to its legacy HMAC (seed and machine id): if that holds, the value stays and Chrome re-hashes it with the current key; if not, it resets as before. Chrome had removed every extension and turned developer mode off in a profile hashed under an earlier key (FB-5GA3). It trusts nothing Chrome doesn't: a preference with no encrypted hash is checked by its HMAC alone, and `kDisallowLegacyPrefMacFallback` still turns every fallback off | Chromium itself falls back to a preference's HMAC when its encrypted hash doesn't verify |
+@@ -668,7 +668,7 @@
+ | `helium/core/disable-password-manager` | forces password saving and passkeys off as managed prefs; Ardia uses Chrome's password manager |
+ | `helium/ui/remove-autofill-link-to-password-manager` | drops "Manage passwords" from the fill dropdown |
+ | `ungoogled-chromium/fix-building-without-mdns-and-service-discovery` | empties `DnsSdDeviceLister`; the Cast dialog needs mDNS |
+-| `helium/macos/change-keychain-name` | renames the Safe Storage item; every user's passwords and cookies are encrypted with "Ardia Safe Storage" (`chromium-safe-storage-name.patch`) |
++| `helium/macos/change-keychain-name` | renames the Safe Storage item; every user's passwords and cookies are encrypted with "Alcove Safe Storage" in Alcove profiles (`chromium-safe-storage-name.patch`) |
+ | `helium/macos/change-product-dir-name` | moves the fallback product dir to `net.imput.helium` |
+ | `helium/macos/updater/{sparkle-glue,sparkle2-integration}` | Sparkle inside the framework; the app has its own updater |
+ | `helium/ui/crash-dialog` | a startup infobar asking to upload crashes to `crash.helium.computer` |

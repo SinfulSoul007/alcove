@@ -60,7 +60,7 @@ final class OutputKeyCounter { var reads = 0 }
             return { self.cancellations += 1 }
         }, print: { web, window, done in
             self.prints.append((web, window, done)); return { self.cancellations += 1 }
-        }, write: { data, url, done in
+        }, write: { [self] data, url, done in
             self.writes += 1; self.writeCompletions.append(done)
             let operation = { [weak self] in
                 do { try data.write(to: url, options: .atomic); done(.success(())) }
@@ -69,6 +69,20 @@ final class OutputKeyCounter { var reads = 0 }
             }
             if self.deferWrite { self.pendingWrites.append(operation) } else { operation() }
         }, reportError: { message, window in self.errors.append((window, message)) }, reportOrphanedError: { self.orphanedErrors.append($0) })
+    }
+}
+
+
+@MainActor final class OutputQuitBoundary {
+    var counts: [Int] = [], callbacks: [(PageOutputQuitChoice) -> Void] = []
+    var cancellations = 0
+    var immediateChoice: PageOutputQuitChoice?
+    var presenter: (Int, @escaping (PageOutputQuitChoice) -> Void) -> (() -> Void) {
+        { count, done in
+            self.counts.append(count); self.callbacks.append(done)
+            if let choice = self.immediateChoice { done(choice) }
+            return { self.cancellations += 1 }
+        }
     }
 }
 

@@ -12,7 +12,7 @@ actor OwnedExtensionUITransport {
         started = true
         return await withCheckedContinuation {reply=$0}
     }
-    func release() {reply?.resume(returning:Data("{}".utf8));reply=nil}
+    func release() {started=false;reply?.resume(returning:Data("{}".utf8));reply=nil}
 }
 
 @main struct ExtensionUIChecks {
@@ -31,6 +31,19 @@ actor OwnedExtensionUITransport {
         var failures=0
         func check(_ value:Bool,_ title:String) {print("\(value ? "PASS":"FAIL"): \(title)");if !value {failures+=1}}
         let listing = try ExtensionStoreLocation("ddkjiahejlhfcafbddmgiahcphecmpfh")
+        guard let lite = EngineExtensionSuggestion.matching("ublock").first, lite.listing == listing else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        func capture(_ window: NSWindow?, _ name: String) async throws {
+            guard let output = ProcessInfo.processInfo.environment["ALCOVE_DISCOVERY_SCREENSHOTS"],
+                  let view = window?.contentView else { return }
+            try await Task.sleep(for: .milliseconds(250))
+            view.layoutSubtreeIfNeeded()
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CocoaError(.coderInvalidValue) }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to:
+                URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
+        }
         let signedID = listing.id
         var marketplaceRecord = BrowserExtensionRecord(name: "Recorded Store Package", version: "1",
             manifestVersion: 3, packageDigest: String(repeating: "a", count: 64), source: .webStore)
@@ -101,6 +114,82 @@ actor OwnedExtensionUITransport {
             // Browser navigation and manager selection are deliberately separate.
             let other=try store.createProfile(name:"Owned UI Account B")
             try websites.register(other);try controllers.register(store.profiles.first(where:{$0.id==other})!.extensionControllerID!)
+            do {
+                let reviewGate = OwnedExtensionUITransport()
+                let session = try ExtensionManagerSession(store: store, sourceWindow: w, profileID: profile,
+                    transport: { _, _, _ in await reviewGate.fetch() })
+                let controller = ExtensionManagerWindowController(session: session)
+                let model = controller.model
+                defer { controller.close(); model.close() }
+                check(model.section == .discover && model.marketplace == nil && !model.showsMarketplace,
+                      "An empty profile opens local Discover without a store request")
+                try await capture(controller.window, "Discover")
+                model.search = "ublock"
+                model.category = .privacy
+                check(EngineExtensionSuggestion.matching(model.search, category: model.category).map(\.id) == [listing.id] &&
+                      model.marketplace == nil && session.currentReview == nil,
+                      "Filtering privacy suggestions locally offers Lite without downloading a package")
+                try await capture(controller.window, "Privacy")
+                controller.window?.setContentSize(NSSize(width: 500, height: 400))
+                try await capture(controller.window, "Compact")
+                model.category = .reading
+                model.reviewSelection(.suggestion(listing), in: profile)
+                model.category = .privacy
+                model.reviewSelection(.suggestion(listing), in: other)
+                model.reviewSelection(.pasted(listing), in: profile)
+                check(!model.busy && session.currentReview == nil, "Stale profile, category or link actions cannot start a suggestion review")
+                model.reviewSelection(.suggestion(listing), in: profile)
+                for _ in 0..<200 { if await reviewGate.started { break }; try await Task.sleep(for: .milliseconds(10)) }
+                let beganSuggestion = await reviewGate.started
+                check(beganSuggestion && model.busy && model.marketplace == nil && session.currentReview == nil &&
+                      store.extensionRecords(profileID: profile).isEmpty, "Discover can review Lite with no navigation or automatic installation")
+                model.cancel()
+                await reviewGate.release()
+                check(!model.busy && model.search == "ublock" && model.category == .privacy,
+                      "Cancelled card review retains the user's search and category")
+                model.search = "https://chromewebstore.google.com/detail/an-untrusted-title/" + String(repeating: "a", count: 32) + "?src=test#reviews"
+                check(EngineExtensionSuggestion.directListing(model.search)?.id == String(repeating: "a", count: 32) &&
+                      model.marketplace == nil && session.currentReview == nil && !model.busy,
+                      "Pasting an uncurated listing shows its canonical ID without a download")
+                try await capture(controller.window, "DirectListing")
+                let pasted = model.search
+                model.category = .reading
+                model.search = "cjpalhdlnbpafiamejdnhcphjbkeiagm"
+                try await capture(controller.window, "OriginalUBlock")
+                model.search = pasted
+                let direct = try ExtensionStoreLocation(String(repeating: "a", count: 32))
+                model.reviewSelection(.pasted(listing), in: profile)
+                check(!model.busy && session.currentReview == nil, "A stale Add action cannot review a different listing")
+                model.reviewSelection(.pasted(direct), in: profile)
+                for _ in 0..<200 { if await reviewGate.started { break }; try await Task.sleep(for: .milliseconds(10)) }
+                let beganReview = await reviewGate.started
+                check(beganReview && model.busy && model.marketplace == nil && session.currentReview == nil &&
+                      store.extensionRecords(profileID: profile).isEmpty, "Explicit Add reaches the owned review transport without installing")
+                model.cancel()
+                await reviewGate.release()
+                check(!model.busy && session.currentReview == nil && store.extensionRecords(profileID: profile).isEmpty,
+                      "Cancelling a direct store review leaves the profile unchanged")
+                model.browseMarketplace("https://example.org/not-an-extension")
+                check(model.error != nil && model.marketplace == nil, "A pasted unrelated link cannot become a store search")
+                model.storeInput = listing.id
+                model.installedQuery = "filter"
+                model.selectProfile(other)
+                check(session.profileID == other && model.search.isEmpty && model.category == nil &&
+                      model.storeInput.isEmpty && model.installedQuery.isEmpty && model.error == nil,
+                      "Profile changes clear the previous profile's extension searches and pasted links")
+                model.section = .manual
+                model.openSuggestion(lite)
+                check(model.marketplace == nil, "A stale suggestion cannot navigate from another section")
+                try await capture(controller.window, "Manual")
+                model.section = .discover
+                model.busy = true
+                model.openSuggestion(lite)
+                check(model.marketplace == nil && !model.showsMarketplace, "A busy manager cannot start another store operation")
+                model.busy = false
+                model.close()
+                model.openSuggestion(lite)
+                check(model.marketplace == nil && !model.showsMarketplace, "A dismissed manager cannot open a listing")
+            }
             let id=try await manager.approve(review,permissions:["storage"],hostPatterns:["https://example.com/*"],allowPrivate:false)
             let installed=store.extensionRecords(profileID:profile).first!
             check(installed.id==id && installed.enabled && installed.grants?.allowPrivate==false && store.extensionRecords(profileID:other).isEmpty,"Approval stays in the reviewed account when the browser switches Spaces")
@@ -167,6 +256,9 @@ actor OwnedExtensionUITransport {
             await rejects("Private review cannot start a persistent installation") {_ = try await privateManager.reviewFile(source)}
             check(privateKeyReads==0 && !fm.fileExists(atPath:privateRoot.path),"Opening private extension controls requests no normal key and creates no data directory")
             let detachedModel=ExtensionManagerModel(session:privateManager,privateOwnerProvider:{nil})
+            detachedModel.openSuggestion(lite)
+            check(detachedModel.marketplace == nil && !detachedModel.showsMarketplace,
+                  "Private windows cannot open the persistent extension store")
             check(detachedModel.privateProfiles.isEmpty && privateStore.extensionHosting==nil,"A private manager without an open normal owner cannot create or silently associate one")
             detachedModel.close()
             let privateSelection=try ExtensionManagerSession(store:privateStore,sourceWindow:privateWindow,profileID:privateStore.activeProfileID)
@@ -244,6 +336,48 @@ actor OwnedExtensionUITransport {
             for _ in 0..<200 {if try ownershipStatus(waiting.sessionURL)==0 {released=true;break};try await Task.sleep(for:.milliseconds(10))}
             check(released && waiting.extensionRecords(profileID:waitingProfile).isEmpty,"Draining a cancelled review releases ownership without saving privileges")
         }
+        func exerciseInstalledFocus() async throws {
+            let store = BrowserStore(dataRoot: root.appendingPathComponent("focus"), keyProvider: { _ in key })
+            defer { store.shutdown() }
+            let profile = try store.createProfile(name: "Owned focus")
+            try websites.register(profile)
+            try controllers.register(store.profiles.first(where: { $0.id == profile })!.extensionControllerID!)
+            let w = window(store)
+            defer { w.close() }
+            let session = try ExtensionManagerSession(store: store, sourceWindow: w, profileID: profile)
+            let model = ExtensionManagerModel(session: session)
+            defer { model.close() }
+            func review(version: String) async throws -> ExtensionInstallPreview {
+                let source = root.appendingPathComponent("local-\(version)")
+                try fm.createDirectory(at: source, withIntermediateDirectories: false)
+                let manifest: [String: Any] = ["manifest_version": 3, "name": "Same name", "version": version,
+                                               "description": "Disposable focus check"]
+                try JSONSerialization.data(withJSONObject: manifest).write(to: source.appendingPathComponent("manifest.json"))
+                return try await session.reviewFile(source)
+            }
+            func settle() async throws {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+                while model.busy, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(15)) }
+                if model.busy || model.error != nil { throw CocoaError(.coderInvalidValue) }
+            }
+            let first = try await review(version: "1")
+            let original = try await session.approve(first, permissions: [], hostPatterns: [], allowPrivate: false, enable: false)
+            model.search = "preserve this search"
+            model.installedQuery = "earlier filter"
+            model.section = .manual
+            _ = try await review(version: "2")
+            model.save()
+            try await settle()
+            let entries = model.records
+            guard let added = entries.first(where: { $0.id != original }) else { throw CocoaError(.coderInvalidValue) }
+            check(entries.count == 2 && model.section == .installed && model.installedQuery == added.name &&
+                  model.filteredRecords(entries).map(\.id) == [added.id] && model.search == "preserve this search",
+                  "Saving a reviewed extension reveals its exact row even when another has the same name")
+            model.remove(added)
+            try await settle()
+            check(model.installedQuery.isEmpty && model.filteredRecords(model.records).map(\.id) == [original],
+                  "Removing the focused extension returns to the remaining installed entries")
+        }
         func exerciseLiveListing() async throws {
             let store = BrowserStore(dataRoot: root.appendingPathComponent("listing"), keyProvider: { _ in key })
             defer { store.shutdown() }
@@ -265,11 +399,25 @@ actor OwnedExtensionUITransport {
                 return false
             }
             let address = URL(string: "https://chromewebstore.google.com/detail/ublock-origin-lite/" + listing.id)!
+            do {
+                let session = try ExtensionManagerSession(store: store, sourceWindow: w, profileID: profile)
+                let controller = ExtensionManagerWindowController(session: session)
+                defer { controller.close() }
+                let model = controller.model
+                model.openSuggestion(lite)
+                let opened = await wait { model.marketplace?.listing == listing || model.marketplace?.error != nil }
+                check(opened && model.marketplace?.listing == listing && session.currentReview == nil &&
+                      store.extensionRecords(profileID: profile).isEmpty,
+                      "Selecting a suggestion visits its committed store listing without approving an extension")
+                try await capture(controller.window, "LiveListing")
+                model.reviewMarketplaceListing(try ExtensionStoreLocation(String(repeating: "a", count: 32)))
+                check(!model.busy && session.currentReview == nil, "A different listing cannot use the visible page for review")
+            }
             store.navigate(address.absoluteString)
             guard let web = store.currentView else { throw CocoaError(.coderInvalidValue) }
             let ready = await wait { store.extensionMarketplaceListing(for: web) == listing && web.window === w }
             check(ready, "The regular browser reaches an eligible committed Chrome Web Store listing")
-            guard ready else { print("LISTING STATE \(web.url?.absoluteString ?? "none") \(store.message)"); return }
+            guard ready else { print("LISTING STATE \(web.url?.absoluteString ?? "none") \(store.message ?? "none")"); return }
             if let output = ProcessInfo.processInfo.environment["ALCOVE_LISTING_SCREENSHOT_PATH"],
                let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
                 host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -290,6 +438,18 @@ actor OwnedExtensionUITransport {
                   "The listing action reviews the signed package in the originating profile before saving anything")
             let installedID = try await model.session.approve(review, permissions: [], hostPatterns: [], allowPrivate: false, enable: false)
             let installed = store.extensionRecords(profileID: profile)
+            model.section = .discover
+            model.openSuggestion(lite)
+            check(model.section == .installed && model.filteredRecords(installed).map(\.id) == [installedID] &&
+                  !model.showsMarketplace && !model.busy, "Manage opens the exact installed suggestion without downloading it again")
+            model.installedQuery = address.absoluteString + "?source=fixture#reviews"
+            check(model.filteredRecords(installed).map(\.id) == [installedID],
+                  "Installed accepts a pasted store URL and ignores the copied link's search parameters")
+            model.section = .discover
+            model.browseMarketplace(model.installedQuery)
+            check(model.section == .installed && model.filteredRecords(installed).map(\.id) == [installedID] &&
+                  !model.showsMarketplace && !model.busy && model.session.currentReview == nil,
+                  "Submitting an installed store link in Discover focuses local management without a second download")
             check(installed.count == 1 && installed.first?.id == installedID &&
                   installed.first.map { ExtensionMarketplaceAction(listing: listing, records: installed) == .update($0) } == true,
                   "Installing the real package changes the same listing to its native update action")
@@ -305,6 +465,7 @@ actor OwnedExtensionUITransport {
         }
         do {
             try await exercise()
+            try await exerciseInstalledFocus()
             if ProcessInfo.processInfo.environment["ALCOVE_LIVE_MARKETPLACE_TEST"] == "1" {
                 try await exerciseLiveListing()
             }

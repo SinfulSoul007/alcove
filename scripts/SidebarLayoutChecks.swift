@@ -18,6 +18,151 @@ import CryptoKit
     override var attachedSheet: NSWindow? { fixtureSheet ?? super.attachedSheet }
 }
 
+/// Exercise the actual horizontal scroll view, including its first layout.
+/// No browser page or screen capture is required.
+@MainActor enum SpaceDockChecks {
+    static func run(_ check: (Bool, String) -> Void) async {
+        let store = BrowserStore(isPrivate: true, pageEngine: .chromium)
+        let spaces = (1...15).map { Space(name: "Space \($0)") }
+        var session = store.session
+        session.spaces = spaces
+        session.activateSpace(spaces.last!.id)
+        store.session = session
+        store.sidebarVisible = true
+        let chrome = NativeWindowChrome(), reveal = SidebarRevealController()
+        let content = NSHostingView(rootView: GeometryReader { geometry in
+            BrowserSidebar(store: store, chrome: chrome, reveal: reveal,
+                           width: geometry.size.width, windowHeight: geometry.size.height,
+                           motion: nil, interactionBlocked: false, resizing: false)
+        }.environmentObject(UpdateController(installedTag: "test")))
+        content.safeAreaRegions = []
+        content.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 640),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = content
+        defer { window.contentView = nil; window.close(); store.shutdown() }
+        func settle() async {
+            for _ in 0..<12 {
+                content.layoutSubtreeIfNeeded()
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        func horizontalScroll(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, let document = scroll.documentView,
+               document.frame.width > scroll.contentSize.width + 50, scroll.frame.height < 50 { return scroll }
+            for child in view.subviews {
+                if let match = horizontalScroll(child) { return match }
+            }
+            return nil
+        }
+        await settle()
+        guard let scroll = horizontalScroll(content), let document = scroll.documentView else {
+            check(false, "An overflowing Space dock is present in the mounted sidebar")
+            return
+        }
+        func visible(_ index: Int) -> Bool {
+            // Space icons are 24 points wide, with a fixed five-point gap.
+            let leading = CGFloat(index) * 29
+            let rect = scroll.documentVisibleRect
+            return document === scroll.documentView && rect.minX <= leading + 0.5 && rect.maxX >= leading + 23.5
+        }
+        check(abs(document.frame.width - CGFloat(spaces.count * 29 - 5)) < 0.5,
+              "The measured footer width matches the mounted Space icon grid")
+        check(visible(14), "Restoring a crowded sidebar reveals its last active Space before switching")
+        store.session.activateSpace(spaces[8].id)
+        await settle()
+        check(visible(8), "A selection change reveals the chosen Space")
+        let wide = scroll.contentSize.width
+        let originalOffset = scroll.documentVisibleRect.minX
+        window.setContentSize(NSSize(width: 330, height: 640))
+        await settle()
+        check(visible(8) && abs(scroll.documentVisibleRect.minX - originalOffset) < 0.5,
+              "A small resize leaves an already visible selection at rest")
+        var stayedVisible = true
+        for width: CGFloat in [312, 286, 260, 236, 208, 196] {
+            window.setContentSize(NSSize(width: width, height: 640))
+            await settle()
+            if !visible(8) { stayedVisible = false }
+        }
+        check(scroll.contentSize.width < wide && stayedVisible, "Narrowing the sidebar keeps the active Space fully visible")
+        let beforeDownload = scroll.contentSize.width
+        store.downloads = [DownloadItem(destination: URL(fileURLWithPath: "/unused/space-dock.txt"),
+                                        profileID: store.activeProfileID, state: .canceled)]
+        await settle()
+        check(scroll.contentSize.width < beforeDownload && visible(8),
+              "Showing Downloads in the footer keeps the active Space visible at minimum width")
+        store.downloads.removeAll()
+        await settle()
+        check(abs(scroll.contentSize.width - beforeDownload) < 0.5 && visible(8),
+              "Removing Downloads returns the available width without losing the active icon")
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        store.session.spaces[3].name = "Renamed"
+        await settle()
+        check(visible(0) && !visible(8), "Manual scrolling survives unrelated Space edits")
+        store.session.activateSpace(spaces[13].id)
+        await settle()
+        check(visible(13), "Switching after a manual scroll brings the selection back into view")
+        store.session.spaces.swapAt(13, 1)
+        await settle()
+        check(visible(1), "Reordering Spaces brings the active icon to its new position")
+        check(store.views.isEmpty && store.privateDataStore == nil && !window.isVisible,
+              "Space dock checks require neither a website nor a visible window")
+    }
+}
+
+/// WebKit briefly has the old document while the window adds or removes
+/// title bar clearance. Exercise the real cover with owned pixel markers.
+@MainActor enum SidebarCoverChecks {
+    static func run(_ check: (Bool, String) -> Void) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 660),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        for (width, height, extra, header) in [(434, 366, 156, 20), (505, 340, 236, 32), (640, 600, 312, 32)] {
+            let pinned = NSSize(width: width, height: height)
+            let hidden = NSSize(width: width + extra, height: height - header)
+            for (from, to, action) in [(pinned, hidden, "hide"), (hidden, pinned, "pin")] {
+                let image = NSImage(size: from, flipped: false) { bounds in
+                    NSColor.black.setFill(); bounds.fill()
+                    NSColor.green.setFill()
+                    NSRect(x: bounds.maxX - 166, y: bounds.height - 16, width: 58, height: 12).fill()
+                    NSColor.red.setFill()
+                    NSRect(x: bounds.maxX - 20, y: 80, width: 8, height: 90).fill()
+                    NSColor.blue.setFill()
+                    NSRect(x: bounds.maxX - 160, y: 12, width: 120, height: 8).fill()
+                    return true
+                }
+                let host = NSView(frame: NSRect(origin: .zero, size: from))
+                window.contentView?.addSubview(host)
+                defer { host.removeFromSuperview() }
+                let cover = SidebarViewportTransition.FrameView(snapshot: image, paper: .black)
+                host.addSubview(cover)
+                host.setFrameSize(to)
+                host.layoutSubtreeIfNeeded()
+                guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+                    check(false, "Sidebar cover provides an offscreen bitmap")
+                    continue
+                }
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                func pixel(right: Int, top: Int) -> NSColor {
+                    let x = bitmap.pixelsWide - 1 - Int(CGFloat(right) * CGFloat(bitmap.pixelsWide) / to.width)
+                    let y = Int(CGFloat(top) * CGFloat(bitmap.pixelsHigh) / to.height)
+                    return bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) ?? .black
+                }
+                let name = "\(action) at \(width) pt"
+                check([5, 10, 14].allSatisfy { pixel(right: 130, top: $0).greenComponent > 0.7 },
+                      "The full first row stays below the toolbar on \(name)")
+                check(pixel(right: 16, top: Int(to.height) - 110).redComponent > 0.7 &&
+                      pixel(right: 130, top: Int(to.height) - 16).blueComponent > 0.7 &&
+                      cover.frame == host.bounds && cover.hitTest(.zero) == nil,
+                      "Right and bottom markers stay aligned without blocking input on \(name)")
+            }
+        }
+    }
+}
+
 /// Actual production root in an owned, never-shown window. No user profile or desktop control.
 @main struct SidebarLayoutChecks {
     @MainActor static func main() async throws {
@@ -33,6 +178,8 @@ import CryptoKit
         func descendants<T: NSView>(_ root: NSView, _ type: T.Type) -> [T] {
             (root as? T).map { [$0] } ?? root.subviews.flatMap { descendants($0, type) }
         }
+        SidebarCoverChecks.run(check)
+        await SpaceDockChecks.run(check)
         let store = BrowserStore(isPrivate: true)
         store.onboardingVisible = false
         var appearance = store.appearance; appearance.animationsEnabled = false; store.appearance = appearance
@@ -107,6 +254,16 @@ import CryptoKit
 
         window.setContentSize(NSSize(width: 1260, height: 820)); await settle()
         guard let grip = descendants(hosting, SidebarResizeHandle.Handle.self).first else { fatalError("Missing production divider") }
+        func hit(atX x: CGFloat) -> NSView? {
+            let point = NSPoint(x: x, y: window.contentView!.bounds.midY)
+            return hosting.hitTest(hosting.superview?.convert(point, from: nil) ?? point)
+        }
+        let pageStart = web.convert(web.bounds, to: nil).minX
+        check((1...13).allSatisfy { hit(atX: pageStart - CGFloat($0)) === grip },
+              "The pinned divider can be dragged throughout the gap right up to the page")
+        let pageHit = hit(atX: pageStart + 2)
+        check(pageHit === web || pageHit?.isDescendant(of: web) == true,
+              "The page receives clicks just inside its leading edge")
         func number(_ value: Any?) -> Double? { (value as? NSNumber)?.doubleValue }
         func saved() -> Double { defaults.double(forKey: "sidebarWidth") }
         check(grip.isAccessibilityElement() && grip.accessibilityRole() == .splitter && grip.accessibilityOrientation() == .vertical,
@@ -153,6 +310,9 @@ import CryptoKit
         descendants(hosting, SidebarTracking.Host.self).forEach { $0.updateTrackingAreas() }
         await settle(); await settle()
         check(grip.convert(grip.bounds, to: nil).midX > 0, "Owned root reveals its floating sidebar for focus checks")
+        let floatingEdge = grip.convert(grip.bounds, to: nil).maxX
+        check(grip.bounds.width == 6 && hit(atX: floatingEdge - 2) === grip && hit(atX: floatingEdge + 2) !== grip,
+              "A floating divider keeps its six-point strip and leaves the exposed web page clickable")
         window.makeFirstResponder(grip)
         window.pointer = NSPoint(x: 600, y: 100)
         descendants(hosting, SidebarTracking.Host.self).forEach { $0.updateTrackingAreas() }
@@ -170,13 +330,58 @@ import CryptoKit
         await settle(); await settle(); await settle()
         check(window.firstResponder !== grip && grip.convert(grip.bounds, to: nil).midX < 0,
               "Releasing accessibility focus permits the floating sidebar to hide")
+        func updatePointer(_ x: CGFloat) async {
+            window.pointer = NSPoint(x: x, y: 100)
+            descendants(hosting, SidebarTracking.Host.self).forEach { $0.updateTrackingAreas() }
+            await settle(); await settle(); await settle()
+        }
+        func extensionButtonPositions() -> [CGFloat] {
+            descendants(hosting, NSButton.self).filter { $0.accessibilityLabel() == "Extensions" }
+                .map { $0.convert($0.bounds, to: nil).midX }
+        }
+        await updatePointer(4)
+        let floatingExtensions = extensionButtonPositions()
+        guard let pinButton = descendants(hosting, NSButton.self).first(where: { $0.accessibilityLabel() == "Pin Sidebar" }) else {
+            check(false, "The revealed sidebar has a Pin Sidebar button")
+            window.contentView = nil; window.close(); store.shutdown(); exit(1)
+        }
+        check(pinButton.isEnabled && pinButton.toolTip == "Pin Sidebar" && pinButton.bounds.width >= 20,
+              "The floating sidebar exposes a full-width Pin Sidebar button")
+        let keyboardFocus = window.makeFirstResponder(pinButton)
+        await updatePointer(600)
+        check(keyboardFocus && window.firstResponder === pinButton && !store.sidebarVisible &&
+              grip.convert(grip.bounds, to: nil).midX > 0,
+              "Keyboard focus keeps the floating pin button reachable after leaving the edge")
+        pinButton.performClick(nil)
+        await updatePointer(600)
+        let pinnedExtensions = extensionButtonPositions()
+        check(store.sidebarVisible && grip.convert(grip.bounds, to: nil).midX > 0,
+              "Pin Sidebar keeps the edge-revealed panel docked after the pointer leaves")
+        check(floatingExtensions.count == 1 && floatingExtensions[0] > saved() &&
+              pinnedExtensions.count == 1 && pinnedExtensions[0] < saved(),
+              "Pinning moves the single Extensions button from the title bar to the sidebar")
+        check(pinButton.window === window && pinButton.accessibilityLabel() == "Hide Sidebar" && pinButton.isEnabled,
+              "The pin control remains mounted and becomes Hide Sidebar")
+        pinButton.performClick(nil)
+        await settle()
+        check(!store.sidebarVisible && grip.convert(grip.bounds, to: nil).midX < 0 &&
+              !pinButton.isEnabled && window.firstResponder !== pinButton,
+              "The same docked button hides the sidebar again and retires its action")
+        store.sidebarVisible = true; await settle()
+        let focusedWhenPinned = window.makeFirstResponder(pinButton)
+        store.sidebarVisible = false; await settle()
+        check(focusedWhenPinned && window.firstResponder !== pinButton && !pinButton.isEnabled,
+              "Hiding from outside the focused toolbar releases its keyboard focus")
+        let retained = try await web.evaluateJavaScript("document.getElementById('owned').value+'|'+window.scrollY") as? String
+        check(store.views[pageID] === web && retained == "kept|600",
+              "Pinning and hiding preserve the form and scroll position of the mounted page")
         store.sidebarVisible = true; await settle()
         grip.setAccessibilityValue(236 as NSNumber); await settle()
         let modal = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [], backing: .buffered, defer: false)
         modal.isReleasedWhenClosed = false
-        func mouse(_ type: NSEvent.EventType, x: CGFloat) -> NSEvent {
+        func mouse(_ type: NSEvent.EventType, x: CGFloat, in owner: NSWindow? = nil) -> NSEvent {
             NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 100), modifierFlags: [], timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+                windowNumber: (owner ?? window).windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
         }
         // Override native modality attributes only; never present a sheet or enter a modal loop.
         grip.mouseDown(with: mouse(.leftMouseDown, x: 200)); grip.mouseDragged(with: mouse(.leftMouseDragged, x: 220))
@@ -256,6 +461,20 @@ import CryptoKit
               "Resizing one normal window updates its width and the default for future windows")
         check(number(rightGrip.accessibilityValue()) == 236,
               "Resizing one normal window leaves the other open window's sidebar in place")
+        rightGrip.mouseDown(with: mouse(.leftMouseDown, x: 236, in: rightWindow))
+        rightGrip.mouseUp(with: mouse(.leftMouseUp, x: 236, in: rightWindow))
+        await settle()
+        check(rightWindow.firstResponder === rightGrip && number(rightGrip.accessibilityValue()) == 236 && saved() == 320,
+              "Clicking the other divider focuses it without replacing the default width")
+        rightGrip.mouseDown(with: mouse(.leftMouseDown, x: 236, in: rightWindow))
+        rightGrip.mouseDragged(with: mouse(.leftMouseDragged, x: 268, in: rightWindow))
+        await settle()
+        check(number(rightGrip.accessibilityValue()) == 268 && rightMember.store.windowSidebarWidth == 236,
+              "The second window follows a drag without committing its temporary width")
+        rightGrip.mouseUp(with: mouse(.leftMouseUp, x: 236, in: rightWindow))
+        await settle()
+        check(number(rightGrip.accessibilityValue()) == 236 && number(leftGrip.accessibilityValue()) == 320 && saved() == 320,
+              "Returning the divider to its starting position keeps both widths and the default")
         let next = try owner.acquirePrimaryStore(copying: root)
         let nextWindow = mount(next.store)
         defer { nextWindow.contentView = nil; nextWindow.close(); owner.release(next.lease) }

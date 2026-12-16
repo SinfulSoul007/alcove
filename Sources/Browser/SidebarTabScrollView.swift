@@ -13,9 +13,30 @@ private struct SidebarTabBounds<ID: Hashable>: PreferenceKey {
     }
 }
 
+enum SidebarRowVisibility {
+    static func fraction(_ row: CGRect, in viewport: CGRect) -> Double {
+        let available = min(row.height, viewport.height)
+        guard available > 0 else { return 1 }
+        let visible = max(0, min(row.maxY, viewport.maxY) - max(row.minY, viewport.minY))
+        return min(1, visible / available)
+    }
+
+    static func opacity(_ row: CGRect, in viewport: CGRect) -> Double {
+        // Fade clipped text, leaving complete rows and their controls untouched.
+        let t = min(1, max(0, (fraction(row, in: viewport) - 0.32) / 0.52))
+        return 0.12 + 0.88 * t * t * (3 - 2 * t)
+    }
+}
+
 extension View {
     func sidebarTabScrollTarget<ID: Hashable>(_ id: ID) -> some View {
         anchorPreference(key: SidebarTabBounds<ID>.self, value: .bounds) { [id: $0] }
+            .visualEffect { content, geometry in
+                // Keep scroll-position changes local to painting the clipped row.
+                let row = CGRect(origin: .zero, size: geometry.size)
+                let viewport = geometry.bounds(of: .scrollView(axis: .vertical)) ?? row
+                return content.opacity(SidebarRowVisibility.opacity(row, in: viewport))
+            }
     }
 }
 
@@ -35,9 +56,23 @@ struct SidebarTabScrollView<ID: Hashable, Content: View>: View {
     var showsIndicators = true
     @ViewBuilder let content: () -> Content
 
+    // Only the shelf that owns the selection should scroll. A change in
+    // membership (pinning an active tab or collapsing its parent folder)
+    // can move the target without changing the selected tab's UUID.
+    private var selectedRow: ID? {
+        guard let focusedTab, positions[focusedTab] != nil else { return nil }
+        return focusedTab
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: showsIndicators, content: content)
+                .onChange(of: selectedRow, initial: true) { previous, current in
+                    guard let current else { return }
+                    // No anchor means the smallest possible scroll. Watching
+                    // just the row leaves manual scrolling and page updates alone.
+                    withAnimation(previous == current ? nil : motion) { proxy.scrollTo(current) }
+                }
                 .overlayPreferenceValue(SidebarTabBounds<ID>.self) { anchors in
                     if let focusedTab, let position = positions[focusedTab] {
                         GeometryReader { geometry in
@@ -62,9 +97,9 @@ struct SidebarTabScrollView<ID: Hashable, Content: View>: View {
         guard geometry.size.height > 0 else { return nil }
         if let anchor = anchors[id] {
             let row = geometry[anchor]
-            if row.maxY <= 0 { return .above }
-            if row.minY >= geometry.size.height { return .below }
-            return nil
+            let viewport = CGRect(origin: .zero, size: geometry.size)
+            guard SidebarRowVisibility.fraction(row, in: viewport) < 0.5 else { return nil }
+            return row.midY < viewport.midY ? .above : .below
         }
         // Distant lazy rows can have no geometry until SwiftUI scrolls them into view.
         let realized = anchors.keys.lazy.compactMap { positions[$0] }

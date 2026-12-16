@@ -7,6 +7,7 @@ import BrowserCore
     let manager = FileManager.default, root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try manager.createDirectory(at:root,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
     defer { try? manager.removeItem(at:root) }
+    try runPublishedRevisionIdentityChecks(in: root, check)
     let source = root.appendingPathComponent("source"), stage = root.appendingPathComponent("stage"), packages = root.appendingPathComponent("packages")
     try manager.createDirectory(at:source,withIntermediateDirectories:true)
     let manifest = Data(#"{"manifest_version":3,"name":"Owned Package","version":"1","content_scripts":[{"matches":["https://example.com/*"],"js":["content.js"]}]}"#.utf8)
@@ -195,6 +196,70 @@ import BrowserCore
     for _ in 0..<65 { deepPath.appendPathComponent("nested") }
     try manager.createDirectory(at:deepPath,withIntermediateDirectories:true)
     check(rejected {try deepPreview.discard()},"Cleanup rejects an injected directory tree beyond the validated depth bound")
+}
+
+@MainActor private func runPublishedRevisionIdentityChecks(in root: URL, _ check: @MainActor (Bool, String) -> Void) throws {
+    let manager = FileManager.default
+    let staging = root.appendingPathComponent("identity-stage", isDirectory: true)
+    let packages = root.appendingPathComponent("identity-packages", isDirectory: true)
+    let profile = UUID()
+    let extensionID = UUID()
+    let manifest = Data(#"{"manifest_version":2,"name":"Identity Fixture","version":"1"}"#.utf8)
+    let marker = Data("published fixture".utf8)
+    let resources = ["manifest.json": manifest, "marker.txt": marker]
+    let preview = try ExtensionPackage.prepareGeneratedResources(resources, stagingRoot: staging)
+    let created = try ExtensionPackage.publish(preview, profileID: profile, extensionID: extensionID, packagesRoot: packages)
+    let duplicate = try ExtensionPackage.prepareGeneratedResources(resources, stagingRoot: staging)
+    let reused = try ExtensionPackage.publish(duplicate, profileID: profile, extensionID: extensionID, packagesRoot: packages)
+    try duplicate.discard()
+    func validates(_ revision: InstalledExtensionPackage) -> Bool {
+        do { try revision.validatePublishedRevision(); return true }
+        catch { return false }
+    }
+    check(created.created && !manager.fileExists(atPath: preview.stagingURL.path) && validates(created),
+          "A new revision validates at its published name after its staging name is gone")
+    check(!reused.created && reused.url == created.url && validates(reused),
+          "Reusing an existing digest also holds the published revision identity")
+    try reused.removeIfCreated()
+    check(try Data(contentsOf: created.url.appendingPathComponent("marker.txt")) == marker && validates(created),
+          "A reused revision cannot remove the original publication")
+
+    let retiredRevision = root.appendingPathComponent("retired-revision", isDirectory: true)
+    try manager.moveItem(at: created.url, to: retiredRevision)
+    check(!validates(created) && !validates(reused), "Both handles reject a removed revision path")
+    try manager.copyItem(at: retiredRevision, to: created.url)
+    check(!validates(created) && !validates(reused), "Identical replacement bytes at the same digest path do not preserve directory identity")
+    try reused.removeIfCreated()
+    check(try Data(contentsOf: created.url.appendingPathComponent("marker.txt")) == marker,
+          "A reused revision cannot clean up a replacement at the same path")
+    try manager.removeItem(at: created.url)
+    try manager.moveItem(at: retiredRevision, to: created.url)
+
+    let record = created.url.deletingLastPathComponent()
+    let retiredRecord = root.appendingPathComponent("retired-record", isDirectory: true)
+    try manager.moveItem(at: record, to: retiredRecord)
+    try manager.createDirectory(at: record, withIntermediateDirectories: false)
+    let movedRevision = retiredRecord.appendingPathComponent(created.digest, isDirectory: true)
+    try manager.moveItem(at: movedRevision, to: created.url)
+    check(!validates(created) && !validates(reused), "Moving the original revision into a replacement record directory invalidates publication")
+    try manager.moveItem(at: created.url, to: movedRevision)
+    try manager.removeItem(at: record)
+    try manager.moveItem(at: retiredRecord, to: record)
+
+    let retiredRoot = root.appendingPathComponent("retired-packages", isDirectory: true)
+    try manager.moveItem(at: packages, to: retiredRoot)
+    try manager.createDirectory(at: packages, withIntermediateDirectories: false)
+    let originalOwner = retiredRoot.appendingPathComponent(profile.uuidString, isDirectory: true)
+    let replacementOwner = packages.appendingPathComponent(profile.uuidString, isDirectory: true)
+    try manager.moveItem(at: originalOwner, to: replacementOwner)
+    check(!validates(created) && !validates(reused), "A replacement package root cannot inherit the original subtree's publication identity")
+    try manager.moveItem(at: replacementOwner, to: originalOwner)
+    try manager.removeItem(at: packages)
+    try manager.moveItem(at: retiredRoot, to: packages)
+
+    try created.removeIfCreated()
+    check(!manager.fileExists(atPath: created.url.path) && !validates(reused),
+          "The original publisher can still remove its revision")
 }
 
 private actor OwnedExtensionPreparationGate {

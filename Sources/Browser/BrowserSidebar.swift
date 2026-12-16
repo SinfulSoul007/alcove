@@ -4,6 +4,149 @@ import WebKit
 import UniformTypeIdentifiers
 import BrowserCore
 
+/// Keep the resting viewport aligned to the tile grid. The 25-point badge
+/// retains at least four points of space above and below in a compact row.
+struct SidebarFavoriteGrid {
+    static let gap = 7.0
+    let tileHeight: Double
+    let height: Double
+
+    init(count: Int, columns: Int, budget: Double) {
+        let rows = (count + columns - 1) / columns
+        let pitch = 33 + Self.gap
+        let limit = min(4, Double(rows))
+        let visible = min(limit, max(1, floor((budget + Self.gap) / pitch)))
+        guard visible > 0 else {
+            tileHeight = 48
+            height = 0
+            return
+        }
+        tileHeight = min(48, max(33, floor((budget + Self.gap) / visible) - Self.gap))
+        height = min(budget, visible * (tileHeight + Self.gap) - Self.gap)
+    }
+}
+
+/// Keep keyboard focus on the same control as a floating panel docks.
+private struct SidebarDockButton: NSViewRepresentable {
+    let store: BrowserStore
+    let reveal: SidebarRevealController
+    let pinned: Bool
+    let pendingHide: Bool
+    let enabled: Bool
+    let ink: Color
+
+    final class Control: NSButton {
+        weak var store: BrowserStore?
+        weak var reveal: SidebarRevealController?
+        var pinsSidebar = false
+        private var acceptsAction = false
+
+        func updateAvailability(_ enabled: Bool) {
+            acceptsAction = enabled
+            guard !enabled, window?.firstResponder === self else {
+                if isEnabled != enabled { isEnabled = enabled }
+                return
+            }
+            // Disabling a focused NSButton makes AppKit walk the key view loop.
+            // Wait until the SwiftUI layout that hid the panel has completed.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.acceptsAction else { return }
+                if let window = self.window, window.firstResponder === self { window.makeFirstResponder(nil) }
+                if !self.acceptsAction { self.isEnabled = false }
+            }
+        }
+
+        @objc func activate() {
+            guard acceptsAction, isEnabled, let store, store.sidebarVisible != pinsSidebar else { return }
+            if !pinsSidebar, let window, window.firstResponder === self { window.makeFirstResponder(nil) }
+            store.sidebarVisible = pinsSidebar
+        }
+        override func becomeFirstResponder() -> Bool {
+            let accepted = super.becomeFirstResponder()
+            if accepted { reveal?.setKeyboardFocus(true, source: self) }
+            return accepted
+        }
+        override func resignFirstResponder() -> Bool {
+            let accepted = super.resignFirstResponder()
+            if accepted { reveal?.setKeyboardFocus(false, source: self) }
+            return accepted
+        }
+    }
+
+    func makeNSView(context: Context) -> Control {
+        let button = Control()
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.symbolConfiguration = .init(pointSize: 12, weight: .medium)
+        button.target = button
+        button.action = #selector(Control.activate)
+        return button
+    }
+
+    func updateNSView(_ button: Control, context: Context) {
+        button.store = store
+        button.reveal = reveal
+        button.pinsSidebar = !pinned
+        button.updateAvailability(enabled)
+        button.contentTintColor = NSColor(ink)
+        let title = pendingHide ? "Cancel Hiding Sidebar" : (pinned ? "Hide Sidebar" : "Pin Sidebar")
+        if button.toolTip != title {
+            let icon = pendingHide ? "arrow.uturn.backward" : (pinned ? "sidebar.left" : "pin")
+            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: title)
+            button.setAccessibilityLabel(title)
+            button.toolTip = title
+        }
+    }
+
+    static func dismantleNSView(_ button: Control, coordinator: ()) {
+        button.reveal?.setKeyboardFocus(false, source: button)
+        button.store = nil
+    }
+}
+
+extension BrowserStore {
+    var sidebarInteractionBlocked: Bool {
+        commandVisible || onboardingVisible || primaryPeekView != nil ||
+            presentedPanel != nil || visibleRecentTabSwitcher != nil
+    }
+}
+
+private struct SidebarSpaceHeading: View {
+    @Environment(\.sidebarSpacePreview) private var preview
+    @ObservedObject var store: BrowserStore
+    let theme: AppearanceTheme
+
+    var body: some View {
+        let current = store.space.name.isEmpty ? "Space" : store.space.name
+        let destination = preview.flatMap { cue in
+            store.session.spaces.first(where: { $0.id == cue.destination }).map { $0.name.isEmpty ? "Space" : $0.name }
+        }
+        HStack(spacing: 6) {
+            if let preview, let destination {
+                let arrow = preview.forward ? "arrow.right.circle" : "arrow.left.circle"
+                let origin = Text(current).foregroundStyle(theme.secondaryInk)
+                let incoming = Text(destination).foregroundStyle(theme.ink)
+                if preview.forward { origin } else { incoming }
+                Image(systemName: preview.ready ? arrow + ".fill" : arrow)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(preview.ready ? theme.ink : theme.secondaryInk)
+                    .accessibilityHidden(true)
+                    .fixedSize()
+                if preview.forward { incoming } else { origin }
+            } else {
+                Text(current).foregroundStyle(theme.ink)
+            }
+        }
+        .font(.system(size: 12, weight: .semibold))
+        .lineLimit(1)
+        // Animate the shelf returning, without crossfading two copies of its title.
+        .animation(nil, value: preview)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(current)
+        .accessibilityValue(destination.map { preview?.ready == true ? "Release to switch to " + $0 : "Swipe toward " + $0 } ?? "")
+    }
+}
+
 /// The complete sidebar keeps its native tracking and chrome models owned by
 /// BrowserUI, while its layout has a separate SwiftUI dependency boundary.
 struct BrowserSidebar: View {
@@ -17,8 +160,13 @@ struct BrowserSidebar: View {
     let motion: Animation?
     let interactionBlocked: Bool
     let resizing: Bool
+    let pendingHide: Bool
+    let showsExtensionControls: Bool
     init(store: BrowserStore, chrome: NativeWindowChrome, reveal: SidebarRevealController,
-         width: Double, windowHeight: Double, motion: Animation?, interactionBlocked: Bool, resizing: Bool) {
+         width: Double, windowHeight: Double, motion: Animation?, interactionBlocked: Bool, resizing: Bool,
+         pendingHide: Bool = false, showsExtensionControls: Bool? = nil) {
+        self.pendingHide = pendingHide
+        self.showsExtensionControls = showsExtensionControls ?? (store.sidebarVisible || pendingHide)
         self.store = store; self.chrome = chrome; self.reveal = reveal
         self.width = width; self.windowHeight = windowHeight; self.motion = motion
         self.interactionBlocked = interactionBlocked; self.resizing = resizing
@@ -56,17 +204,15 @@ struct BrowserSidebar: View {
         let favorites = store.favorites
         let columns = appearance.columns(for: width)
         let hasMiniPlayer = showsMiniPlayer
-        let favoriteRows = Double((favorites.count + columns - 1) / columns)
         // Reserve chrome, both section headers and the footer before dividing the scrollable space.
         let pool = max(0, windowHeight - chrome.height - 197 - (favorites.isEmpty ? 0 : 8) - (hasMiniPlayer ? 72 : 0))
         let rowHeight = appearance.rowHeight + 3
         let pinnedCollapsed = space.pinnedShelfCollapsed == true
         let pinnedDemand = pinnedCollapsed ? 0 : max(32, lists.saved.height(rowHeight: appearance.rowHeight))
         let todayDemand = max(32, Double(today.count) * rowHeight)
-        let favoriteDemand = min(224, max(0, favoriteRows * 55 - 7))
         let favoriteBudget = max(pool * 0.30, pool - pinnedDemand - todayDemand)
-        let favoritesHeight = min(favoriteDemand, favoriteBudget)
-        let remaining = pool - favoritesHeight
+        let grid = SidebarFavoriteGrid(count: favorites.count, columns: columns, budget: favoriteBudget)
+        let remaining = pool - grid.height
         // Keep the shelves separately scrollable and let them use space Today doesn't need.
         let pinnedBudget = max(min(260, remaining * 0.5), remaining - todayDemand)
         let pinnedHeight = min(pinnedDemand, pinnedBudget)
@@ -75,49 +221,55 @@ struct BrowserSidebar: View {
         let availableChrome = max(0, width - chromeLeading - chromeTrailing)
         let navigationButtonsWidth = 4 * 20.0
         let extensionsWidth = 22.0
-        let standardSpacing = 7.0
-        let extensionsInTitlebar = availableChrome >= navigationButtonsWidth + extensionsWidth + 4 * standardSpacing
-        let chromeSpacing = extensionsInTitlebar ? standardSpacing : max(0, min(standardSpacing, (availableChrome - navigationButtonsWidth) / 3))
+        // Use the extra space between the buttons before moving Extensions
+        // beside the address. Keep all five hit targets at their normal size.
+        let fiveButtonGap = (availableChrome - navigationButtonsWidth - extensionsWidth) / 4
+        let extensionsInTitlebar = fiveButtonGap >= 4
+        let chromeSpacing = max(0, min(7, extensionsInTitlebar ? fiveButtonGap : (availableChrome - navigationButtonsWidth) / 3))
+        let navigation = store.primaryPageBackend?.navigationSnapshot?.state
+        let address = store.primaryWebsiteView?.url ?? store.sidebarAddressURL
+        let isWebsite = address.flatMap(QuickBrowseRouting.host(for:)) != nil
         let extensions = ExtensionControls(store: store, web: store.primaryWebsiteView)
             .frame(width: extensionsWidth, height: 26)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: chromeSpacing) {
-                mini("sidebar.left", "Hide Sidebar") { store.sidebarVisible = false }
-                mini("arrow.left", "Back") { store.primaryWebsiteView?.goBack() }.disabled(store.primaryWebsiteView?.canGoBack != true)
-                mini("arrow.right", "Forward") { store.primaryWebsiteView?.goForward() }.disabled(store.primaryWebsiteView?.canGoForward != true)
-                mini(store.primaryWebsiteView?.isLoading == true ? "xmark" : "arrow.clockwise", "Reload / Stop") { if store.primaryWebsiteView?.isLoading == true { store.primaryWebsiteView?.stopLoading() } else { store.primaryWebsiteView?.reload() } }
-                if extensionsInTitlebar { extensions }
+                SidebarDockButton(store: store, reveal: reveal, pinned: store.sidebarVisible, pendingHide: pendingHide,
+                                  enabled: !interactionBlocked && (store.sidebarVisible || reveal.revealed || pendingHide),
+                                  ink: theme.ink)
+                    .frame(width: 20, height: 24).opacity(0.65)
+                mini("arrow.left", "Back") { store.primaryPageBackend?.navigate(.back) }.disabled(navigation?.canGoBack != true)
+                mini("arrow.right", "Forward") { store.primaryPageBackend?.navigate(.forward) }.disabled(navigation?.canGoForward != true)
+                mini(navigation?.isLoading == true ? "xmark" : "arrow.clockwise", "Reload / Stop") { store.primaryPageBackend?.navigate(.reloadOrStop) }
+                if extensionsInTitlebar && showsExtensionControls { extensions }
             }.padding(.leading, chromeLeading).padding(.trailing, chromeTrailing)
                 .frame(maxWidth: .infinity, alignment: .leading).frame(height: chrome.height)
                 .background(NativeChromeReader(chrome: chrome))
-            HStack(spacing: 8) {
-                Button { store.showCommand() } label: {
-                    HStack {
-                        if store.currentView?.url?.scheme == "https" && store.currentView?.hasOnlySecureContent == true { Image(systemName: "lock.fill").font(.system(size: 9)).opacity(0.5) }
-                        Text(EaselRoute.isNative(store.sidebarAddressURL?.absoluteString ?? "") ? "Easel" : (store.sidebarAddressURL?.host ?? "Search or enter URL")).font(.system(size: 12, weight: .medium)).lineLimit(1)
-                        Spacer(minLength: 0)
-                    }.padding(.horizontal, 12).frame(height: 36)
-                        .background(theme.tile, in: RoundedRectangle(cornerRadius: 10))
-                }.buttonStyle(.plain)
+            HStack(spacing: extensionsInTitlebar ? 8 : 4) {
+                BrowserAddressControl(store: store, inTitlebar: false, compactInsets: !extensionsInTitlebar)
                 ReaderControl(store: store, web: store.primaryPeekView ?? store.currentView)
-                if !extensionsInTitlebar { extensions }
+                if !extensionsInTitlebar && showsExtensionControls { extensions }
             }.padding(.horizontal, 8).padding(.bottom, 8)
             VStack(alignment: .leading, spacing: 0) {
                 if !favorites.isEmpty {
                     SidebarTabScrollView(positions: sidebarTabPositions(favorites), focusedTab: store.focusedID,
                                          theme: theme, motion: motion, showsIndicators: false) {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: columns), spacing: 7) {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: SidebarFavoriteGrid.gap), count: columns),
+                              spacing: SidebarFavoriteGrid.gap) {
                         ForEach(favorites) { tab in
                             let actions = tab.pinned ? store.pinnedAddressActions(for: tab.id) : .unavailable
                             Button { store.selectAny(tab.id) } label: {
-                                SiteBadge(url: tab.homeURL ?? tab.url, large: true, image: appearance.showFavicons ? store.siteIcons[tab.id] : nil).frame(maxWidth: .infinity).frame(height: 48).background(store.focusedID == tab.id ? theme.selected : theme.tile, in: RoundedRectangle(cornerRadius: 10))
+                                SiteBadge(url: tab.homeURL ?? tab.url, large: true, image: appearance.showFavicons ? store.siteIcons[tab.id] : nil)
+                                    .frame(maxWidth: .infinity).frame(height: grid.tileHeight)
+                                    .background(store.focusedID == tab.id ? theme.selected : theme.tile, in: RoundedRectangle(cornerRadius: 10))
                             }.buttonStyle(.plain).help(tab.sidebarTitle).accessibilityLabel(tab.sidebarTitle)
                                 .onDrag { store.beginSidebarTabDrag(tab.id) }.contextMenu {
                                     PinnedAddressMenu(store: store, tabID: tab.id, actions: actions)
                                     Button("Rename Tab…") { store.requestRenameSidebarTab(tab.id) }.disabled(!store.canModifyLocalMetadata)
+                                    LocalTitleRestoreAction(store: store, tabID: tab.id)
                                     if tab.customTitle != nil {
                                         Button("Restore Tab Name") { store.restoreSidebarTabName(tab.id) }.disabled(!store.canModifyLocalMetadata)
                                     }
+                                    SidebarTabAudioMenu(store:store,tabID:tab.id)
                                     Button("Duplicate Tab") { store.duplicateSidebarTab(tab.id) }.disabled(!store.canDuplicateSidebarTab(tab.id))
                                     TabFolderDestinations(store: store, tabID: tab.id, spaceID: store.space.id)
                                     Button("Remove from Favorites") { store.toggleFavorite(tab.id) }.disabled(!store.canModifyLocalMetadata)
@@ -132,10 +284,10 @@ struct BrowserSidebar: View {
                                 .sidebarTabScrollTarget(tab.id)
                         }
                     }
-                    }.frame(height: favoritesHeight).accessibilityLabel("Favorites").padding(.horizontal, 8).padding(.bottom, 8).onDrop(of: SidebarTabDrag.dropTypes, delegate: TabDrop(store: store, section: .favorites))
+                    }.frame(height: grid.height).accessibilityLabel("Favorites").padding(.horizontal, 8).padding(.bottom, 8).onDrop(of: SidebarTabDrag.dropTypes, delegate: TabDrop(store: store, section: .favorites))
                 }
                 HStack {
-                    Text(store.space.name.isEmpty ? "Space" : store.space.name).font(.system(size: 12, weight: .semibold)).opacity(0.5)
+                    SidebarSpaceHeading(store: store, theme: theme)
                     Spacer()
                     Menu {
                         Button("Manage Spaces…") { store.showSpacesManager() }
@@ -144,9 +296,31 @@ struct BrowserSidebar: View {
                         Button("Customize…") { store.appearanceVisible = true }.disabled(!store.canModifyLocalMetadata)
                         Button("Boost This Site…") { do { try store.requestBoostEditor(for: store.primaryPeekView ?? store.currentView) } catch { store.message = error.localizedDescription } }
                         Button("Extensions…") {store.requestExtensionManager()}
-                        Menu("Theme") { ForEach(SidebarTheme.allCases) { choice in Button(choice.name) { withAnimation(motion) { store.setTheme(choice) } } } }.disabled(!store.canModifyLocalMetadata)
+                        Menu("Theme") {
+                            if !store.savedThemes.isEmpty {
+                                Section("My Themes") {
+                                    ForEach(store.savedThemes) { item in
+                                        Button {
+                                            do { try withAnimation(motion) { try store.applyTheme(item, to: space.id) } }
+                                            catch { store.message = error.localizedDescription }
+                                        } label: {
+                                            if item.palette == theme.palette { Label(item.name, systemImage: "checkmark") }
+                                            else { Text(item.name) }
+                                        }
+                                    }
+                                }
+                            }
+                            ForEach(SidebarTheme.allCases) { choice in
+                                Button(choice.name) {
+                                    guard store.space.id == space.id, store.canManageSpace(space.id) else { return }
+                                    withAnimation(motion) { store.setTheme(choice) }
+                                }
+                            }
+                        }.disabled(!store.canManageSpace(space.id))
                         Button("Split View") { store.toggleSplit() }
-                        Button("Bookmark Page") { store.addBookmark() }.disabled(store.isPrivate || !store.savingEnabled || store.profileUnavailable(store.activeProfileID))
+                        Button("Bookmark Page") { store.addBookmark() }
+                            .disabled(store.isPrivate || !store.savingEnabled || store.profileUnavailable(store.activeProfileID) ||
+                                      store.profileDataOperationInProgress || (store.pageEngine == .chromium && !isWebsite))
                         spaceProfileMenu
                     } label: { Image(systemName: "ellipsis") }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).accessibilityLabel("Space settings")
                 }.padding(.horizontal, 16).frame(height: 36)
@@ -154,14 +328,16 @@ struct BrowserSidebar: View {
                                  height: pinnedHeight, layout: lists.saved, collapsed: pinnedCollapsed)
                 Rectangle().fill(theme.ink.opacity(0.12)).frame(height: 1).padding(.horizontal, 18).padding(.vertical, 6)
                 HStack {
-                    Text("Today").font(.system(size: 11, weight: .semibold)).opacity(0.5)
+                    Text("Today").font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.secondaryInk)
                     Spacer(minLength: 4)
                     if !today.isEmpty {
                         Button("Clear") { store.clearTodayTabs() }
-                            .font(.system(size: 10)).buttonStyle(.plain).opacity(0.4)
+                            .font(.system(size: 11)).buttonStyle(.plain).foregroundStyle(theme.secondaryInk)
                             .disabled(store.clearingToday).help("Close inactive Today tabs")
                     }
-                    Button { store.showCommand(new: true) } label: { Label("New Tab", systemImage: "plus").font(.system(size: 12)).opacity(0.5) }.buttonStyle(.plain)
+                    Button { store.showCommand(new: true) } label: {
+                        Label("New Tab", systemImage: "plus").font(.system(size: 12, weight: .medium))
+                    }.buttonStyle(.plain).help("New Tab (⌘T)")
                 }.padding(.horizontal, 18).frame(height: 32).onDrop(of: SidebarTabDrag.dropTypes, delegate: TabDrop(store: store, section: .today))
                 SidebarTabScrollView(positions: lists.todayPositions, focusedTab: store.focusedID, theme: theme, motion: motion) {
                     LazyVStack(alignment: .leading, spacing: 3) {
@@ -177,7 +353,8 @@ struct BrowserSidebar: View {
                 enabled: canSwipeSpaces,
                 motion: motion,
                 select: { destination in
-                    guard nearbySpaces == swipeSpaces, canSwipeSpaces else { return }
+                    // A keyboard shortcut can open an overlay before SwiftUI updates this gesture.
+                    guard nearbySpaces == swipeSpaces, canSwipeSpaces, !store.sidebarInteractionBlocked else { return }
                     store.selectSpace(destination)
                 }
             ))
@@ -207,20 +384,38 @@ struct BrowserSidebar: View {
                 Spacer(minLength: 0)
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 5) {
                             ForEach(Array(store.session.spaces.enumerated()), id: \.element.id) { index, space in
                                 Button { store.selectSpace(space.id) } label: {
-                                    Image(systemName: space.icon ?? SpaceSymbol.defaultName(at:index)).font(.system(size: 11)).opacity(store.session.selectedSpace == space.id ? 1 : 0.3).frame(width: 19, height: 26)
+                                    let selected = store.session.selectedSpace == space.id
+                                    Image(systemName: space.icon ?? SpaceSymbol.defaultName(at:index))
+                                        .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                        .foregroundStyle(selected ? theme.ink : theme.secondaryInk)
+                                        .frame(width: 24, height: 24)
+                                        .background(selected ? theme.selected : .clear, in: RoundedRectangle(cornerRadius: 7))
+                                        .contentShape(Rectangle())
                                 }.buttonStyle(.plain).help(store.isPrivate ? space.name : "\(space.name) · \(store.profiles.first(where: { $0.id == space.effectiveProfileID })?.name ?? "Profile")").id(space.id)
+                                    .accessibilityLabel(space.name)
+                                    .accessibilityAddTraits(store.session.selectedSpace == space.id ? .isSelected : [])
                                     .onDrag { NSItemProvider(object:("alcove-space:" + space.id.uuidString) as NSString) }
                                     .onDrop(of: SidebarTabDrag.dropTypes, delegate: SpaceDrop(store:store,target:space.id))
                                     .contextMenu { SpaceActionItems(store:store,spaceID:space.id) }
                             }
                         }.frame(minHeight: 26)
-                    }.onChange(of: store.session.selectedSpace) { _, id in
+                    }
+                    // The toolbar buttons also change the available width. On
+                    // first layout or a resize, move only far enough to fit the
+                    // selected icon. Ordinary scrolling leaves the width alone.
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                        guard width > 0 else { return }
+                        withAnimation(nil) { proxy.scrollTo(store.session.selectedSpace) }
+                    }
+                    .onChange(of: store.session.selectedSpace) { _, id in
                         withAnimation(motion) { proxy.scrollTo(id, anchor: .center) }
                     }
-                        .onChange(of:store.session.spaces.map(\.id)) { _,_ in proxy.scrollTo(store.session.selectedSpace,anchor:.center) }
+                    .onChange(of: store.session.spaces.map(\.id)) { _, _ in
+                        proxy.scrollTo(store.session.selectedSpace, anchor: .center)
+                    }
                 }
                 Spacer(minLength: 0)
                 Menu { Button("New Easel") { store.requestNewEasel() }.disabled(!store.canManageSpace(store.space.id)); Button("Capture Page to Easel…") { store.requestPageCapture() }.disabled(!store.canRequestPageCapture); Divider(); Button("Manage Spaces…") { store.showSpacesManager() }; Button("Recently Deleted Spaces") { store.showSpacesManager(deleted:true) }; spaceProfileMenu; Button("New Space…") { store.requestNewSpace() }.disabled(!store.canModifyLocalMetadata || store.profileDataOperationInProgress || (!store.isPrivate && store.profileUnavailable(store.activeProfileID))); Button("Settings…") { store.settingsVisible = true }; Button("Customize…") { store.appearanceVisible = true }.disabled(!store.canModifyLocalMetadata); ForEach(store.session.spaces) { s in Button(s.name) { store.selectSpace(s.id) } } } label: { Image(systemName: "plus").font(.system(size: 15)) }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 20).accessibilityLabel("Create an Easel, manage Spaces and settings")
@@ -250,6 +445,9 @@ struct BrowserSidebar: View {
         }
     }
     private func mini(_ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 12, weight: .medium)).frame(width: 20, height: 24) }.buttonStyle(.plain).opacity(0.65).help(help)
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 12, weight: .medium))
+                .frame(width: 20, height: 24).contentShape(Rectangle())
+        }.buttonStyle(.plain).opacity(0.65).help(help).accessibilityLabel(help)
     }
 }

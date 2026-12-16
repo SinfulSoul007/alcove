@@ -13,6 +13,21 @@ enum SidebarSavedSelection: Equatable {
 fileprivate enum SidebarSavedRowID: Hashable {
     case tab(UUID)
     case folder(String)
+    case emptyFolder(String)
+}
+
+fileprivate enum SidebarSavedRow: Identifiable {
+    case tab(BrowserCore.Tab, depth: Int)
+    case folder(SidebarFolderTree.Row)
+    case emptyFolder(SidebarFolderTree.Row)
+
+    var id: SidebarSavedRowID {
+        switch self {
+        case .tab(let tab, _): return tab.savedRowID
+        case .folder(let folder): return folder.savedRowID
+        case .emptyFolder(let folder): return .emptyFolder(folder.name)
+        }
+    }
 }
 
 private extension BrowserCore.Tab {
@@ -44,6 +59,7 @@ struct SidebarSavedLayout {
     let topLevelTabs: [BrowserCore.Tab]
     let tabsByFolder: [String: [BrowserCore.Tab]]
     let folders: [SidebarFolderTree.Row]
+    fileprivate let rows: [SidebarSavedRow]
     fileprivate let visiblePositions: [SidebarSavedRowID: Int]
     private let collapsedFolders: Set<String>
     private let visibleTabCount: Int
@@ -64,17 +80,24 @@ struct SidebarSavedLayout {
         topLevelTabs = grouped[nil] ?? []
         tabsByFolder = byFolder
 
+        var rows = topLevelTabs.map { SidebarSavedRow.tab($0, depth: 0) }
         var visibleRows = topLevelTabs.map(\.savedRowID)
         var tabCount = topLevelTabs.count
         var emptyFolders = 0
         for folder in folders {
+            rows.append(.folder(folder))
             visibleRows.append(folder.savedRowID)
             guard folder.expanded else { continue }
             let folderTabs = byFolder[folder.name, default: []]
+            rows.append(contentsOf: folderTabs.map { .tab($0, depth: folder.depth + 1) })
             visibleRows.append(contentsOf: folderTabs.map(\.savedRowID))
             tabCount += folderTabs.count
-            if folderTabs.isEmpty && tree.children(of: folder.name).isEmpty { emptyFolders += 1 }
+            if folderTabs.isEmpty && tree.children(of: folder.name).isEmpty {
+                emptyFolders += 1
+                rows.append(.emptyFolder(folder))
+            }
         }
+        self.rows = rows
         visibleTabCount = tabCount
         visiblePositions = Dictionary(visibleRows.enumerated().map { ($0.element, $0.offset) },
                                       uniquingKeysWith: { first, _ in first })
@@ -146,7 +169,8 @@ struct SidebarSavedTabs: View {
                         Text("Pinned").font(.system(size: 11, weight: showsSelection ? .bold : .semibold))
                         Spacer(minLength: 0)
                         if showsSelection { activeTabDot }
-                    }.opacity(showsSelection ? 1 : 0.65).frame(height: 26).contentShape(Rectangle())
+                    }.foregroundStyle(showsSelection ? theme.ink : theme.secondaryInk)
+                        .frame(height: 26).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel("Pinned")
                     .accessibilityValue(disclosureValue(expanded: !collapsed, showsSelection: showsSelection))
                     .help(collapsed ? "Expand Pinned" : "Collapse Pinned")
@@ -168,28 +192,25 @@ struct SidebarSavedTabs: View {
         else { focusedRow = store.focusedID.map(SidebarSavedRowID.tab) }
         return SidebarTabScrollView(positions: layout.visiblePositions, focusedTab: focusedRow, theme: theme, motion: motion) {
             LazyVStack(alignment: .leading, spacing: 3) {
-                ForEach(layout.topLevelTabs, id: \.savedRowID) { tab in
-                    savedRow(tab).sidebarTabScrollTarget(tab.savedRowID)
-                }
-                ForEach(layout.folders, id: \.savedRowID) { folder in
-                    folderHeader(folder, in: spaceID, showsSelection: selection == .folder(folder.name))
-                        .sidebarTabScrollTarget(folder.savedRowID)
-                    if folder.expanded {
-                        let tabs = layout.tabsByFolder[folder.name, default: []]
-                        ForEach(tabs, id: \.savedRowID) { tab in
-                            savedRow(tab).padding(.leading, indentation(folder.depth + 1)).sidebarTabScrollTarget(tab.savedRowID)
-                        }
-                        if tabs.isEmpty && layout.tree.children(of: folder.name).isEmpty {
-                            Text("Drop tabs here").font(.system(size: 11))
-                                .foregroundStyle(theme.ink.opacity(0.4)).frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.leading, indentation(folder.depth + 1) + 12).frame(height: 21)
-                                .onDrop(of: SidebarTabDrag.dropTypes, delegate: TabDrop(store: store, section: .pinned, folder: folder.name))
-                        }
+                // A tab keeps one ForEach parent when its folder changes. Moving
+                // between nested ForEach scopes can retain its previous inset.
+                ForEach(layout.rows) { row in
+                    switch row {
+                    case .tab(let tab, let depth):
+                        savedRow(tab).padding(.leading, indentation(depth)).sidebarTabScrollTarget(row.id)
+                    case .folder(let folder):
+                        folderHeader(folder, in: spaceID, showsSelection: selection == .folder(folder.name))
+                            .sidebarTabScrollTarget(row.id)
+                    case .emptyFolder(let folder):
+                        Text("Drop tabs here").font(.system(size: 11))
+                            .foregroundStyle(theme.secondaryInk).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, indentation(folder.depth + 1) + 12).frame(height: 21)
+                            .onDrop(of: SidebarTabDrag.dropTypes, delegate: TabDrop(store: store, section: .pinned, folder: folder.name))
                     }
                 }
                 if empty {
-                    Text("Drag tabs here to keep them").font(.system(size: 11))
-                        .foregroundStyle(theme.ink.opacity(0.35)).padding(.horizontal, 10)
+                    Text("Drop tabs here to pin").font(.system(size: 11))
+                        .foregroundStyle(theme.secondaryInk).padding(.horizontal, 10)
                         .frame(maxWidth: .infinity, alignment: .leading).frame(height: height)
                 } else {
                     Color.clear.frame(height: 8).contentShape(Rectangle())
@@ -229,10 +250,14 @@ struct SidebarSavedTabs: View {
             HStack(spacing: 6) {
                 Image(systemName: folder.expanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 8, weight: .semibold)).frame(width: 9)
-                    .foregroundStyle(theme.ink.opacity(0.55)).accessibilityHidden(true)
-                Label(name, systemImage: "folder.fill")
+                    .foregroundStyle(theme.secondaryInk).accessibilityHidden(true)
+                Label {
+                    Text(name).foregroundStyle(theme.ink)
+                } icon: {
+                    Image(systemName: "folder.fill").foregroundStyle(theme.accent)
+                }
                     .font(.system(size: 12 * appearance.textScale, weight: showsSelection ? .semibold : .medium))
-                    .foregroundStyle(theme.accent).lineLimit(1)
+                    .lineLimit(1)
                 if showsSelection {
                     Spacer(minLength: 2)
                     activeTabDot

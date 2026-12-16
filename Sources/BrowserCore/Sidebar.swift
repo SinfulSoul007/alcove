@@ -29,7 +29,7 @@ extension Session {
             tab.favorite = nil; tab.pinned = true; tab.folder = nil
             tab.homeURL = tab.homeURL ?? tab.url; tab.pinnedTitle = tab.pinnedTitle ?? tab.title
         case .today:
-            tab.favorite = nil; tab.pinned = false; tab.folder = nil; tab.homeURL = nil; tab.pinnedTitle = nil
+            tab.favorite = nil; tab.pinned = false; tab.folder = nil; tab.homeURL = nil; tab.pinnedTitle = nil; tab.originalPinnedTitle = nil
         }
         if let target, let insertion = spaces[dest].tabs.firstIndex(where: { $0.id == target }) { spaces[dest].tabs.insert(tab, at: insertion) }
         else { spaces[dest].tabs.append(tab) }

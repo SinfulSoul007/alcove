@@ -13,7 +13,7 @@ The build never includes source-user sessions, browsing history or Keychain mate
 
 ## Ongoing updates
 
-Every code push and pull request runs `.github/workflows/ci.yml` and retains verified preview artifacts; a documentation-only commit may use GitHub's CI-skip marker after its documentation checks. In-app checks query public releases, compare semantic versions, filter stable and preview channels, and prefer the universal DMG. Automatic checks are opt-in and throttled to one attempt per day. Starting with 0.20, the pinned publisher key authenticates the offered installer's length and checksum. Use **Verify Download** to check a chosen file against that signed metadata. Download and install updates manually.
+Every code push and pull request runs `.github/workflows/ci.yml` and retains verified preview artifacts. A documentation-only commit may use GitHub's CI-skip marker after its documentation checks. In-app checks query public releases, compare semantic versions, filter stable and preview channels, and prefer the universal DMG. Automatic checks are opt-in and throttled to one attempt per day. Starting with 0.20, the pinned publisher key authenticates the offered installer's length and checksum. Use **Verify Download** to check a chosen file against that signed metadata. The development branch also offers **Download & Verify** for authenticated offers. Test cancellation, an existing destination and a successful save in the sandboxed app before shipping. Verify that the saved installer still has its quarantine metadata. The user opens and installs the update manually.
 
 The manual `package-dmg.yml` workflow remains available to add a DMG to an older ZIP-only preview. New releases use the tag workflow so publication follows mounted-image verification.
 
@@ -28,6 +28,12 @@ The published 0.20 preview pins `2LeSS0NhVxzm0E6xTeqEcFpdL1PyZ9LgLd1APsA71rg=`. 
 The `alcove-release-signing` environment accepts only tag refs matching `v*-preview.*`; branches cannot deploy to it. Repository write access also permits creating matching tags, so review access before adding collaborators. Store the private key only as the environment secret, using `gh secret set ALCOVE_UPDATE_SIGNING_KEY --env alcove-release-signing --repo SinfulSoul007/alcove` with its base64 value supplied through stdin. Never put the value in a command argument, repository file or build artifact. Setting up the environment and pin does not establish a working public release transition: the secret, tagged publication, downloaded manifest signature and installer bytes must all be verified before claiming that transition works.
 
 The first public signed-metadata release, `v0.20.0-preview.1`, passed that transition on 2026-11-24. The downloaded manifest authenticated both actual installers with the pinned key; altered payloads and a different publisher key were rejected. The production update client discovered the public offer, verified its installer, rejected a same-size modified file and reported the current version up to date. See the [release verification record](docs/releases/0.20.0-preview-verification.md). Older previews without the pinned key do not gain publisher authentication until upgraded.
+
+## Source-built Chromium updates
+
+Alcove Chromium Derived has its own preview tags `vMAJOR.MINOR.PATCH-chromium-derived-preview.NUMBER` and ARM64 installers `AlcoveChromiumDerived-VERSION-arm64-preview.{dmg,zip}`. The publisher metadata is `AlcoveChromiumDerived-update-manifest-v1.{json,sig}`. The publisher’s signature covers the installer name, release tag and product. The WebKit and retained Chromium updater products have their own installer names and signed metadata.
+
+The derived compiler-only packager records the release identity with runtime qualification set to false. Its updater remains disabled. Future derived distribution requires a qualified installed application and an eligible signed installer before publication. `scripts/sign-preview-update.sh` accepts the explicit product `dev.openbrowser.chromium-derived-preview` for its matching installer checksums and tag. The existing WebKit tag workflow excludes that tag family. Publisher metadata signing does not provide Apple code signing or notarization.
 
 ## Future trusted releases
 

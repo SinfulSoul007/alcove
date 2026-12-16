@@ -20,6 +20,7 @@ extension BrowserStore {
     /// Only a new temporary session may attach a controller. Existing documents require
     /// an explicit reopen flow, since WKWebView configurations cannot change in place.
     func associateExtensions(with owner:BrowserWindowOwner,profileID:UUID) throws {
+        guard pageEngine == .webKit, owner.store.pageEngine == .webKit else { throw ProfileError.wrongEngine }
         guard isPrivate,!isShuttingDown,!owner.isClosed,!owner.store.isPrivate else {throw ExtensionHostError.closed}
         guard views.isEmpty,peekPages.isEmpty,extensionHosting == nil else {throw QuickBrowseError.consentRequired}
         let normal = owner.store

@@ -24,6 +24,9 @@ extension BrowserStore {
             let owningTabID = capture?.key.tabID ?? id
             guard let web = views[id], viewProfileIDs[id] == profile, quickProfileID(id) == nil,
                   (windowGroup?.presentation(tabID: owningTabID, in: self) ?? .owned) == .owned else { return nil }
+            // Audio-only callers can skip silent pages before a native query.
+            // The callback still rechecks evidence after an active-page reply.
+            if audibleOnly, SidebarAudioState.playing(in: web) != true { return nil }
             let title = tab.title.isEmpty ? (web.url?.host ?? tab.sidebarTitle) : tab.title
             let entry = SidebarPlaybackTab(
                 id: id, profileID: profile, title: title, owningTabID: owningTabID, view: ObjectIdentifier(web),

@@ -21,6 +21,24 @@ extension BrowserStore {
             try commitQuickDocument(candidate, discarding: ids, beforePublish: beforePublish)
         } else { try commitProfileDocument(candidate,discarding:ids,resetting:spaceID,beforePublish:beforePublish) }
     }
+    /// Publish the new Space and onboarding preferences together. A failed
+    /// write must leave the editor open without starting an update check.
+    func finishOnboarding(space draft: WelcomeSpaceDraft, density: SidebarDensity?, automaticChecks: Bool?) throws {
+        guard onboardingVisible, space.id == draft.spaceID else { throw WelcomeSpaceDraft.Conflict.changed }
+        let index = try requireManagedSpace(draft.spaceID)
+        var candidate = makeDocument()
+        candidate.session.spaces[index] = try draft.applying(to: candidate.session.spaces[index])
+        if let density {
+            var settings = appearance
+            settings.density = density
+            candidate.preferences.appearance = settings
+        }
+        if let automaticChecks { candidate.preferences.automaticUpdateChecks = automaticChecks }
+        candidate.preferences.onboardingCompleted = true
+        try commitSpaceDocument(candidate)
+        onboardingVisible = false
+        onboardingDidFinish?()
+    }
     @discardableResult func createSpace(name:String,profileID:UUID? = nil) throws -> UUID {
         let owner = isPrivate ? BrowserProfile.defaultID : (profileID ?? activeProfileID)
         try requireSpaceProfile(owner)
@@ -35,6 +53,39 @@ extension BrowserStore {
         let index = try requireManagedSpace(id), cleaned = try SpaceSymbol.cleanedName(name)
         guard session.spaces[index].name != cleaned else { return }
         var candidate = makeDocument(); candidate.session.spaces[index].name = cleaned; try commitSpaceDocument(candidate)
+    }
+    var savedThemes: [SavedTheme] { preferences.savedThemes?.items ?? [] }
+
+    private func editThemes(in id: UUID, _ edit: (inout SavedThemes) throws -> Void) throws {
+        guard space.id == id else { throw SpaceManagementError.missingSpace }
+        _ = try requireManagedSpace(id)
+        var candidate = makeDocument()
+        var library = candidate.preferences.savedThemes ?? SavedThemes()
+        try edit(&library)
+        candidate.preferences.savedThemes = library.items.isEmpty ? nil : library
+        try commitSpaceDocument(candidate)
+    }
+
+    func saveCurrentTheme(in id: UUID, name: String) throws {
+        try editThemes(in: id) { try $0.save(activeTheme.palette, name: name) }
+    }
+
+    func renameTheme(_ theme: SavedTheme, in id: UUID, to name: String) throws {
+        try editThemes(in: id) { try $0.rename(theme, to: name) }
+    }
+
+    func removeTheme(_ theme: SavedTheme, in id: UUID) throws {
+        try editThemes(in: id) { try $0.remove(theme) }
+    }
+
+    func applyTheme(_ theme: SavedTheme, to id: UUID) throws {
+        guard space.id == id else { throw SpaceManagementError.missingSpace }
+        let index = try requireManagedSpace(id)
+        guard savedThemes.contains(theme) else { throw SavedThemes.Failure.changed }
+        guard space.customTheme != theme.palette else { return }
+        var candidate = makeDocument()
+        candidate.session.spaces[index].customTheme = theme.palette
+        try commitSpaceDocument(candidate)
     }
     func setSpaceIcon(_ id:UUID,icon:String) throws {
         let index = try requireManagedSpace(id)

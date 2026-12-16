@@ -35,7 +35,9 @@ jobs:
           version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' stage/Alcove.app/Contents/Info.plist)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           codesign --verify --deep --strict stage/Alcove.app
-          lipo stage/Alcove.app/Contents/MacOS/Alcove -verify_arch arm64 x86_64
+          for arch in arm64 x86_64; do
+            lipo stage/Alcove.app/Contents/MacOS/Alcove -verify_arch "$arch"
+          done
           ln -s /Applications stage/Applications
           cat > 'stage/READ ME FIRST.txt' <<'NOTE'
           Alcove — Unsigned Preview

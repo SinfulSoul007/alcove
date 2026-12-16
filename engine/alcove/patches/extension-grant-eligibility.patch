@@ -1,0 +1,13 @@
+diff --git a/engine/chromium/src/chrome/browser/ardia/ac_extensions.cc b/engine/chromium/src/chrome/browser/ardia/ac_extensions.cc
+--- a/engine/chromium/src/chrome/browser/ardia/ac_extensions.cc
++++ b/engine/chromium/src/chrome/browser/ardia/ac_extensions.cc
+@@ -109,7 +109,9 @@
+       .Set("homepageUrl", info.home_page.url.empty()
+                               ? base::Value()
+                               : base::Value(info.home_page.url))
++      .Set("incognitoAccessAvailable", info.incognito_access.is_enabled)
+       .Set("incognito", info.incognito_access.is_active)
++      .Set("fileAccessAvailable", info.file_access.is_enabled)
+       .Set("fileAccess", info.file_access.is_active)
+       .Set("userScriptsAvailable", info.user_scripts_access.is_enabled)
+       .Set("userScripts", info.user_scripts_access.is_active)

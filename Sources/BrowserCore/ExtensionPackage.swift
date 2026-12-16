@@ -32,15 +32,75 @@ public struct InstalledExtensionPackage:Sendable {
     public let url:URL
     public let created:Bool
     public let digest:String
-    fileprivate let parent:ExtensionDirectory?
-    fileprivate let directory:ExtensionDirectory?
+    fileprivate let root:ExtensionDirectory
+    fileprivate let owner:ExtensionDirectory
+    fileprivate let parent:ExtensionDirectory
+    fileprivate let directory:ExtensionDirectory
+
+    /// Check the published directory chain against the original descriptors.
+    /// A new revision retains its staging descriptor after the atomic rename.
+    public func validatePublishedRevision() throws {
+        try root.verifyPath()
+        try root.verifyChild(owner.url.lastPathComponent,matching:owner)
+        try owner.verifyChild(parent.url.lastPathComponent,matching:parent)
+        try parent.verifyChild(digest,matching:directory)
+        try parent.verifyPath()
+    }
+
     public func removeIfCreated() throws {
-        guard created, let parent, let directory, try parent.existingChild(digest) != nil else { return }
+        guard created, try parent.existingChild(digest) != nil else { return }
         try parent.remove(digest,matching:directory)
     }
 }
 
 public enum ExtensionPackage {
+    /// Keep the signed CRX intact for Chromium. Inspect the same authenticated
+    /// archive in memory, without installing or executing any resources.
+    public final class NativeStoreCRX: @unchecked Sendable {
+        public let listing: ExtensionStoreLocation
+        public let manifest: ExtensionManifest
+        private let parent: ExtensionDirectory, stage: ExtensionDirectory
+        private let original: stat
+        private let file = "extension.crx"
+
+        public init(data: Data, listing: ExtensionStoreLocation, stagingRoot: URL) throws {
+            guard EngineExtensionStoreListing.permitsPackage(listing) else { throw ExtensionStoreError.invalidLocation }
+            let verified = try ExtensionCRX.verify(data, expectedID: listing.id, requireStoreProof: true)
+            manifest = try ExtensionPackage.inspectedManifest(ExtensionZIP.read(verified.archive), chromiumStoreReview: true)
+            self.listing = listing
+            parent = try ExtensionDirectory(url: stagingRoot, create: true, owned: true)
+            stage = try parent.child(UUID().uuidString, create: true, exclusive: true)
+            do {
+                try ExtensionPackage.write([ExtensionZIPEntry(path: file, isDirectory: false, data: data)], to: stage)
+                var info = stat()
+                guard fstatat(stage.fd, file, &info, AT_SYMLINK_NOFOLLOW) == 0,
+                      info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_size == data.count else {
+                    throw ExtensionDirectory.error()
+                }
+                let descriptor = openat(stage.fd, file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+                guard descriptor >= 0 else { throw ExtensionDirectory.error() }
+                defer { close(descriptor) }
+                guard try ExtensionPackage.readFile(descriptor, expected: info, limit: data.count, progress: { _ in }) == data else {
+                    throw ExtensionDirectory.error()
+                }
+                original = info
+            } catch {
+                try? parent.remove(stage.url.lastPathComponent, matching: stage)
+                throw error
+            }
+        }
+
+        public func checkedCommand() -> EngineExtensionInstallationCommand? {
+            var current = stat()
+            guard (try? stage.verifyPath()) != nil,
+                  fstatat(stage.fd, file, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                  ExtensionPackage.sameSnapshot(original, current) else { return nil }
+            return EngineExtensionInstallationCommand(kind: .crx, url: stage.url.appendingPathComponent(file))
+        }
+
+        deinit { try? parent.remove(stage.url.lastPathComponent, matching: stage) }
+    }
+
     /// Revalidate installed code through owned directory descriptors; saved metadata supplies no path.
     public static func inspectInstalled(record:BrowserExtensionRecord,profileID:UUID,packagesRoot:URL) throws -> (url:URL,manifest:ExtensionManifest) {
         guard profileID != BrowserProfile.zeroID, record.hasValidIdentity else {throw ExtensionValidationError.invalidResourcePath}
@@ -163,7 +223,8 @@ public enum ExtensionPackage {
         if let existing = try record.existingChild(package.digest) {
             let contents = try snapshot(existing,limits:.default,totalLimit:ExtensionPackageLimits.default.expandedBytes,excludeMetadata:false)
             guard fingerprint(contents) == package.digest else { throw ExtensionValidationError.invalidArchive("installed resources changed; remove the damaged revision before retrying") }
-            return InstalledExtensionPackage(url:existing.url,created:false,digest:package.digest,parent:nil,directory:nil)
+            return InstalledExtensionPackage(url:existing.url,created:false,digest:package.digest,
+                                             root:root,owner:owner,parent:record,directory:existing)
         }
         guard renameatx_np(package.parent.fd,package.name,record.fd,package.digest,UInt32(RENAME_EXCL)) == 0 else {
             // Another install is never replaced or claimed as cleanup owned by this invocation.
@@ -176,7 +237,8 @@ public enum ExtensionPackage {
         } catch {
             try? record.remove(package.digest,matching:stage); throw error
         }
-        return InstalledExtensionPackage(url:record.url.appendingPathComponent(package.digest,isDirectory:true),created:true,digest:package.digest,parent:record,directory:stage)
+        return InstalledExtensionPackage(url:record.url.appendingPathComponent(package.digest,isDirectory:true),created:true,digest:package.digest,
+                                         root:root,owner:owner,parent:record,directory:stage)
     }
     /// Removal does not execute or trust resource contents. Missing resources are
     /// removable, while a replaced/symlinked ownership path still fails closed.
@@ -243,10 +305,10 @@ public enum ExtensionPackage {
         }
         return removed
     }
-    static func inspectedManifest(_ entries:[ExtensionZIPEntry]) throws -> ExtensionManifest {
+    static func inspectedManifest(_ entries:[ExtensionZIPEntry], chromiumStoreReview: Bool = false) throws -> ExtensionManifest {
         let files = Dictionary(uniqueKeysWithValues:entries.filter{!$0.isDirectory}.map { ($0.path,$0.data) })
         guard let bytes = files["manifest.json"] else { throw ExtensionValidationError.invalidManifest("manifest.json is missing from the package root") }
-        let manifest = try ExtensionManifest.parse(bytes,readResource:{files[$0]})
+        let manifest = try ExtensionManifest.parse(bytes, chromiumStoreReview: chromiumStoreReview, readResource:{files[$0]})
         guard manifest.resourcePaths.allSatisfy({files[$0] != nil}) else { throw ExtensionValidationError.invalidManifest("a declared entry resource is missing") }
         return manifest
     }

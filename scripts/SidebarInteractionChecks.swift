@@ -18,6 +18,25 @@ import BrowserCore
         func check(_ ok: Bool, _ name: String) {
             print("\(ok ? "PASS" : "FAIL"): \(name)"); if !ok { failures += 1 }
         }
+        // Sample the production slide geometry, independent of the host's
+        // refresh rate. The page starts eight points in from the window edge.
+        let curve = SidebarSlide.curve
+        let duration = SidebarSlide.duration
+        let widths = [196.0, 236.0, 260.0, 360.0]
+        for rate in [60.0, 120.0] {
+            let firstStep = curve.value(at: 1 / (rate * duration))
+            let firstEdges = widths.map { width in
+                width + SidebarSlide.hiddenOffset(width: width) * (1 - firstStep)
+            }
+            print("Slide at \(Int(rate)) Hz, first interval in points: \(firstEdges)")
+            check(firstEdges.allSatisfy { $0 > 8 }, "Opening moves beyond page padding in the first \(Int(rate)) Hz interval at every supported width")
+        }
+        let samples = (0...240).map { curve.value(at: Double($0) / 240) }
+        check(widths.allSatisfy { SidebarSlide.hiddenOffset(width: $0) == -$0 } &&
+              samples.first == 0 && samples.last == 1 && zip(samples, samples.dropFirst()).allSatisfy { $0 <= $1 },
+              "The panel parks flush outside the window and moves without reversing or overshooting")
+        check(duration <= 0.24 && curve.velocity(at: 1) < 0.01,
+              "The slide comes to a smooth stop within the existing duration")
         func pause(_ milliseconds: Int = 300) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
         // Task.sleep specifies a minimum suspension, not when another actor task starts.
         // Observe the transition with a finite deadline; retain pauses for negative/held-state checks.
@@ -50,7 +69,34 @@ import BrowserCore
         check(await waitUntil({ !congested.revealed }), "A queued main-executor stall does not make the hide assertion premature")
         congested.reset()
 
+        let previousID = UUID(), nextID = UUID()
+        let neighbors = SidebarSpaceSwipeRegion.Spaces(current: UUID(), previous: previousID, next: nextID)
+        let short = neighbors.feedback(travel: -63, animated: true)
+        let ready = neighbors.feedback(travel: -64, animated: true)
+        let reverse = neighbors.feedback(travel: 64, animated: true)
+        check(short.preview?.destination == nextID && short.preview?.ready == false && short.offset < 0,
+              "A short left swipe previews the next Space without indicating a switch")
+        check(ready.preview?.destination == nextID && ready.preview?.ready == true &&
+              reverse.preview?.destination == previousID && reverse.preview?.ready == true && reverse.offset == -ready.offset,
+              "Crossing the threshold or reversing direction changes the preview and its release cue")
+        let still = neighbors.feedback(travel: 200, animated: false)
+        check(still.preview == reverse.preview && still.offset == 0,
+              "Reduced motion keeps the destination and release cue without moving the shelves")
+        let boundary = SidebarSpaceSwipeRegion.Spaces(current: UUID(), previous: nil, next: nextID)
+        check(boundary.feedback(travel: 180, animated: true).preview == nil &&
+              neighbors.feedback(travel: 0, animated: true).preview == nil,
+              "The boundary and resting positions never advertise a missing destination")
+        check(abs(neighbors.feedback(travel: -5000, animated: true).offset) < 8 &&
+              abs(boundary.feedback(travel: 180, animated: true).offset) < abs(ready.offset),
+              "Long swipes preserve the heading inset and swiping beyond the end has stronger resistance")
         var swipe = SidebarSpaceSwipe()
+        for distance in [-64.0, -63.0, 63.0, 64.0] {
+            _ = swipe.update(.began, x: distance)
+            let cue = neighbors.feedback(travel: distance, animated: true).preview
+            let result = swipe.update(.ended)
+            check(cue?.ready == true ? result == .switchSpace(distance < 0 ? .next : .previous) : result == .reset,
+                  "The Space heading predicts the actual release at \(Int(distance)) points")
+        }
         check(swipe.update(.began, x: -3, y: 0) == .passThrough &&
               swipe.update(.changed, x: -22, y: 1) == .track(-25),
               "A horizontal movement commits to a sidebar swipe once its intent is clear")
@@ -196,8 +242,9 @@ import BrowserCore
         let handle = SidebarResizeHandle.Handle(frame: NSRect(x: 0, y: 0, width: 6, height: 300))
         resizeParent.addSubview(handle)
         var storedWidth = 236.0, begins = 0, ends = 0, cancels = 0, resets = 0, absoluteSets = 0
+        var dragOffsets: [Double] = []
         handle.begin = { begins += 1; width.begin(at: storedWidth) }
-        handle.drag = { width.drag(by: $0, windowWidth: 1000) }
+        handle.drag = { dragOffsets.append($0); width.drag(by: $0, windowWidth: 1000) }
         handle.end = { [weak handle] in ends += 1; if let value = width.finish() { storedWidth = value; handle?.width = value } }
         handle.cancel = { cancels += 1; width.cancel() }
         handle.reset = { resets += 1; width.cancel(); storedWidth = 236 }
@@ -219,17 +266,35 @@ import BrowserCore
         handle.mouseUp(with: mouse(.leftMouseUp, x: 250, owner: resizeWindow))
         handle.mouseUp(with: mouse(.leftMouseUp, x: 250, owner: resizeWindow))
         check(storedWidth == 286 && ends == 1 && width.temporaryWidth == nil, "Mouse release commits the width exactly once")
+        check(dragOffsets == [50], "Releasing at the last drag position does not repeat the movement")
+        dragOffsets.removeAll()
         handle.mouseDown(with: mouse(.leftMouseDown, x: 200, owner: resizeWindow))
         handle.mouseDragged(with: mouse(.leftMouseDragged, x: 250, owner: resizeWindow))
         handle.keyDown(with: key(53, owner: resizeWindow))
         handle.mouseDragged(with: mouse(.leftMouseDragged, x: 300, owner: resizeWindow))
         handle.mouseUp(with: mouse(.leftMouseUp, x: 300, owner: resizeWindow))
         check(cancels == 1 && ends == 1 && storedWidth == 286 && width.temporaryWidth == nil, "Escape cancels once and late drag/up events cannot persist the abandoned width")
+        check(dragOffsets == [50], "A cancelled gesture ignores the pointer's later release position")
         handle.mouseDown(with: mouse(.leftMouseDown, x: 200, owner: resizeWindow))
         handle.mouseDragged(with: mouse(.leftMouseDragged, x: 230, owner: resizeWindow))
         check(SidebarResizeHandle.cancelActiveResize(in: resizeWindow) && !SidebarResizeHandle.cancelActiveResize(in: resizeWindow),
               "The browser Escape router consumes only an active resize, once")
         check(cancels == 2 && storedWidth == 286 && width.temporaryWidth == nil, "Browser-level cancellation preserves the original saved width")
+        dragOffsets.removeAll()
+        handle.mouseDown(with: mouse(.leftMouseDown, x: 200, owner: resizeWindow))
+        handle.mouseUp(with: mouse(.leftMouseUp, x: 200, owner: resizeWindow))
+        check(dragOffsets.isEmpty && storedWidth == 286 && ends == 2 && width.temporaryWidth == nil,
+              "Clicking the divider without moving does not trigger a drag")
+        handle.mouseDown(with: mouse(.leftMouseDown, x: 200, owner: resizeWindow))
+        handle.mouseDragged(with: mouse(.leftMouseDragged, x: 220, owner: resizeWindow))
+        handle.mouseUp(with: mouse(.leftMouseUp, x: 250, owner: resizeWindow))
+        check(dragOffsets == [20, 50] && storedWidth == 336 && ends == 3 && width.temporaryWidth == nil,
+              "The final pointer position supersedes an earlier drag sample before committing")
+        dragOffsets.removeAll()
+        handle.mouseDown(with: mouse(.leftMouseDown, x: 300, owner: resizeWindow))
+        handle.mouseUp(with: mouse(.leftMouseUp, x: 250, owner: resizeWindow))
+        check(dragOffsets == [-50] && storedWidth == 286 && ends == 4 && width.temporaryWidth == nil,
+              "A quick resize uses the release position even without an intermediate drag event")
         handle.mouseDown(with: mouse(.leftMouseDown, x: 100, clicks: 2, owner: resizeWindow))
         let beforeDoubleBegin = begins, beforeDoubleEnd = ends
         handle.mouseDragged(with: mouse(.leftMouseDragged, x: 400, owner: resizeWindow))

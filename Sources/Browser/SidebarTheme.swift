@@ -35,26 +35,56 @@ enum SidebarTheme: String, CaseIterable, Identifiable {
     var tile: Color { AppearanceTheme(palette: palette).tile }
     var selected: Color { AppearanceTheme(palette: palette).selected }
 }
+private extension ThemeGradientDirection {
+    var end: UnitPoint {
+        switch self {
+        case .right: .trailing
+        case .downRight: .bottomTrailing
+        case .down: .bottom
+        case .downLeft: .bottomLeading
+        case .left: .leading
+        case .upLeft: .topLeading
+        case .up: .top
+        case .upRight: .topTrailing
+        }
+    }
+}
 struct AppearanceTheme {
     let palette: CustomTheme
-    private let display: CustomTheme
     let foreground: ThemeColor
+    let secondaryInk: Color
+    let ink: Color
+    let background: Color
+    let accent: Color
+    let gradient: LinearGradient
+    let tile: Color
+    let selected: Color
+    var isDark: Bool { foreground == .white }
+
+    // BrowserStore holds this value until the palette changes. Build the
+    // SwiftUI paints once instead of rebuilding them for each row and resize.
     init(palette: CustomTheme) {
         self.palette = palette
         let resolved = palette.resolvedForDisplay
-        display = resolved
         foreground = ThemeColor.readableForeground(over: palette.useGradient ? [resolved.background, resolved.secondary] : [resolved.background])
+        let dark = foreground == .white
+        let text = foreground.color
+        secondaryInk = text.opacity(resolved.secondaryLabelOpacity(for: foreground))
+        ink = text.opacity(dark ? 0.90 : 0.88)
+        tile = .white.opacity(dark ? 0.08 : 0.28)
+        selected = .white.opacity(dark ? 0.13 : 0.56)
+        accent = resolved.accent.color
+        background = resolved.background.color
+        let end = palette.gradientDirection.end
+        gradient = LinearGradient(colors: [background, palette.useGradient ? resolved.secondary.color : background],
+                                  startPoint: UnitPoint(x: 1 - end.x, y: 1 - end.y), endPoint: end)
     }
-    var isDark: Bool { foreground == .white }
-    var ink: Color { foreground.color.opacity(isDark ? 0.90 : 0.88) }
-    var background: Color { display.background.color }
-    var gradient: LinearGradient { LinearGradient(colors: [background, palette.useGradient ? display.secondary.color : background], startPoint: .topLeading, endPoint: .bottomTrailing) }
+
     var surface: some View {
-        gradient.overlay {
-            if palette.grainOpacity > 0, let texture = Self.grainTexture {
-                texture.resizable(resizingMode: .tile)
-                    .interpolation(.none)
-                    .opacity(palette.grainOpacity)
+        let opacity = palette.grainOpacity
+        return gradient.overlay {
+            if opacity > 0, let texture = Self.grainTexture {
+                texture.opacity(opacity)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
             }
@@ -74,10 +104,6 @@ struct AppearanceTheme {
                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
                                   provider: provider, decode: nil, shouldInterpolate: false,
                                   intent: .defaultIntent) else { return nil }
-        return Image(decorative: image, scale: 1)
+        return Image(decorative: image, scale: 1).resizable(resizingMode: .tile).interpolation(.none)
     }()
-
-    var accent: Color { display.accent.color }
-    var tile: Color { isDark ? .white.opacity(0.08) : .white.opacity(0.28) }
-    var selected: Color { isDark ? .white.opacity(0.13) : .white.opacity(0.56) }
 }

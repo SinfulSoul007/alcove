@@ -41,6 +41,8 @@ python3 - "$app" "$manual/input.log" <<'PYRUN'
 import subprocess,sys,re,os,json,hashlib
 from pathlib import Path
 log=Path(sys.argv[2]).resolve();processes=[];outputs=[]
+server_log=log.with_name('server.log')
+server_offset=0
 for selector,title,count in [('shared-preview','Easel live shared preview checks',28),('shared-item','Easel live shared item checks',28),('navigation','Easel live item navigation checks',22),('cancellation','Easel live item cancellation checks',22),('fullscreen','Easel live item fullscreen checks',33),('lifecycle','Easel live fullscreen lifecycle checks',58)]:
  part=log.with_name(selector+'.log')
  command=['/usr/bin/open','-n','-W','--stdout',str(part),'--stderr',str(part),'--env','ALCOVE_LIVE_CLOSE_URL='+os.environ['ALCOVE_LIVE_CLOSE_URL'],sys.argv[1],'--args',selector]
@@ -48,6 +50,13 @@ for selector,title,count in [('shared-preview','Easel live shared preview checks
  except subprocess.TimeoutExpired:result=None
  output=part.read_text(errors='replace') if part.exists() else ''
  print(output,flush=True)
+ # Keep only the fixture's structured request events, even on a timeout.
+ with server_log.open(errors='replace') as trace:
+  trace.seek(server_offset)
+  for line in trace:
+   if re.fullmatch(r'EASEL_HTTP \d+ \d+ (page|icon) (received|sent|disconnected)\n',line):
+    print(line,end='',flush=True)
+  server_offset=trace.tell()
  if result is not None:print('OWNED_APP_LAUNCH_EXIT',selector,result.returncode,result.stdout,flush=True)
  good=result is not None and result.returncode==0 and re.search(r'^'+re.escape(title)+': '+str(count)+r' checked, 0 failed$',output,re.M) and len(re.findall(r'^PASS:',output,re.M))==count and not re.search(r'^FAIL:',output,re.M)
  processes.append({'fixture':selector,'launchExit':None if result is None else result.returncode,'good':bool(good),'passCount':len(re.findall(r'^PASS:',output,re.M)),'failCount':len(re.findall(r'^FAIL:',output,re.M)),'expected':count,'logSHA256':hashlib.sha256(output.encode()).hexdigest()})

@@ -2,16 +2,19 @@ import AppKit
 import WebKit
 import SwiftUI
 
-@MainActor final class ReaderSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
+@MainActor final class ReaderSession: NSObject, ReaderViewSession, WKNavigationDelegate, WKUIDelegate {
     typealias State = ReaderLoadState.Phase
     @Published private var loadState = ReaderLoadState()
     var state: State { loadState.phase }
+    @Published var appearanceVisible = false
     @Published private(set) var searchVisible = false
     @Published private(set) var searchFocusRequest = 0
     @Published private(set) var searchResult: Bool?
     @Published var searchText = "" { didSet { if searchText != oldValue { searchGeneration = UUID(); searchResult = nil } } }
     private var searchGeneration = UUID()
-    @Published var theme = ReaderTheme.sepia { didSet { updateStyle() } }
+    @Published var theme = ReaderTheme.sepia {
+        didSet { overlay?.appearance = theme.controlAppearance; updateStyle() }
+    }
     @Published var sansSerif = false { didSet { updateStyle() } }
     @Published var textSize = 20.0 { didSet { updateStyle() } }
     @Published var lineWidth = 720.0 { didSet { updateStyle() } }
@@ -93,6 +96,7 @@ import SwiftUI
     }
     func dismiss(restoringFocus: Bool = false) {
         guard state != .closed else { return }
+        appearanceVisible = false
         let source = source, window = window
         dismissFind(); loadState.close(); timeout?.cancel(); timeout = nil; sourceURL = nil
         if let closing { NotificationCenter.default.removeObserver(closing); self.closing = nil }
@@ -106,7 +110,12 @@ import SwiftUI
         reader.stopLoading(); reader.navigationDelegate = nil; reader.uiDelegate = nil; reader.loadHTMLString("", baseURL: nil)
         if restoringFocus, let source, source.window === window { window?.makeFirstResponder(source) }
     }
-    func requestFind() { guard isCurrent, state == .ready else { return }; searchVisible = true; searchFocusRequest += 1 }
+    func requestFind() {
+        guard isCurrent, state == .ready else { return }
+        appearanceVisible = false
+        searchVisible = true
+        searchFocusRequest += 1
+    }
     func dismissFind() { searchVisible = false; searchGeneration = UUID(); searchResult = nil }
     func find(backwards: Bool = false) {
         guard isCurrent, state == .ready, searchVisible, !searchText.isEmpty else { searchResult = nil; return }

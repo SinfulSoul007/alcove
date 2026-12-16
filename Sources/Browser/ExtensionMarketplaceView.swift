@@ -38,7 +38,7 @@ final class ExtensionMarketplaceBrowser: NSObject, ObservableObject, WKNavigatio
     private var observations: [NSKeyValueObservation] = []
     private var hasCommittedPage = false
 
-    override init() {
+    init(destination: EngineExtensionInstallationDestination = .webStore) {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         BrowserWebPreferences.enableIdleCallbacks(in:configuration.preferences)
@@ -50,7 +50,7 @@ final class ExtensionMarketplaceBrowser: NSObject, ObservableObject, WKNavigatio
         observations.append(webView.observe(\.isLoading) { [weak self] _, _ in self?.changed() })
         observations.append(webView.observe(\.canGoBack) { [weak self] _, _ in self?.changed() })
         observations.append(webView.observe(\.canGoForward) { [weak self] _, _ in self?.changed() })
-        goHome()
+        open(destination)
     }
 
     nonisolated private func changed() {
@@ -58,14 +58,20 @@ final class ExtensionMarketplaceBrowser: NSObject, ObservableObject, WKNavigatio
     }
 
     var listing: ExtensionStoreLocation? {
-        guard hasCommittedPage, !webView.isLoading, error == nil, let url = webView.url else { return nil }
-        return ExtensionMarketplace.listing(at: url)
+        guard hasCommittedPage, !webView.isLoading, error == nil,
+              let url = webView.url, let visible = ExtensionMarketplace.listing(at: url),
+              let committed = webView.backForwardList.currentItem?.url,
+              ExtensionMarketplace.listing(at: committed) == visible else { return nil }
+        return visible
     }
 
-    func goHome() {
+    func goHome() { open(.webStore) }
+
+    func open(_ destination: EngineExtensionInstallationDestination) {
+        guard ExtensionMarketplace.allows(destination.url) else { return }
         hasCommittedPage = false
         error = nil
-        webView.load(URLRequest(url: ExtensionMarketplace.home))
+        webView.load(URLRequest(url: destination.url))
         revision &+= 1
     }
 
@@ -127,7 +133,7 @@ struct ExtensionMarketplaceView: View {
         VStack(spacing: 0) {
             HStack {
                 Button(action: openInstalled) {
-                    Label("Installed Extensions", systemImage: "chevron.left")
+                    Label("Extensions", systemImage: "chevron.left")
                 }.disabled(busy)
                 Spacer()
                 Button { browser.webView.goBack() } label: { Image(systemName: "arrow.left") }

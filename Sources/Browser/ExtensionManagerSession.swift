@@ -52,7 +52,7 @@ import BrowserCore
     private var preparation:Task<PreparedExtensionPackage,Error>?
     private var installation:Task<UUID,Error>?
     var canManage:Bool {
-        guard let store,!closed,!store.isPrivate,!store.isShuttingDown,
+        guard let store,store.pageEngine == .webKit,!closed,!store.isPrivate,!store.isShuttingDown,
               source.window != nil,store.extensionWindows[source.kind] === source,
               store.savingEnabled,store.metadataWriter.vault != nil,!store.profileUnavailable(profileID),
               store.profiles.contains(where:{$0.id==profileID && $0.extensionControllerID != nil}) else {return false}
