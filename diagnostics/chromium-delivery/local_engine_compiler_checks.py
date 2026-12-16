@@ -242,6 +242,45 @@ class LocalEngineCompilerChecks(unittest.TestCase):
         self.assertFalse(witness['quiescent'])
         self.assertEqual(witness['emptyObservations'], 0)
 
+    def test_archive_retry_checks_receipt_and_framework_before_reuse(self):
+        driver = self.driver
+        self.assertGreaterEqual(driver.HOSTED.MAX_DERIVED_SOURCE_BYTES, 151_839_784)
+        self.assertLessEqual(driver.HOSTED.MAX_DERIVED_SOURCE_BYTES, 160_000_000)
+        current = {name:driver.digest(ROOT / name) for name in driver.PRODUCER_FILES}
+        packager = {'filesSHA256':current}
+        compiler = {'filesSHA256':current | {
+            'scripts/build-hosted-derived-engine.py':'590046414711d3b80462f4d473c5962590aaa45ef2047da56eff985bfba6c694',
+            'scripts/build-local-derived-engine.py':'1d20a2461f482628dded74c8ad318a6e9acbe25b186414098393279159cf41a0',
+        }}
+        attempt = self.root / 'receipts/1-package'
+        report = attempt / 'evidence/build.json'
+        report.parent.mkdir(parents=True)
+        archive = attempt / 'derived-framework.tar.xz'
+        archive.write_bytes(b'fixture')
+        pin = {'bytes':7,'sha256':driver.digest(archive),'file':archive.name}
+        binding = {'preparedReceiptSHA256':'1'*64,'compiledReceiptSHA256':'2'*64,'linkedOutput':{'entries':3}}
+        inputs = {'producer':compiler, 'source':{'ardia':{'commit':'4'*40}}}
+        state = dict(binding, phase='package-failed',lastAttempt=str(attempt), inputs=inputs)
+        report.write_text(json.dumps(dict(status='failed',phase='package',provenance=driver.PROVENANCE,
+            failedDuring='archive-derived-ardia-source',workspace=str(self.root),producer=compiler,inputs=inputs,
+            failure='Missing or oversized evidence: derived-ardia-source.tar.gz',
+            localBuildBinding=dict(binding,ardia=inputs['source']['ardia']),publishedArchive=pin)))
+        reviewed = driver.digest(report)
+        def retry():
+            return driver.reusable_framework(self.root,state,reviewed,packager)
+        self.assertEqual(retry(),(archive,pin))
+        with self.assertRaises(driver.BuildError):
+            driver.reusable_framework(self.root,state,'0'*64,packager)
+        with patch.dict(current,{'engine/alcove/source-lock.json':'0'*64}):
+            with self.assertRaises(driver.BuildError):
+                retry()
+        with patch.dict(state,{'phase':'build-failed'}):
+            with self.assertRaises(driver.BuildError):
+                retry()
+        archive.write_bytes(b'changed')
+        with self.assertRaisesRegex(driver.BuildError, 'archive changed'):
+            retry()
+
     def test_atomic_receipt_keeps_latest_complete_phase(self):
         self.driver.write_receipt(self.state, {'phase': 'prepared'})
         self.driver.write_receipt(self.state, {'phase': 'building', 'checkpoint': None})

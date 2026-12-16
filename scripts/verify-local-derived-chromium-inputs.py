@@ -239,7 +239,17 @@ def check_receipt(snapshot, approval):
             'Local compiler session did not reach verified quiescence')
     require(stage['command'] == [str(Path(compiled['workspace'])/'ardia/scripts/agent/engine-build'),
                                  '--wait','10','chrome_framework'], 'Unexpected local compile command')
-    completed_stage(publisher, 'package-derived-framework')
+    packaging = completed_stage(publisher, 'package-derived-framework')
+    if ('packageProducer' in publisher or 'previousPackageReceiptSHA256' in publisher
+            or packaging.get('command', [])[:1] == ['/bin/cp']):
+        packager = publisher.get('packageProducer')
+        require(isinstance(packager, dict) and SOURCE.hex_digest(packager.get('commit'), 40)
+                and SOURCE.hex_digest(publisher.get('previousPackageReceiptSHA256'), 64)
+                and packaging.get('command', [])[:1] == ['/bin/cp'],
+                'Incomplete local packaging retry evidence')
+        verify_producer_git(packager, packager['commit'])
+        require(DRIVER.compatible_package_retry(producer, packager),
+                'Local packaging retry changed engine inputs')
     require(completed_stage(publisher, 'archive-derived-ardia-source')['command'][-1] == ar['commit'],
             'Local corresponding source archive command differs from the exact derived commit')
     VERIFIER.check_published_inputs(publisher | {'checkouts':prepared['checkouts']}, approval, lock)

@@ -71,7 +71,9 @@ INITIAL_FREE = 64 * GIB
 DISK_RESERVE = 4 * GIB
 DEADLINE_SECONDS = 345 * 60
 MAX_FRAMEWORK_BYTES = 300_000_000
-MAX_DERIVED_SOURCE_BYTES = 100_000_000
+# The complete pinned Git archive includes upstream site media (151,839,784
+# bytes compressed). Keep the same bound in the producer and both verifiers.
+MAX_DERIVED_SOURCE_BYTES = 160_000_000
 MAX_STAGE_LOG = 512 * 1024
 XCODE = '/Applications/Xcode_26.5.app/Contents/Developer'
 GIT = '/usr/bin/git'

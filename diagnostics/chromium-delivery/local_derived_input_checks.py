@@ -373,6 +373,20 @@ class LocalDerivedInputChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'producer Git'):
             self.consume(self.proposed())
 
+    def test_reused_framework_requires_both_producer_identities(self):
+        self.published['steps'][0]['command'] = ['/bin/cp','old','new']
+        self.write_receipts()
+        with self.assertRaisesRegex(ValueError,'retry evidence'):
+            self.consume(self.proposed())
+        self.published.update(previousPackageReceiptSHA256='a'*64,packageProducer=deepcopy(self.producer))
+        self.write_receipts()
+        with self.assertRaisesRegex(ValueError,'retry changed'):
+            self.consume(self.proposed())
+        self.published['packageProducer']['filesSHA256']['scripts/build-local-derived-engine.py'] = 'b'*64
+        self.write_receipts()
+        with self.assertRaisesRegex(ValueError,'producer Git'):
+            self.consume(self.proposed())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
